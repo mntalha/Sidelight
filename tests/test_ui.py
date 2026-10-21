@@ -1,23 +1,24 @@
 import uuid
 
 import pytest
-from PySide6.QtCore import QMimeData, QPoint, QRect, QRectF, Qt
-from PySide6.QtGui import QColor, QGuiApplication, QImage
+from PySide6.QtCore import QMimeData, QPoint, QPointF, QRect, QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainterPath
 
 from glanceai.app import GlanceApp
-from glanceai.capture.overlay import OverlayResult, RegionSelector, SelectionOverlay, WindowSnap
+from glanceai.capture.models import ScreenCapture
+from glanceai.capture.overlay import OverlayResult, RegionSelector, SelectionOverlay, WindowSnap, mask_outside
 from glanceai.capture.screens import ScreenGeom
 from glanceai.chat.streamer import ChatStreamer
-from glanceai.config import MemorySecretStore, PanelSettings, ProviderSettings, Settings
+from glanceai.config import CaptureSettings, MemorySecretStore, PanelSettings, ProviderSettings, Settings
 from glanceai.geometry import Rect
 from glanceai.llm.base import ChatProvider
 from glanceai.llm.demo import DemoProvider
 from glanceai.llm.types import Message, ProviderError
 from glanceai.platform.win32 import WindowInfo
 from glanceai.single_instance import SingleInstance
-from glanceai.ui.chat_view import ChatView, MarkdownView, MessageWidget
+from glanceai.ui.chat_view import CaptureThumb, ChatView, MarkdownView, MessageWidget
 from glanceai.ui.composer import Composer
-from glanceai.ui.panel import GlancePanel
+from glanceai.ui.panel import GlancePanel, HandleStrip
 from glanceai.ui.settings_dialog import SettingsDialog
 
 # ---- panel ----------------------------------------------------------------------------------------------------------
@@ -170,7 +171,7 @@ def test_markdown_view_grows_with_content(qtbot):
     qtbot.waitUntil(lambda: view.height() > 200, timeout=2000)
 
 
-# ---- region selection overlay -------------------------------------------------------------------------------------
+# ---- screenshot bar & overlays --------------------------------------------------------------------------------------
 
 
 def _geom() -> ScreenGeom:
@@ -179,66 +180,165 @@ def _geom() -> ScreenGeom:
     return ScreenGeom(screen, QRect(g), Rect(g.x(), g.y(), g.width(), g.height()), 1.0)
 
 
-def _white(geom: ScreenGeom) -> QImage:
+def _filled(geom: ScreenGeom, color: str = "white") -> QImage:
     image = QImage(geom.physical.w, geom.physical.h, QImage.Format.Format_RGB32)
-    image.fill(QColor("white"))
+    image.fill(QColor(color))
     return image
 
 
-def test_overlay_drag_selects_region(qtbot):
+def _overlay(qtbot, mode: str = "rect", snaps=()):
     geom = _geom()
-    overlay = SelectionOverlay(geom, _white(geom), [], show_hint=True)
+    overlay = SelectionOverlay(geom, _filled(geom), list(snaps), mode)
     qtbot.addWidget(overlay)
     overlay.show()
+    return overlay, geom
+
+
+def _triangle() -> QPainterPath:
+    path = QPainterPath(QPointF(0, 0))
+    path.lineTo(200, 0)
+    path.lineTo(100, 200)
+    path.closeSubpath()
+    return path
+
+
+def test_rect_mode_drag_selects_region(qtbot):
+    overlay, geom = _overlay(qtbot)
     with qtbot.waitSignal(overlay.finished) as blocker:
         qtbot.mousePress(overlay, Qt.MouseButton.LeftButton, pos=QPoint(100, 100))
         qtbot.mouseMove(overlay, QPoint(300, 250))
         qtbot.mouseRelease(overlay, Qt.MouseButton.LeftButton, pos=QPoint(300, 250))
     result = blocker.args[0]
-    assert result.kind == "region"
+    assert result.kind == "region" and not result.invert_send
     assert result.physical == Rect(geom.physical.x + 100, geom.physical.y + 100, 201, 151)
 
 
-def test_overlay_click_snaps_to_window_or_screen(qtbot):
+def test_rect_mode_ignores_clicks_and_shift_inverts_ask(qtbot):
+    overlay, _geom_ = _overlay(qtbot)
+    with qtbot.assertNotEmitted(overlay.finished):
+        qtbot.mouseClick(overlay, Qt.MouseButton.LeftButton, pos=QPoint(50, 50))
+    with qtbot.waitSignal(overlay.finished) as blocker:
+        qtbot.mousePress(overlay, Qt.MouseButton.LeftButton, pos=QPoint(10, 10))
+        qtbot.mouseMove(overlay, QPoint(60, 60))
+        qtbot.mouseRelease(overlay, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ShiftModifier, QPoint(60, 60))
+    assert blocker.args[0].invert_send
+
+
+def test_window_mode_click_snaps_to_window(qtbot):
     geom = _geom()
     window = WindowInfo(hwnd=1, rect=Rect(50, 50, 200, 100), title="Editor", class_name="X", pid=1234)
     snap = WindowSnap(QRectF(50, 50, 200, 100), Rect(geom.physical.x + 50, geom.physical.y + 50, 200, 100), window)
-    overlay = SelectionOverlay(geom, _white(geom), [snap], show_hint=False)
-    qtbot.addWidget(overlay)
-    overlay.show()
+    overlay, _geom_ = _overlay(qtbot, "window", [snap])
+    with qtbot.assertNotEmitted(overlay.finished):
+        qtbot.mouseClick(overlay, Qt.MouseButton.LeftButton, pos=QPoint(400, 400))  # no window there
     with qtbot.waitSignal(overlay.finished) as blocker:
         qtbot.mouseClick(overlay, Qt.MouseButton.LeftButton, pos=QPoint(100, 80))
     assert blocker.args[0] == OverlayResult("window", snap.physical, window)
 
-    second = SelectionOverlay(geom, _white(geom), [snap], show_hint=False)
-    qtbot.addWidget(second)
-    second.show()
-    with qtbot.waitSignal(second.finished) as blocker:
-        qtbot.mouseClick(second, Qt.MouseButton.LeftButton, pos=QPoint(400, 400))
-    assert blocker.args[0].kind == "screen"
 
-
-def test_overlay_escape_cancels(qtbot):
-    geom = _geom()
-    overlay = SelectionOverlay(geom, _white(geom), [], show_hint=True)
-    qtbot.addWidget(overlay)
-    overlay.show()
+def test_freeform_mode_traces_a_shape(qtbot):
+    overlay, geom = _overlay(qtbot, "freeform")
     with qtbot.waitSignal(overlay.finished) as blocker:
-        qtbot.keyClick(overlay, Qt.Key.Key_Escape)
+        qtbot.mousePress(overlay, Qt.MouseButton.LeftButton, pos=QPoint(100, 100))
+        qtbot.mouseMove(overlay, QPoint(300, 100))
+        qtbot.mouseMove(overlay, QPoint(200, 300))
+        qtbot.mouseRelease(overlay, Qt.MouseButton.LeftButton, pos=QPoint(200, 300))
+    result = blocker.args[0]
+    assert result.kind == "freeform" and result.path is not None
+    assert result.physical == Rect(geom.physical.x + 100, geom.physical.y + 100, 200, 200)
+    assert result.path.contains(QPointF(100, 50)) and not result.path.contains(QPointF(5, 190))
+
+
+def test_overlay_keyboard_shortcuts(qtbot):
+    overlay, geom = _overlay(qtbot)
+    with qtbot.waitSignal(overlay.mode_requested) as blocker:
+        qtbot.keyClick(overlay, Qt.Key.Key_F)
+    assert blocker.args == ["freeform"]
+    with qtbot.waitSignal(overlay.finished) as blocker:
+        qtbot.keyClick(overlay, Qt.Key.Key_Return)
+    assert blocker.args[0].kind == "screen" and blocker.args[0].physical == geom.physical
+    second, _geom_ = _overlay(qtbot)
+    with qtbot.waitSignal(second.finished) as blocker:
+        qtbot.keyClick(second, Qt.Key.Key_Escape)
     assert blocker.args == [None]
 
 
-def test_region_selector_turns_selection_into_capture(qtbot):
-    geom = _geom()
-    selector = RegionSelector(lambda: 100)
-    overlay = SelectionOverlay(geom, _white(geom), [], show_hint=False)
-    selector._overlays = [overlay]
-    selector._shots[id(overlay)] = (geom, _white(geom))
+def test_mask_outside_keeps_only_the_traced_area(qapp):
+    image = QImage(200, 200, QImage.Format.Format_RGB32)
+    image.fill(QColor("blue"))
+    masked = mask_outside(image, _triangle())
+    assert masked.pixelColor(100, 50) == QColor("blue") and masked.pixelColor(5, 190) == QColor("white")
+
+
+@pytest.fixture
+def selector(qtbot, monkeypatch):
+    monkeypatch.setattr("glanceai.platform.win32.top_level_windows", lambda exclude_pid=None: [])
+    monkeypatch.setattr("glanceai.capture.overlay.grab_screen", lambda geom: _filled(geom))
+    settings = CaptureSettings(max_image_side=100, snip_mode="freeform", auto_send=True)
+    region = RegionSelector(lambda: settings)
+    yield region
+    region.cancel()
+
+
+def test_screenshot_bar_controls_the_session(selector, qtbot):
+    selector.start()
+    bar = selector.bar
+    assert selector.active and bar is not None and selector.mode == "freeform"
+    assert bar.mode_buttons["freeform"].isChecked() and bar.ask_button.isChecked()
+    with qtbot.waitSignal(selector.preferences_changed) as blocker:
+        bar.mode_buttons["window"].click()
+    assert blocker.args == ["window", True] and all(o.mode == "window" for o in selector.overlays)
+    with qtbot.waitSignal(selector.preferences_changed) as blocker:
+        bar.ask_button.click()
+    assert blocker.args == ["window", False]
     with qtbot.waitSignal(selector.captured) as blocker:
-        selector._on_finished(overlay, OverlayResult("region", Rect(geom.physical.x, geom.physical.y, 400, 200)))
-    capture = blocker.args[0]
-    assert (capture.kind, capture.width, capture.height) == ("region", 100, 50)
-    assert capture.image_png.startswith(b"\x89PNG") and not selector.active
+        bar.screen_button.click()
+    capture, send_now = blocker.args
+    assert capture.kind == "screen" and send_now is False and not selector.active
+
+
+def test_screenshot_bar_close_cancels(selector, qtbot):
+    selector.start()
+    with qtbot.waitSignal(selector.cancelled):
+        selector.bar.close_button.click()
+    assert not selector.active
+
+
+def test_region_selector_masks_freeform_and_respects_shift(qtbot):
+    geom = _geom()
+    selector = RegionSelector(lambda: CaptureSettings(max_image_side=4000))
+    overlay = SelectionOverlay(geom, _filled(geom), [])
+    selector._overlays = [overlay]
+    selector._shots[id(overlay)] = (geom, _filled(geom, "blue"))
+    result = OverlayResult(
+        "freeform", Rect(geom.physical.x + 10, geom.physical.y + 10, 200, 200), path=_triangle(), invert_send=True
+    )
+    with qtbot.waitSignal(selector.captured) as blocker:
+        selector._on_finished(overlay, result)
+    capture, send_now = blocker.args
+    image = QImage.fromData(capture.image_png, "PNG")
+    assert (capture.kind, capture.width, capture.height, send_now) == ("freeform", 200, 200, False)
+    assert image.pixelColor(100, 50) == QColor("blue") and image.pixelColor(5, 190) == QColor("white")
+    assert not selector.active
+
+
+def test_single_capture_is_previewed_large(qtbot, make_capture, make_png):
+    message = MessageWidget("user", "You", [make_capture()])
+    qtbot.addWidget(message)
+    (thumb,) = message.findChildren(CaptureThumb)
+    assert (thumb.width(), thumb.height()) == (64, 40)  # small captures are not upscaled
+    big = ScreenCapture(make_png(1000, 500), 1000, 500, "region")
+    large = CaptureThumb(big, QSize(340, 200), fit=True)
+    qtbot.addWidget(large)
+    assert (large.width(), large.height()) == (340, 170)
+
+
+def test_handle_camera_and_header_button_start_a_screenshot(panel, qtbot):
+    with qtbot.waitSignal(panel.region_requested):
+        qtbot.mouseClick(panel.handle, Qt.MouseButton.LeftButton, pos=QPoint(10, HandleStrip.SNIP_TOP + 8))
+    assert not panel.is_collapsed  # the camera does not toggle the panel
+    with qtbot.waitSignal(panel.region_requested):
+        panel.header.snip.click()
 
 
 # ---- streaming -------------------------------------------------------------------------------------------------------
@@ -345,10 +445,43 @@ def test_model_menu_lists_ready_providers(glance):
     assert combo.currentText() == "qwen2.5vl · Ollama (local)"
 
 
-def test_capture_attaches_and_opens_panel(glance, make_capture):
+def test_capture_without_ask_instantly_is_attached(glance, make_capture):
     glance.panel.collapse()
     capture = make_capture("element", app="Code.exe")
     glance.panel.begin_capture()
-    glance._on_captured(capture)
+    glance._on_region_captured(capture, False)
     assert glance.panel.composer.captures() == [capture] and not glance.panel.is_collapsed
-    assert glance.panel._capture_guard == 0
+    assert glance.panel._capture_guard == 0 and glance.session.turns == []
+
+
+def test_capture_with_ask_instantly_goes_to_the_agent(glance, qtbot, make_capture):
+    glance.panel.composer.input.setPlainText("what is this error?")
+    capture = make_capture("region")
+    glance.panel.begin_capture()
+    with qtbot.waitSignal(glance.streamer.finished, timeout=10000):
+        glance._on_region_captured(capture, True)
+    user, assistant = glance.panel.chat.messages()
+    turn = glance.session.turns[0]
+    assert turn.captures == [capture] and turn.text == "what is this error?"
+    assert glance.panel.composer.captures() == [] and "Offline demo" in assistant.text
+
+
+def test_point_capture_follows_the_ask_setting(glance, make_capture):
+    glance.settings.capture.auto_send = False
+    glance.panel.begin_capture()
+    glance._on_point_captured(make_capture("element"))
+    assert len(glance.panel.composer.captures()) == 1 and glance.session.turns == []
+
+
+def test_screenshot_preferences_are_remembered(glance):
+    glance._on_snip_preferences("window", False)
+    assert (glance.settings.capture.snip_mode, glance.settings.capture.auto_send) == ("window", False)
+
+
+def test_settings_dialog_saves_ask_instantly(qtbot):
+    dialog = SettingsDialog(Settings(), MemorySecretStore())
+    qtbot.addWidget(dialog)
+    assert dialog.auto_send_check.isChecked()  # on by default
+    dialog.auto_send_check.setChecked(False)
+    dialog._on_save()
+    assert dialog.result_settings().capture.auto_send is False

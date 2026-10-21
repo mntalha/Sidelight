@@ -120,6 +120,8 @@ class HotkeySettings:
 
 @dataclass
 class CaptureSettings:
+    auto_send: bool = True  # screenshots go to the agent right away (hold Shift while capturing to just attach)
+    snip_mode: str = "rect"  # last screenshot-bar mode: rect | freeform | window
     max_image_side: int = 1600
     include_ui_text: bool = True
     max_ui_text_chars: int = 4000

@@ -17,8 +17,12 @@ panel slides away into a slim handle on the screen edge. Click the handle to bri
 - **Point & ask.** Hover over anything and press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd>. Glance finds the UI
   element under the mouse, walks up to a meaningful container (an editor, a terminal pane, a dialog) and
   attaches a screenshot with the **line of text under the pointer** and the element's **visible text**.
-- **Select a region.** Press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>R</kbd> (or the region button). Drag a rectangle, click a window to
-  snap to it, or press <kbd>Enter</kbd> for the whole screen. This works across multiple monitors with mixed DPI.
+- **Screenshot bar.** Press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>R</kbd>, or click a camera button (panel header, composer, or the
+  tucked-away handle). A Snipping Tool-style bar offers **Rectangle**, **Freeform**, **Window** and **Full screen**
+  modes, and works across multiple monitors with mixed DPI. With **Ask instantly** on (the default), the capture
+  lands in the chat and goes to the agent right away. Hold <kbd>Shift</kbd> while finishing a capture to only attach it.
+
+  ![Screenshot bar](docs/snip-bar.png)
 - **Paste images.** Press <kbd>Ctrl</kbd>+<kbd>V</kbd> in the input to attach any image from the clipboard.
 - **Translucent, out of the way.** The panel stays on top, fades when you work elsewhere, slides to a slim handle
   after a short delay and comes back on click or <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd>. A dot on the handle pulses while
@@ -54,11 +58,15 @@ Options: `--demo` (offline model, nothing saved), `--collapsed` (start tucked aw
 | Hotkey | Action |
 | --- | --- |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd> | Capture the UI element under the mouse (screenshot + its text) |
-| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>R</kbd> | Select a region or click a window |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>R</kbd> | Open the screenshot bar (press again to cancel) |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd> | Show / focus / tuck away the panel |
 | <kbd>Enter</kbd> / <kbd>Shift</kbd>+<kbd>Enter</kbd> | Send / new line |
-| <kbd>Esc</kbd> | Tuck the panel away (or cancel a region selection) |
+| <kbd>Esc</kbd> | Tuck the panel away |
 | <kbd>Ctrl</kbd>+<kbd>L</kbd> / <kbd>Ctrl</kbd>+<kbd>,</kbd> | New chat / settings |
+
+In the screenshot bar: <kbd>R</kbd> Rectangle, <kbd>F</kbd> Freeform, <kbd>W</kbd> Window, <kbd>Enter</kbd> Full screen,
+<kbd>Esc</kbd> or right-click to cancel. Hold <kbd>Shift</kbd> while finishing a capture to do the opposite of **Ask instantly**.
+The bar remembers your last mode and the Ask instantly choice.
 
 All global hotkeys can be changed in **Settings → Hotkeys**. Avoid <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+letter combinations that your
 keyboard layout uses for AltGr characters (for example <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Q</kbd> types `@` on Turkish Q and German layouts).
@@ -81,11 +89,12 @@ Use a **vision-capable** model. Glance sends images as well as text.
 
 ## What gets sent
 
-Nothing leaves your machine until you press **Send**. Each message contains your text and, for each attached
+Nothing leaves your machine until a message is sent: when you press **Send**, or right after a capture when
+**Ask instantly** is on (turn it off in the screenshot bar or in Settings → Capture). Each message contains your text and, for each attached
 capture, the PNG (downscaled to 1600 px on the long side by default), the app and window title, and, for
 pointed elements, the UI path, the text under the pointer and the element's visible text. Only the last
-three turns keep their images (configurable) to keep token use down. You can preview every capture by
-clicking its thumbnail and remove it before sending.
+three turns keep their images (configurable) to keep token use down. You can preview any capture by
+clicking its thumbnail, and remove attached captures before sending.
 
 Settings live in `%APPDATA%\GlanceAI\settings.json` and logs in `%APPDATA%\GlanceAI\logs`.
 
@@ -96,7 +105,7 @@ hotkey ─► HotkeyManager (RegisterHotKey thread) ─► GlanceApp
                                                   ├─ PointCapturer ─► UIAutomationService (COM MTA thread)
                                                   │                    element under cursor → container,
                                                   │                    text at pointer, visible text
-                                                  ├─ RegionSelector ─► one frozen-screenshot overlay per monitor
+                                                  ├─ RegionSelector ─► screenshot bar + one frozen-screenshot overlay per monitor
                                                   ├─ ChatSession ──► provider-neutral messages (+ screen context)
                                                   └─ ChatStreamer ─► provider.stream_chat() on a worker thread
 GlancePanel (translucent, always on top) ◄── streamed Markdown, captures, status
@@ -106,7 +115,7 @@ GlancePanel (translucent, always on top) ◄── streamed Markdown, captures, 
 | --- | --- |
 | `glanceai/ui/panel.py` | Sliding translucent panel, auto-hide, handle strip, model picker |
 | `glanceai/ui/chat_view.py`, `composer.py`, `markdown_render.py` | Conversation, input with capture chips, Markdown → Qt HTML |
-| `glanceai/capture/` | Region overlay, point capture, screen geometry (physical ↔ Qt logical pixels), highlight flash |
+| `glanceai/capture/` | Screenshot bar and per-monitor overlays, point capture, screen geometry (physical ↔ Qt logical pixels), highlight flash |
 | `glanceai/platform/` | Win32 bindings, global hotkeys, UI Automation |
 | `glanceai/llm/` | OpenAI-compatible, Azure, Anthropic and demo providers (streaming SSE) |
 | `glanceai/chat/` | Conversation history and the streaming worker |
@@ -118,6 +127,7 @@ GlancePanel (translucent, always on top) ◄── streamed Markdown, captures, 
 .venv\Scripts\python -m pytest            # headless Qt tests (offscreen platform)
 .venv\Scripts\ruff check src tests scripts
 .venv\Scripts\python scripts\render_preview.py docs\preview.png --theme light   # README screenshot
+.venv\Scripts\python scripts\render_preview.py docs\snip-bar.png --snip          # screenshot bar image
 ```
 
 ## Roadmap
@@ -125,8 +135,8 @@ GlancePanel (translucent, always on top) ◄── streamed Markdown, captures, 
 - **VS Code / GitHub Copilot bridge.** A small VS Code extension that exposes your Copilot models (`vscode.lm`) to
   Glance over localhost, so no separate API key is needed.
 - **Speak mode.** Push-to-talk questions and spoken answers, reusing the SpeakFreeAI speech pipeline.
-- **Live point mode.** A hover highlight that shows what will be captured, element-level snapping inside the region
-  overlay, and "expand to parent" on a capture.
+- **Live point mode.** A hover highlight that shows what will be captured, element-level snapping in the
+  screenshot bar, and "expand to parent" on a capture.
 - **Agent actions.** Let the model propose follow-ups such as "open this file in VS Code" or "run this command",
   with confirmation.
 - OCR fallback for text-only models, conversation history, resizable/left-docked panel, start with Windows,

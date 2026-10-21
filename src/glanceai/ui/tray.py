@@ -19,7 +19,7 @@ class Tray(QSystemTrayIcon):
         self.setToolTip("Glance")
         self._menu = QMenu()
         self._toggle = self._add("Show / tuck away", self.toggle_requested)
-        self._region = self._add("Capture a region…", self.region_requested)
+        self._region = self._add("Take a screenshot…", self.region_requested)
         self._add("New chat", self.new_chat_requested)
         self._add("Settings…", self.settings_requested)
         self._menu.addSeparator()
@@ -34,7 +34,7 @@ class Tray(QSystemTrayIcon):
 
     def set_hotkeys(self, hotkeys: dict[str, str]) -> None:
         self._toggle.setText("Show / tuck away" + (f"\t{hotkeys['toggle']}" if hotkeys.get("toggle") else ""))
-        self._region.setText("Capture a region…" + (f"\t{hotkeys['region']}" if hotkeys.get("region") else ""))
+        self._region.setText("Take a screenshot…" + (f"\t{hotkeys['region']}" if hotkeys.get("region") else ""))
 
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason == QSystemTrayIcon.ActivationReason.Trigger:

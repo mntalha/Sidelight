@@ -14,13 +14,14 @@ import sys
 from pathlib import Path
 
 import glanceai  # noqa: F401 - Qt runtime fix before PySide6 loads
-from PySide6.QtCore import QPoint, QRectF, Qt
+from PySide6.QtCore import QPoint, QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath
 from PySide6.QtWidgets import QApplication, QWidget
 
 from glanceai.app import apply_theme
 from glanceai.capture.models import ScreenCapture
-from glanceai.capture.screens import encode_png
+from glanceai.capture.overlay import SelectionOverlay, SnipBar
+from glanceai.capture.screens import ScreenGeom, encode_png
 from glanceai.config import PanelSettings
 from glanceai.geometry import Rect
 from glanceai.platform.uia import PointedElement, UIElementInfo
@@ -104,12 +105,26 @@ def render_panel(width: int, height: int) -> QImage:
     return image
 
 
-def main(out: Path, theme: str) -> None:
+def main(out: Path, theme: str, *, snip: bool = False) -> None:
     app = QApplication(sys.argv[:1])
     apply_theme(app, theme)
     width, height, panel_w, panel_h = 1280, 820, 440, 780
-    canvas = QImage(width * 2, height * 2, QImage.Format.Format_ARGB32_Premultiplied)
-    canvas.setDevicePixelRatio(2.0)
+    if snip:
+        image = render_snip(desktop(width, height, 1.0))
+    else:
+        image = desktop(width, height, 2.0)
+        painter = QPainter(image)
+        painter.drawImage(QPoint(width - panel_w - 12, 20), render_panel(panel_w, panel_h))
+        painter.end()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    image.save(str(out))
+    print(f"wrote {out}")
+    app.quit()
+
+
+def desktop(width: int, height: int, dpr: float) -> QImage:
+    canvas = QImage(round(width * dpr), round(height * dpr), QImage.Format.Format_ARGB32_Premultiplied)
+    canvas.setDevicePixelRatio(dpr)
     painter = QPainter(canvas)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     gradient = QLinearGradient(0, 0, width, height)
@@ -117,17 +132,31 @@ def main(out: Path, theme: str) -> None:
     gradient.setColorAt(1.0, QColor("#5a3f8c"))
     painter.fillRect(QRectF(0, 0, width, height), gradient)
     draw_terminal(painter, QRectF(60, 150, 900, 300), "Windows Terminal")
-    painter.drawImage(QPoint(width - panel_w - 12, 20), render_panel(panel_w, panel_h))
     painter.end()
-    out.parent.mkdir(parents=True, exist_ok=True)
-    canvas.save(str(out))
-    print(f"wrote {out}")
-    app.quit()
+    return canvas
+
+
+def render_snip(snapshot: QImage) -> QImage:
+    """The screenshot bar over a frozen desktop, mid-way through a rectangle selection."""
+    snapshot.setDevicePixelRatio(1.0)
+    width, height = snapshot.width(), snapshot.height()
+    geom = ScreenGeom(QApplication.primaryScreen(), QRect(0, 0, width, height), Rect(0, 0, width, height), 1.0)
+    overlay = SelectionOverlay(geom, snapshot, [], "rect")
+    overlay.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    overlay.attach_bar(SnipBar("rect", True))
+    overlay._drag = QRect(72, 205, 760, 140)  # pretend the user is dragging around the traceback
+    overlay.show()
+    for _ in range(10):
+        QApplication.processEvents()
+    image = overlay.grab().toImage()
+    overlay.close()
+    return image
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("out", nargs="?", default="docs/preview.png")
     parser.add_argument("--theme", choices=["light", "dark"], default="light")
+    parser.add_argument("--snip", action="store_true", help="render the screenshot bar instead of the panel")
     args = parser.parse_args()
-    main(Path(args.out), args.theme)
+    main(Path(args.out), args.theme, snip=args.snip)

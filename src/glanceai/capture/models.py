@@ -11,6 +11,7 @@ from glanceai.platform.uia import PointedElement
 
 KIND_LABELS = {
     "region": "Selected region",
+    "freeform": "Freeform selection",
     "window": "Window",
     "screen": "Full screen",
     "element": "Pointed element",

@@ -152,7 +152,7 @@ class Composer(QFrame):
         bar = QHBoxLayout()
         bar.setSpacing(4)
         self.region_button = QToolButton()
-        set_glyph(self.region_button, "region", "text_dim", 16)
+        set_glyph(self.region_button, "camera", "text_dim", 16)
         self.region_button.clicked.connect(self.region_requested)
         bar.addWidget(self.region_button)
         self.hint = QLabel()
@@ -211,7 +211,7 @@ class Composer(QFrame):
 
     def set_hotkeys(self, hotkeys: dict[str, str]) -> None:
         region = hotkeys.get("region")
-        self.region_button.setToolTip(f"Select a region or window ({region})" if region else "Select a region or window")
+        self.region_button.setToolTip(f"Take a screenshot ({region})" if region else "Take a screenshot")
         point = hotkeys.get("point")
         self.hint.setText(f"{point}: capture what's under the mouse" if point else "")
 

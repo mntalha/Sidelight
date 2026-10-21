@@ -36,7 +36,7 @@ from glanceai.ui.theme import THEME_CHOICES
 
 HOTKEY_LABELS = {
     "point": "Capture what's under the mouse",
-    "region": "Select a region / window",
+    "region": "Take a screenshot (screenshot bar)",
     "toggle": "Show / tuck away the panel",
 }
 
@@ -273,6 +273,10 @@ class SettingsDialog(QDialog):
         c = self._settings.capture
         page = QWidget()
         form = QFormLayout(page)
+        self.auto_send_check = QCheckBox("Ask instantly: send screenshots to the agent right away")
+        self.auto_send_check.setToolTip("Hold Shift while finishing a capture to do the opposite for that capture.")
+        self.auto_send_check.setChecked(c.auto_send)
+        form.addRow("", self.auto_send_check)
         self.max_side_spin = _spin(c.max_image_side, 512, 4096, 64, " px")
         self.ui_text_check = QCheckBox("Send the text of pointed elements (read via accessibility APIs)")
         self.ui_text_check.setChecked(c.include_ui_text)
@@ -360,6 +364,7 @@ class SettingsDialog(QDialog):
         s.panel.background_alpha = round(self.alpha_slider.value() / 100 * 255)
         s.panel.follow_cursor_screen = self.follow_check.isChecked()
         s.panel.start_collapsed = self.start_collapsed_check.isChecked()
+        s.capture.auto_send = self.auto_send_check.isChecked()
         s.capture.max_image_side = self.max_side_spin.value()
         s.capture.include_ui_text = self.ui_text_check.isChecked()
         s.capture.max_ui_text_chars = self.ui_chars_spin.value()

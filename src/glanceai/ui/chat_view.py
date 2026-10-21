@@ -54,22 +54,28 @@ class ImagePreview(QDialog):
 
 
 class CaptureThumb(QLabel):
-    def __init__(self, capture: ScreenCapture, size: QSize | None = None, parent: QWidget | None = None) -> None:
+    """Clickable capture image. ``fit=True`` keeps the whole image (scaled down to fit ``size``);
+    otherwise the image is cropped to fill a fixed-size thumbnail."""
+
+    def __init__(
+        self, capture: ScreenCapture, size: QSize | None = None, parent: QWidget | None = None, *, fit: bool = False
+    ) -> None:
         super().__init__(parent)
         size = size or QSize(72, 44)
         self.capture = capture
-        self.setFixedSize(size)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip(f"{capture.short_label}\n{capture.width} × {capture.height} px — click to preview")
         pixmap = capture_pixmap(capture)
         dpr = self.devicePixelRatioF() or 1.0
+        if fit and not pixmap.isNull():
+            scale = min(1.0, size.width() / pixmap.width(), size.height() / pixmap.height())
+            size = QSize(max(1, round(pixmap.width() * scale)), max(1, round(pixmap.height() * scale)))
+        mode = Qt.AspectRatioMode.IgnoreAspectRatio if fit else Qt.AspectRatioMode.KeepAspectRatioByExpanding
         scaled = pixmap.scaled(
-            int(size.width() * dpr),
-            int(size.height() * dpr),
-            Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-            Qt.TransformationMode.SmoothTransformation,
+            int(size.width() * dpr), int(size.height() * dpr), mode, Qt.TransformationMode.SmoothTransformation
         )
         scaled.setDevicePixelRatio(dpr)
+        self.setFixedSize(size)
         self.setPixmap(scaled)
         self.setScaledContents(False)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -184,8 +190,11 @@ class MessageWidget(QFrame):
         if captures:
             thumbs = QHBoxLayout()
             thumbs.setSpacing(6)
-            for capture in captures[:6]:
-                thumbs.addWidget(CaptureThumb(capture))
+            if len(captures) == 1:  # a single screenshot is shown large: it's what the agent is looking at
+                thumbs.addWidget(CaptureThumb(captures[0], QSize(340, 200), fit=True))
+            else:
+                for capture in captures[:6]:
+                    thumbs.addWidget(CaptureThumb(capture, QSize(96, 60)))
             thumbs.addStretch(1)
             layout.addLayout(thumbs)
 
@@ -254,8 +263,8 @@ class EmptyState(QWidget):
     def set_info(self, hotkeys: dict[str, str], model_label: str, is_demo: bool) -> None:
         key = f'<span style="color: {PALETTE.text};"><b>{{}}</b></span>'
         rows = [
+            (hotkeys.get("region"), "take a screenshot (the agent sees it right away)"),
             (hotkeys.get("point"), "capture whatever is under your mouse"),
-            (hotkeys.get("region"), "select a region or click a window"),
             (hotkeys.get("toggle"), "show / tuck away this panel"),
         ]
         lines = [f"{key.format(k)} &nbsp;{what}" for k, what in rows if k]

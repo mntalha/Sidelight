@@ -56,7 +56,7 @@ class GlanceApp(QObject):
         self.session = ChatSession()
         self.streamer = ChatStreamer(self)
         self.panel = GlancePanel(settings.panel)
-        self.region = RegionSelector(lambda: self.settings.capture.max_image_side, self)
+        self.region = RegionSelector(lambda: self.settings.capture, self)
         self.pointer = PointCapturer(lambda: self.settings.capture, self)
         self.hotkeys = HotkeyManager(self)
         self.tray = Tray(app_icon(), self) if enable_tray and QSystemTrayIcon.isSystemTrayAvailable() else None
@@ -78,9 +78,10 @@ class GlanceApp(QObject):
         self.streamer.delta.connect(self._on_delta)
         self.streamer.finished.connect(self._on_finished)
         self.streamer.failed.connect(self._on_failed)
-        self.region.captured.connect(self._on_captured)
+        self.region.captured.connect(self._on_region_captured)
         self.region.cancelled.connect(p.end_capture)
-        self.pointer.captured.connect(self._on_captured)
+        self.region.preferences_changed.connect(self._on_snip_preferences)
+        self.pointer.captured.connect(self._on_point_captured)
         self.pointer.failed.connect(self._on_point_failed)
         self.hotkeys.activated.connect(self._on_hotkey, Qt.ConnectionType.QueuedConnection)
         hints = QGuiApplication.styleHints()
@@ -136,7 +137,7 @@ class GlanceApp(QObject):
         win32.set_capture_excluded(int(self.panel.winId()), self.settings.capture.exclude_panel_from_capture)
         self.refresh_models()
         hotkeys = self.settings.hotkeys.bindings()
-        self.panel.composer.set_hotkeys(hotkeys)
+        self.panel.set_hotkeys(hotkeys)
         if self.tray is not None:
             self.tray.set_hotkeys(hotkeys)
 
@@ -176,7 +177,9 @@ class GlanceApp(QObject):
     # ---- captures ------------------------------------------------------------------------------------------------
 
     def capture_region(self) -> None:
+        """Open the screenshot bar (pressing the hotkey again while it is open cancels it)."""
         if self.region.active:
+            self.region.cancel()
             return
         self.panel.begin_capture()
         self._without_panel_in_capture(self.region.start)
@@ -215,10 +218,27 @@ class GlanceApp(QObject):
 
         QTimer.singleShot(CAPTURE_HIDE_DELAY_MS, run)
 
-    def _on_captured(self, capture: ScreenCapture) -> None:
+    def _on_region_captured(self, capture: ScreenCapture, send_now: bool) -> None:
+        self._deliver_capture(capture, send_now)
+
+    def _on_point_captured(self, capture: ScreenCapture) -> None:
+        self._deliver_capture(capture, self.settings.capture.auto_send)
+
+    def _deliver_capture(self, capture: ScreenCapture, send_now: bool) -> None:
+        """Put the capture into the chat; with "Ask instantly" it goes straight to the agent."""
         self.panel.end_capture()
         self.panel.add_capture(capture)
         self.panel.expand(screen=self._target_screen())
+        if not send_now:
+            return
+        if self.streamer.busy:
+            self.panel.show_status("Screenshot attached. It will go with your next message (still answering).")
+        else:
+            self.panel.composer.submit()  # sends whatever is typed plus every attached capture
+
+    def _on_snip_preferences(self, mode: str, send_now: bool) -> None:
+        self.settings.capture.snip_mode, self.settings.capture.auto_send = mode, send_now
+        self._save()
 
     def _on_point_failed(self, message: str) -> None:
         self.panel.end_capture()
