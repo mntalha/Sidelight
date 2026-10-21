@@ -1,0 +1,71 @@
+"""Conversation history and how screen captures become model input."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from glanceai.capture.models import ScreenCapture
+from glanceai.config import DEFAULT_QUESTION
+from glanceai.llm.types import ImageInput, Message
+
+
+@dataclass
+class Turn:
+    role: str  # user | assistant
+    text: str
+    captures: list[ScreenCapture] = field(default_factory=list)
+    model: str = ""
+
+
+class ChatSession:
+    def __init__(self) -> None:
+        self.turns: list[Turn] = []
+
+    def clear(self) -> None:
+        self.turns.clear()
+
+    def add_user(self, text: str, captures: list[ScreenCapture] | None = None) -> Turn:
+        turn = Turn("user", text.strip(), list(captures or []))
+        self.turns.append(turn)
+        return turn
+
+    def add_assistant(self, text: str, model: str = "") -> Turn:
+        turn = Turn("assistant", text, model=model)
+        self.turns.append(turn)
+        return turn
+
+    def build_messages(
+        self,
+        system_prompt: str,
+        *,
+        images_in_history: int = 3,
+        include_ui_text: bool = True,
+        max_ui_text_chars: int = 4000,
+    ) -> list[Message]:
+        """Provider-neutral messages. Only the last ``images_in_history`` user turns keep their images."""
+        messages = [Message("system", system_prompt.strip())] if system_prompt.strip() else []
+        image_turns = [i for i, turn in enumerate(self.turns) if turn.role == "user" and turn.captures]
+        keep = set(image_turns[-images_in_history:]) if images_in_history > 0 else set()
+        capture_number = 0
+        for index, turn in enumerate(self.turns):
+            if turn.role == "assistant":
+                if turn.text.strip():
+                    messages.append(Message("assistant", turn.text))
+                continue
+            attach = index in keep
+            contexts = []
+            for capture in turn.captures:
+                capture_number += 1
+                contexts.append(
+                    capture.context_text(
+                        capture_number,
+                        include_ui_text=include_ui_text,
+                        max_chars=max_ui_text_chars,
+                        image_attached=attach,
+                    )
+                )
+            question = turn.text or (DEFAULT_QUESTION if turn.captures else "")
+            text = "\n\n".join(contexts) + "\n\n---\n" + question if contexts else question
+            images = [ImageInput(c.image_png) for c in turn.captures] if attach else []
+            messages.append(Message("user", text, images))
+        return messages

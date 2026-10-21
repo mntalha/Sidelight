@@ -1,0 +1,255 @@
+"""User settings (JSON under %APPDATA%\\GlanceAI) and secret storage (Windows Credential Manager)."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import os
+import tempfile
+from dataclasses import asdict, dataclass, field, fields, is_dataclass
+from pathlib import Path
+from typing import Any
+
+log = logging.getLogger(__name__)
+
+APP_DIR_NAME = "GlanceAI"
+KEYRING_SERVICE = "GlanceAI"
+
+DEFAULT_SYSTEM_PROMPT = """You are Glance, an AI assistant that lives in a translucent panel on the user's desktop.
+Instead of copy-pasting, the user shows you things on their screen: they select a region or point at a UI \
+element, and you receive a screenshot plus (when available) the application name, the window title and the \
+text read from the screen through accessibility APIs.
+- Use the screenshot and the extracted text together; quote exact error messages or values when relevant.
+- Be concise and practical: lead with the answer or the fix, then short steps. Use Markdown and fenced code \
+blocks with a language tag.
+- If something is cut off, unreadable or ambiguous, say what you can see and ask one focused follow-up question."""
+
+DEFAULT_QUESTION = "Look at what I'm showing you and help me with it."
+
+
+def app_home() -> Path:
+    override = os.environ.get("GLANCEAI_HOME")
+    if override:
+        return Path(override)
+    base = os.environ.get("APPDATA") or str(Path.home() / ".config")
+    return Path(base) / APP_DIR_NAME
+
+
+def settings_path() -> Path:
+    return app_home() / "settings.json"
+
+
+@dataclass
+class ProviderSettings:
+    kind: str = "openai"  # openai (any OpenAI-compatible endpoint) | azure | anthropic | demo
+    label: str = ""
+    base_url: str = ""
+    models: list[str] = field(default_factory=list)
+    api_key_env: str = ""
+    requires_key: bool = True
+    use_entra_id: bool = False  # Azure: fall back to Microsoft Entra ID (az login, VS Code, ...) without a key
+    api_version: str = ""  # Azure "deployments" API only
+
+
+def default_providers() -> dict[str, ProviderSettings]:
+    return {
+        "demo": ProviderSettings(kind="demo", label="Offline demo", models=["demo"], requires_key=False),
+        "azure": ProviderSettings(
+            kind="azure",
+            label="Azure OpenAI / Foundry",
+            api_key_env="AZURE_OPENAI_API_KEY",
+            use_entra_id=True,
+            api_version="2024-10-21",
+        ),
+        "openai": ProviderSettings(
+            kind="openai",
+            label="OpenAI",
+            base_url="https://api.openai.com/v1",
+            models=["gpt-5-mini", "gpt-5", "gpt-4.1", "gpt-4.1-mini", "gpt-4o"],
+            api_key_env="OPENAI_API_KEY",
+        ),
+        "anthropic": ProviderSettings(
+            kind="anthropic",
+            label="Anthropic",
+            base_url="https://api.anthropic.com",
+            models=["claude-sonnet-4-5", "claude-haiku-4-5", "claude-opus-4-1"],
+            api_key_env="ANTHROPIC_API_KEY",
+        ),
+        "ollama": ProviderSettings(
+            kind="openai",
+            label="Ollama (local)",
+            base_url="http://localhost:11434/v1",
+            models=["qwen2.5vl", "llama3.2-vision", "gemma3"],
+            requires_key=False,
+        ),
+        "custom": ProviderSettings(
+            kind="openai",
+            label="OpenAI-compatible",
+            base_url="http://localhost:1234/v1",
+            requires_key=False,
+        ),
+    }
+
+
+@dataclass
+class PanelSettings:
+    theme: str = "light"  # light | dark | system
+    width: int = 440
+    peek: int = 22  # px of the handle that stays visible when the panel is tucked away
+    margin: int = 12
+    auto_hide: bool = True
+    auto_hide_delay_ms: int = 2500
+    active_opacity: float = 1.0
+    idle_opacity: float = 0.85
+    collapsed_opacity: float = 0.7
+    background_alpha: int = 240
+    follow_cursor_screen: bool = True
+    start_collapsed: bool = False
+
+
+@dataclass
+class HotkeySettings:
+    toggle: str = "Ctrl+Alt+Space"
+    region: str = "Ctrl+Alt+R"
+    point: str = "Ctrl+Alt+P"
+
+    def bindings(self) -> dict[str, str]:
+        return {"toggle": self.toggle, "region": self.region, "point": self.point}
+
+
+@dataclass
+class CaptureSettings:
+    max_image_side: int = 1600
+    include_ui_text: bool = True
+    max_ui_text_chars: int = 4000
+    exclude_panel_from_capture: bool = False  # also hides the panel from screen sharing/recording
+    images_in_history: int = 3
+
+
+@dataclass
+class Settings:
+    provider: str = "demo"
+    model: str = "demo"
+    system_prompt: str = DEFAULT_SYSTEM_PROMPT
+    providers: dict[str, ProviderSettings] = field(default_factory=default_providers)
+    panel: PanelSettings = field(default_factory=PanelSettings)
+    hotkeys: HotkeySettings = field(default_factory=HotkeySettings)
+    capture: CaptureSettings = field(default_factory=CaptureSettings)
+
+    def active_provider(self) -> tuple[str, ProviderSettings]:
+        if self.provider in self.providers:
+            return self.provider, self.providers[self.provider]
+        return "demo", self.providers.get("demo") or default_providers()["demo"]
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Any) -> Settings:
+        settings = cls()
+        if not isinstance(data, dict):
+            return settings
+        _merge(settings, {k: v for k, v in data.items() if k != "providers"})
+        raw_providers = data.get("providers")
+        if isinstance(raw_providers, dict):
+            for pid, raw in raw_providers.items():
+                if isinstance(raw, dict):
+                    base = settings.providers.get(str(pid)) or ProviderSettings(label=str(pid))
+                    settings.providers[str(pid)] = _merge(base, raw)
+        return settings
+
+    @classmethod
+    def load(cls, path: Path | None = None) -> Settings:
+        path = path or settings_path()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return cls()
+        except (OSError, ValueError) as exc:
+            log.warning("Could not read settings %s (%s); using defaults", path, exc)
+            return cls()
+        return cls.from_dict(data)
+
+    def save(self, path: Path | None = None) -> None:
+        path = path or settings_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".settings-", suffix=".json")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(self.to_dict(), fh, indent=2)
+            os.replace(tmp, path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
+
+
+def _merge(target: Any, data: Any) -> Any:
+    """Copy type-compatible values from ``data`` onto the dataclass ``target``; ignore everything else."""
+    if not isinstance(data, dict):
+        return target
+    for f in fields(target):
+        if f.name not in data:
+            continue
+        current, value = getattr(target, f.name), data[f.name]
+        is_number = isinstance(value, (int, float)) and not isinstance(value, bool)
+        if is_dataclass(current):
+            _merge(current, value)
+        elif isinstance(current, bool):
+            if isinstance(value, bool):
+                setattr(target, f.name, value)
+        elif isinstance(current, int):
+            if is_number:
+                setattr(target, f.name, int(value))
+        elif isinstance(current, float):
+            if is_number:
+                setattr(target, f.name, float(value))
+        elif isinstance(current, str):
+            if isinstance(value, str):
+                setattr(target, f.name, value)
+        elif isinstance(current, list) and isinstance(value, list):
+            setattr(target, f.name, [str(v) for v in value if isinstance(v, (str, int, float))])
+    return target
+
+
+class SecretStore:
+    """API keys live in the OS credential store (Windows Credential Manager), never in settings.json."""
+
+    def __init__(self, service: str = KEYRING_SERVICE) -> None:
+        self.service = service
+
+    def get(self, key: str) -> str | None:
+        try:
+            import keyring
+
+            return keyring.get_password(self.service, key) or None
+        except Exception as exc:  # noqa: BLE001 - a broken keyring backend must not break the app
+            log.debug("keyring lookup failed: %s", exc)
+            return None
+
+    def set(self, key: str, value: str | None) -> None:
+        import keyring
+
+        if value:
+            keyring.set_password(self.service, key, value)
+        else:
+            with contextlib.suppress(Exception):
+                keyring.delete_password(self.service, key)
+
+
+class MemorySecretStore(SecretStore):
+    """In-memory secrets (tests, --demo runs)."""
+
+    def __init__(self, values: dict[str, str] | None = None) -> None:
+        super().__init__("memory")
+        self.values = dict(values or {})
+
+    def get(self, key: str) -> str | None:
+        return self.values.get(key) or None
+
+    def set(self, key: str, value: str | None) -> None:
+        if value:
+            self.values[key] = value
+        else:
+            self.values.pop(key, None)

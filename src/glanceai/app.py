@@ -1,0 +1,416 @@
+"""Application controller: wires the panel, captures, hotkeys, model providers and the conversation."""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import logging
+import sys
+from collections.abc import Callable
+from logging.handlers import RotatingFileHandler
+
+from PySide6.QtCore import QObject, Qt, QTimer
+from PySide6.QtGui import QCursor, QGuiApplication
+from PySide6.QtWidgets import QApplication, QDialog, QSystemTrayIcon
+
+from glanceai import __version__
+from glanceai.capture.models import ScreenCapture
+from glanceai.capture.overlay import RegionSelector
+from glanceai.capture.pointer import PointCapturer
+from glanceai.chat.session import ChatSession
+from glanceai.chat.streamer import ChatStreamer
+from glanceai.config import ProviderSettings, SecretStore, Settings, app_home
+from glanceai.llm.registry import create_provider, is_ready
+from glanceai.llm.types import ProviderError
+from glanceai.platform import win32
+from glanceai.platform.hotkeys import HotkeyManager
+from glanceai.single_instance import SingleInstance
+from glanceai.ui.chat_view import MessageWidget
+from glanceai.ui.icons import app_icon, write_glyph_file
+from glanceai.ui.panel import GlancePanel
+from glanceai.ui.settings_dialog import SettingsDialog
+from glanceai.ui.theme import PALETTE, resolve_theme, set_theme, stylesheet, ui_font
+from glanceai.ui.tray import Tray
+
+log = logging.getLogger(__name__)
+
+CAPTURE_HIDE_DELAY_MS = 90  # time for DWM to drop the panel from captures before grabbing the screen
+STREAM_RENDER_INTERVAL_MS = 50
+
+
+class GlanceApp(QObject):
+    def __init__(
+        self,
+        settings: Settings,
+        secrets: SecretStore,
+        *,
+        enable_hotkeys: bool = True,
+        enable_tray: bool = True,
+        persist: bool = True,
+    ) -> None:
+        super().__init__()
+        self.settings = settings
+        self.secrets = secrets
+        self._persist = persist
+        self._enable_hotkeys = enable_hotkeys
+        self.session = ChatSession()
+        self.streamer = ChatStreamer(self)
+        self.panel = GlancePanel(settings.panel)
+        self.region = RegionSelector(lambda: self.settings.capture.max_image_side, self)
+        self.pointer = PointCapturer(lambda: self.settings.capture, self)
+        self.hotkeys = HotkeyManager(self)
+        self.tray = Tray(app_icon(), self) if enable_tray and QSystemTrayIcon.isSystemTrayAvailable() else None
+        self._settings_dialog: SettingsDialog | None = None
+        self._assistant: MessageWidget | None = None
+        self._assistant_text = ""
+        self._assistant_model = ""
+        self._render_timer = QTimer(self)
+        self._render_timer.setSingleShot(True)
+        self._render_timer.timeout.connect(self._render_stream)
+
+        p = self.panel
+        p.send_requested.connect(self.send)
+        p.stop_requested.connect(self.streamer.cancel)
+        p.region_requested.connect(self.capture_region)
+        p.new_chat_requested.connect(self.new_chat)
+        p.settings_requested.connect(self.open_settings)
+        p.model_selected.connect(self._on_model_selected)
+        self.streamer.delta.connect(self._on_delta)
+        self.streamer.finished.connect(self._on_finished)
+        self.streamer.failed.connect(self._on_failed)
+        self.region.captured.connect(self._on_captured)
+        self.region.cancelled.connect(p.end_capture)
+        self.pointer.captured.connect(self._on_captured)
+        self.pointer.failed.connect(self._on_point_failed)
+        self.hotkeys.activated.connect(self._on_hotkey, Qt.ConnectionType.QueuedConnection)
+        hints = QGuiApplication.styleHints()
+        if hasattr(hints, "colorSchemeChanged"):
+            hints.colorSchemeChanged.connect(self._on_color_scheme_changed)
+        if self.tray is not None:
+            self.tray.toggle_requested.connect(self.toggle_panel)
+            self.tray.region_requested.connect(self.capture_region)
+            self.tray.new_chat_requested.connect(self.new_chat)
+            self.tray.settings_requested.connect(self.open_settings)
+            self.tray.quit_requested.connect(self.quit)
+
+    # ---- lifecycle -------------------------------------------------------------------------------------------
+
+    def start(self) -> None:
+        self.panel.place_on_screen(self._cursor_screen() if self.settings.panel.follow_cursor_screen else None)
+        self.panel.show()
+        self._apply_settings()
+        if not self.settings.panel.start_collapsed:
+            self.panel.expand()
+        self._start_hotkeys()
+        if self.tray is not None:
+            self.tray.show()
+
+    def quit(self) -> None:
+        self.hotkeys.stop()
+        self.streamer.reset()
+        self.pointer.shutdown()
+        if self.tray is not None:
+            self.tray.hide()
+        QApplication.quit()
+
+    def _start_hotkeys(self) -> None:
+        if not self._enable_hotkeys:
+            return
+        errors = self.hotkeys.start(self.settings.hotkeys.bindings())
+        if errors:
+            details = "; ".join(f"{action}: {error}" for action, error in errors.items())
+            self.panel.show_status(f"Some hotkeys are unavailable ({details}). Change them in Settings.", error=True)
+
+    def _save(self) -> None:
+        if self._persist:
+            try:
+                self.settings.save()
+            except OSError as exc:
+                log.warning("Could not save settings: %s", exc)
+
+    def _apply_settings(self) -> None:
+        if resolve_theme(self.settings.panel.theme) != PALETTE.name:
+            self._apply_theme()
+        self.panel.apply_settings(self.settings.panel)
+        self.panel.composer.max_image_side = self.settings.capture.max_image_side
+        win32.set_capture_excluded(int(self.panel.winId()), self.settings.capture.exclude_panel_from_capture)
+        self.refresh_models()
+        hotkeys = self.settings.hotkeys.bindings()
+        self.panel.composer.set_hotkeys(hotkeys)
+        if self.tray is not None:
+            self.tray.set_hotkeys(hotkeys)
+
+    def _apply_theme(self) -> None:
+        app = QApplication.instance()
+        if app is not None:
+            apply_theme(app, self.settings.panel.theme)
+        self.panel.apply_theme()
+
+    def _on_color_scheme_changed(self, _scheme) -> None:
+        if self.settings.panel.theme == "system" and resolve_theme("system") != PALETTE.name:
+            self._apply_theme()
+            self.refresh_models()
+
+    # ---- panel ---------------------------------------------------------------------------------------------------
+
+    def _cursor_screen(self):
+        return QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+
+    def _target_screen(self):
+        return self._cursor_screen() if self.settings.panel.follow_cursor_screen else None
+
+    def toggle_panel(self) -> None:
+        if self.panel.is_collapsed:
+            self.panel.expand(screen=self._target_screen())
+        elif not self.panel.isActiveWindow():
+            self.panel.expand()
+        else:
+            self.panel.collapse()
+
+    def _on_hotkey(self, action: str) -> None:
+        log.debug("hotkey %s", action)
+        {"toggle": self.toggle_panel, "region": self.capture_region, "point": self.capture_point}.get(
+            action, lambda: None
+        )()
+
+    # ---- captures ------------------------------------------------------------------------------------------------
+
+    def capture_region(self) -> None:
+        if self.region.active:
+            return
+        self.panel.begin_capture()
+        self._without_panel_in_capture(self.region.start)
+
+    def capture_point(self, at: tuple[int, int] | None = None) -> None:
+        """Capture the UI element under the mouse (or under the physical point ``at``)."""
+        if self.pointer.busy:
+            return
+        x, y = at if at is not None else win32.cursor_pos()
+        self.panel.begin_capture()
+        self._without_panel_in_capture(lambda: self.pointer.capture(x, y))
+
+    def _without_panel_in_capture(self, grab: Callable[[], None]) -> None:
+        """Run ``grab`` while the panel is invisible to screen capture, so it never ends up in screenshots."""
+        panel = self.panel
+        if not panel.isVisible() or self.settings.capture.exclude_panel_from_capture:
+            grab()
+            return
+        hwnd = int(panel.winId())
+        if win32.set_capture_excluded(hwnd, True):
+            restore = lambda: win32.set_capture_excluded(hwnd, False)  # noqa: E731
+        else:  # older Windows: fade out instead
+            opacity = panel.windowOpacity()
+            panel.setWindowOpacity(0.0)
+            restore = lambda: panel.setWindowOpacity(opacity)  # noqa: E731
+
+        def run() -> None:
+            try:
+                grab()
+            except Exception:  # noqa: BLE001
+                log.exception("Screen capture failed")
+                panel.end_capture()
+                panel.show_status("Screen capture failed. See the log for details.", error=True)
+            finally:
+                restore()
+
+        QTimer.singleShot(CAPTURE_HIDE_DELAY_MS, run)
+
+    def _on_captured(self, capture: ScreenCapture) -> None:
+        self.panel.end_capture()
+        self.panel.add_capture(capture)
+        self.panel.expand(screen=self._target_screen())
+
+    def _on_point_failed(self, message: str) -> None:
+        self.panel.end_capture()
+        self.panel.expand(screen=self._target_screen())
+        self.panel.show_status(message, error=True)
+
+    # ---- models --------------------------------------------------------------------------------------------------
+
+    @staticmethod
+    def model_label(provider: ProviderSettings, model: str) -> str:
+        return "Offline demo" if provider.kind == "demo" else f"{model} · {provider.label}"
+
+    def refresh_models(self) -> None:
+        entries = []
+        for pid, provider in self.settings.providers.items():
+            active = pid == self.settings.provider
+            if not (active or is_ready(pid, provider, self.secrets)):
+                continue
+            models = list(provider.models)
+            if active and self.settings.model and self.settings.model not in models:
+                models.insert(0, self.settings.model)
+            entries += [(pid, model, self.model_label(provider, model)) for model in models]
+        self.panel.set_models(entries, (self.settings.provider, self.settings.model))
+        pid, provider = self.settings.active_provider()
+        self.panel.chat.empty.set_info(
+            self.settings.hotkeys.bindings(), self.model_label(provider, self.settings.model), provider.kind == "demo"
+        )
+
+    def _on_model_selected(self, provider_id: str, model: str) -> None:
+        self.settings.provider, self.settings.model = provider_id, model
+        self._save()
+        self.refresh_models()
+
+    # ---- conversation --------------------------------------------------------------------------------------------
+
+    def send(self, text: str, captures: list[ScreenCapture]) -> None:
+        if self.streamer.busy:
+            self.panel.composer.restore(text, captures)
+            return
+        pid, provider_settings = self.settings.active_provider()
+        model = self.settings.model or (provider_settings.models[0] if provider_settings.models else "")
+        try:
+            provider = create_provider(pid, provider_settings, self.secrets)
+        except ProviderError as exc:
+            self.panel.composer.restore(text, captures)
+            self.panel.show_status(str(exc), error=True)
+            return
+
+        self.session.add_user(text, captures)
+        user = MessageWidget("user", "You", captures)
+        user.set_user_text(text)
+        self.panel.chat.add_message(user)
+        self._assistant = MessageWidget("assistant", self.model_label(provider_settings, model))
+        self._assistant.set_markdown("")
+        self.panel.chat.add_message(self._assistant)
+        self._assistant_text, self._assistant_model = "", model
+
+        capture_cfg = self.settings.capture
+        messages = self.session.build_messages(
+            self.settings.system_prompt,
+            images_in_history=capture_cfg.images_in_history,
+            include_ui_text=capture_cfg.include_ui_text,
+            max_ui_text_chars=capture_cfg.max_ui_text_chars,
+        )
+        self.panel.set_busy(True)
+        self.streamer.start(provider, messages, model)
+
+    def _on_delta(self, chunk: str) -> None:
+        self._assistant_text += chunk
+        if not self._render_timer.isActive():
+            self._render_timer.start(STREAM_RENDER_INTERVAL_MS)
+
+    def _render_stream(self) -> None:
+        if self._assistant is not None:
+            self._assistant.set_markdown(self._assistant_text)
+
+    def _end_stream(self, text: str, note: str = "", *, error: bool = False) -> None:
+        self._render_timer.stop()
+        self.panel.set_busy(False)
+        widget, self._assistant = self._assistant, None
+        if widget is not None:
+            widget.set_markdown(text, done=True)
+            widget.body.setVisible(bool(text) or not note)
+            widget.set_note(note, error=error)
+        if text.strip():
+            self.session.add_assistant(text, self._assistant_model)
+        self.panel.notify_reply_ready()
+
+    def _on_finished(self, text: str, cancelled: bool) -> None:
+        self._end_stream(text, "Stopped." if cancelled else ("" if text.strip() else "The model returned an empty reply."))
+
+    def _on_failed(self, message: str, partial: str) -> None:
+        self._end_stream(partial, message, error=True)
+
+    def new_chat(self) -> None:
+        self.streamer.reset()
+        self._render_timer.stop()
+        self._assistant = None
+        self.panel.set_busy(False)
+        self.session.clear()
+        self.panel.chat.clear()
+        if not self.panel.is_collapsed:
+            self.panel.composer.focus_input()
+
+    # ---- settings ------------------------------------------------------------------------------------------------
+
+    def open_settings(self) -> None:
+        if self._settings_dialog is not None:
+            self._settings_dialog.raise_()
+            self._settings_dialog.activateWindow()
+            return
+        self.hotkeys.stop()  # let the shortcut editors receive key combinations
+        if self.panel.is_collapsed:
+            self.panel.expand(focus_input=False)
+        dialog = SettingsDialog(self.settings, self.secrets, self.panel)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.finished.connect(lambda code: self._on_settings_closed(dialog, code))
+        self._settings_dialog = dialog
+        dialog.open()
+
+    def _on_settings_closed(self, dialog: SettingsDialog, code: int) -> None:
+        self._settings_dialog = None
+        if code == QDialog.DialogCode.Accepted:
+            self.settings = dialog.result_settings()
+            self._save()
+            self._apply_settings()
+        self._start_hotkeys()
+
+
+def _parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="glanceai", description="Point at anything on your screen and ask an LLM.")
+    parser.add_argument("--demo", action="store_true", help="use the offline demo model (nothing is saved)")
+    parser.add_argument("--collapsed", action="store_true", help="start tucked away at the screen edge")
+    parser.add_argument("--no-hotkeys", action="store_true", help="do not register global hotkeys")
+    parser.add_argument("--version", action="version", version=f"GlanceAI {__version__}")
+    return parser.parse_args(argv)
+
+
+def setup_logging() -> None:
+    log_dir = app_home() / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    handlers: list[logging.Handler] = [
+        RotatingFileHandler(log_dir / "glanceai.log", maxBytes=1_000_000, backupCount=3, encoding="utf-8")
+    ]
+    if sys.stderr is not None:
+        handlers.append(logging.StreamHandler())
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=handlers)
+
+    def excepthook(exc_type, exc, tb) -> None:
+        logging.getLogger("glanceai").critical("Unhandled exception", exc_info=(exc_type, exc, tb))
+
+    sys.excepthook = excepthook
+
+
+def apply_theme(app: QApplication, theme: str = "light") -> None:
+    """Activate a theme (light | dark | system) for the whole application."""
+    palette = set_theme(theme)
+    hints = app.styleHints()
+    if theme == "system":
+        if hasattr(hints, "unsetColorScheme"):
+            hints.unsetColorScheme()
+    elif hasattr(hints, "setColorScheme"):  # keeps native bits (spin arrows, check boxes) in step with our palette
+        hints.setColorScheme(Qt.ColorScheme.Light if palette.name == "light" else Qt.ColorScheme.Dark)
+    app.setFont(ui_font(10))
+    arrow = write_glyph_file("chevron_down", palette.text_dim, 10, app_home() / "cache")
+    app.setStyleSheet(stylesheet(combo_arrow=arrow))
+
+
+def run(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv if argv is None else argv)
+    args = _parse_args(argv[1:])
+    setup_logging()
+    win32.set_app_user_model_id("GlanceAI.Desktop")
+    app = QApplication(argv[:1])
+    app.setApplicationName("GlanceAI")
+    app.setApplicationDisplayName("Glance")
+    app.setQuitOnLastWindowClosed(False)
+    app.setWindowIcon(app_icon())
+
+    instance = SingleInstance(f"GlanceAI-{getpass.getuser()}")
+    if not instance.acquire():
+        log.info("GlanceAI is already running; asked it to show itself")
+        return 0
+
+    settings = Settings.load()
+    apply_theme(app, settings.panel.theme)
+    if args.demo:
+        settings.provider, settings.model = "demo", "demo"
+    if args.collapsed:
+        settings.panel.start_collapsed = True
+    controller = GlanceApp(settings, SecretStore(), enable_hotkeys=not args.no_hotkeys, persist=not args.demo)
+    instance.message_received.connect(lambda _message: controller.panel.expand(screen=controller._target_screen()))
+    controller.start()
+    log.info("GlanceAI %s started (provider=%s, model=%s)", __version__, settings.provider, settings.model)
+    return app.exec()

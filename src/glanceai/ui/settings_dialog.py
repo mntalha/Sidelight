@@ -1,0 +1,377 @@
+"""Settings dialog: model providers, panel behaviour, capture, hotkeys and instructions."""
+
+from __future__ import annotations
+
+import copy
+import os
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
+    QHBoxLayout,
+    QKeySequenceEdit,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QSlider,
+    QSpinBox,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from glanceai.config import DEFAULT_SYSTEM_PROMPT, ProviderSettings, SecretStore, Settings
+from glanceai.llm.registry import KIND_LABELS, PROVIDER_CLASSES, resolve_api_key
+from glanceai.llm.types import Message
+from glanceai.platform.hotkeys import HotkeyError, parse_hotkey
+from glanceai.ui.async_call import run_async
+from glanceai.ui.theme import THEME_CHOICES
+
+HOTKEY_LABELS = {
+    "point": "Capture what's under the mouse",
+    "region": "Select a region / window",
+    "toggle": "Show / tuck away the panel",
+}
+
+
+def _percent_slider(value: float, minimum: int = 20) -> QSlider:
+    slider = QSlider(Qt.Orientation.Horizontal)
+    slider.setRange(minimum, 100)
+    slider.setValue(round(value * 100))
+    return slider
+
+
+def _spin(value: int, lo: int, hi: int, step: int = 1, suffix: str = "") -> QSpinBox:
+    spin = QSpinBox()
+    spin.setRange(lo, hi)
+    spin.setSingleStep(step)
+    spin.setValue(value)
+    if suffix:
+        spin.setSuffix(suffix)
+    return spin
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, settings: Settings, secrets: SecretStore, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Glance settings")
+        self.setMinimumWidth(600)
+        self._settings = copy.deepcopy(settings)
+        self._secrets = secrets
+        self._pending_keys: dict[str, str | None] = {}
+        self._current_pid: str | None = None
+
+        tabs = QTabWidget()
+        tabs.addTab(self._build_model_tab(), "Model")
+        tabs.addTab(self._build_panel_tab(), "Panel")
+        tabs.addTab(self._build_capture_tab(), "Capture")
+        tabs.addTab(self._build_hotkey_tab(), "Hotkeys")
+        tabs.addTab(self._build_prompt_tab(), "Instructions")
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self._on_save)
+        buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addWidget(tabs)
+        layout.addWidget(buttons)
+
+    def result_settings(self) -> Settings:
+        return self._settings
+
+    # ---- model tab -------------------------------------------------------------------------------------------
+
+    def _build_model_tab(self) -> QWidget:
+        page = QWidget()
+        form = QFormLayout(page)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.provider_combo = QComboBox()
+        for pid, provider in self._settings.providers.items():
+            self.provider_combo.addItem(provider.label or pid, pid)
+        form.addRow("Provider", self.provider_combo)
+        self.kind_label = QLabel()
+        self.kind_label.setObjectName("Dim")
+        form.addRow("Type", self.kind_label)
+        self.url_edit = QLineEdit()
+        form.addRow("Endpoint URL", self.url_edit)
+        self.key_edit = QLineEdit()
+        self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.clear_key = QPushButton("Forget saved key")
+        self.clear_key.clicked.connect(self._forget_key)
+        key_row = QHBoxLayout()
+        key_row.addWidget(self.key_edit, 1)
+        key_row.addWidget(self.clear_key)
+        form.addRow("API key", key_row)
+        self.entra_check = QCheckBox("Sign in with Microsoft Entra ID when there is no key (az login, VS Code, …)")
+        form.addRow("", self.entra_check)
+        self.version_edit = QLineEdit()
+        form.addRow("API version", self.version_edit)
+        self.models_edit = QPlainTextEdit()
+        self.models_edit.setPlaceholderText("One model (Azure: deployment name) per line; the first is the default")
+        self.models_edit.setFixedHeight(110)
+        form.addRow("Models", self.models_edit)
+        actions = QHBoxLayout()
+        self.fetch_button = QPushButton("Fetch models")
+        self.fetch_button.clicked.connect(self._fetch_models)
+        self.test_button = QPushButton("Test connection")
+        self.test_button.clicked.connect(self._test_connection)
+        actions.addWidget(self.fetch_button)
+        actions.addWidget(self.test_button)
+        actions.addStretch(1)
+        form.addRow("", actions)
+        self.model_status = QLabel()
+        self.model_status.setWordWrap(True)
+        self.model_status.setObjectName("Dim")
+        self.model_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        form.addRow("", self.model_status)
+        note = QLabel("API keys are stored in Windows Credential Manager, never in the settings file.")
+        note.setObjectName("Faint")
+        note.setWordWrap(True)
+        form.addRow("", note)
+
+        self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
+        index = max(0, self.provider_combo.findData(self._settings.provider))
+        self.provider_combo.setCurrentIndex(index)
+        self._on_provider_changed(index)
+        return page
+
+    def _on_provider_changed(self, _index: int) -> None:
+        if self._current_pid is not None:
+            self._store_provider_form(self._current_pid)
+        pid = self.provider_combo.currentData()
+        self._current_pid = pid
+        provider = self._settings.providers[pid]
+        self.kind_label.setText(KIND_LABELS.get(provider.kind, provider.kind))
+        is_demo, is_azure = provider.kind == "demo", provider.kind == "azure"
+        self.url_edit.setText(provider.base_url)
+        self.url_edit.setPlaceholderText(
+            "https://<resource>.openai.azure.com  or  …/openai/v1" if is_azure else "https://…/v1"
+        )
+        self.key_edit.clear()
+        _key, source = resolve_api_key(pid, provider, self._secrets)
+        if self._pending_keys.get(pid) is None and pid in self._pending_keys:
+            source = ""
+        hint = f"Using key {source}" if source else (f"Paste a key, or set ${provider.api_key_env}" if provider.api_key_env else "Optional")
+        self.key_edit.setPlaceholderText(hint)
+        self.entra_check.setChecked(provider.use_entra_id)
+        self.version_edit.setText(provider.api_version)
+        self.models_edit.setPlainText("\n".join(provider.models))
+        for widget in (self.url_edit, self.key_edit, self.clear_key, self.models_edit, self.fetch_button, self.test_button):
+            widget.setEnabled(not is_demo)
+        self.entra_check.setVisible(is_azure)
+        self.version_edit.setEnabled(is_azure)
+        self.model_status.clear()
+
+    def _store_provider_form(self, pid: str) -> None:
+        provider = self._settings.providers[pid]
+        if provider.kind == "demo":
+            return
+        provider.base_url = self.url_edit.text().strip()
+        provider.use_entra_id = self.entra_check.isChecked()
+        provider.api_version = self.version_edit.text().strip()
+        provider.models = [line.strip() for line in self.models_edit.toPlainText().splitlines() if line.strip()]
+        typed = self.key_edit.text().strip()
+        if typed:
+            self._pending_keys[pid] = typed
+
+    def _forget_key(self) -> None:
+        if self._current_pid:
+            self._pending_keys[self._current_pid] = None
+            self.key_edit.clear()
+            self.key_edit.setPlaceholderText("Saved key will be removed when you click Save")
+
+    def _form_provider(self):
+        pid = self._current_pid
+        self._store_provider_form(pid)
+        provider = copy.deepcopy(self._settings.providers[pid])
+        if self._pending_keys.get(pid):
+            key = self._pending_keys[pid]
+        elif pid in self._pending_keys:  # saved key is being forgotten; the environment variable still applies
+            key = os.environ.get(provider.api_key_env) if provider.api_key_env else None
+        else:
+            key = resolve_api_key(pid, provider, self._secrets)[0]
+        return PROVIDER_CLASSES[provider.kind](pid, provider, key), provider
+
+    def _fetch_models(self) -> None:
+        provider, _settings = self._form_provider()
+        self.model_status.setText("Fetching models…")
+        self.fetch_button.setEnabled(False)
+
+        def done(models, error) -> None:
+            self.fetch_button.setEnabled(True)
+            if error is not None:
+                self.model_status.setText(f"Could not list models: {error}")
+            elif not models:
+                self.model_status.setText("The endpoint returned no models.")
+            else:
+                current = [m for m in self.models_edit.toPlainText().splitlines() if m.strip()]
+                merged = current + [m for m in models if m not in current]
+                self.models_edit.setPlainText("\n".join(merged))
+                self.model_status.setText(f"Found {len(models)} models. Reorder so your favourite is first.")
+
+        run_async(provider.list_models, done, self)
+
+    def _test_connection(self) -> None:
+        provider, settings = self._form_provider()
+        model = settings.models[0] if settings.models else ""
+        self.model_status.setText(f"Sending a test message to {model or '(no model)'}…")
+        self.test_button.setEnabled(False)
+
+        def call() -> str:
+            messages = [Message("user", "Reply with exactly: OK")]
+            return "".join(provider.stream_chat(messages, model)).strip()
+
+        def done(reply, error) -> None:
+            self.test_button.setEnabled(True)
+            if error is not None:
+                self.model_status.setText(f"✗ {error}")
+            else:
+                self.model_status.setText(f"✓ Connected. {model} replied: {reply[:120]!r}")
+
+        run_async(call, done, self)
+
+    # ---- other tabs ------------------------------------------------------------------------------------------
+
+    def _build_panel_tab(self) -> QWidget:
+        p = self._settings.panel
+        page = QWidget()
+        form = QFormLayout(page)
+        self.theme_combo = QComboBox()
+        for key, label in THEME_CHOICES.items():
+            self.theme_combo.addItem(label, key)
+        self.theme_combo.setCurrentIndex(max(0, self.theme_combo.findData(p.theme)))
+        form.addRow("Theme", self.theme_combo)
+        self.width_spin = _spin(p.width, 320, 1200, 10, " px")
+        self.peek_spin = _spin(p.peek, 8, 80, 1, " px")
+        self.auto_hide_check = QCheckBox("Slide away when I'm working elsewhere")
+        self.auto_hide_check.setChecked(p.auto_hide)
+        self.delay_spin = _spin(p.auto_hide_delay_ms, 300, 30000, 250, " ms")
+        self.idle_slider = _percent_slider(p.idle_opacity)
+        self.collapsed_slider = _percent_slider(p.collapsed_opacity)
+        self.alpha_slider = _percent_slider(p.background_alpha / 255, 40)
+        self.follow_check = QCheckBox("Open on the monitor where the mouse is")
+        self.follow_check.setChecked(p.follow_cursor_screen)
+        self.start_collapsed_check = QCheckBox("Start tucked away")
+        self.start_collapsed_check.setChecked(p.start_collapsed)
+        form.addRow("Panel width", self.width_spin)
+        form.addRow("Visible edge when tucked away", self.peek_spin)
+        form.addRow("", self.auto_hide_check)
+        form.addRow("Auto-hide after", self.delay_spin)
+        form.addRow("Opacity when idle", self.idle_slider)
+        form.addRow("Opacity when tucked away", self.collapsed_slider)
+        form.addRow("Background opacity", self.alpha_slider)
+        form.addRow("", self.follow_check)
+        form.addRow("", self.start_collapsed_check)
+        return page
+
+    def _build_capture_tab(self) -> QWidget:
+        c = self._settings.capture
+        page = QWidget()
+        form = QFormLayout(page)
+        self.max_side_spin = _spin(c.max_image_side, 512, 4096, 64, " px")
+        self.ui_text_check = QCheckBox("Send the text of pointed elements (read via accessibility APIs)")
+        self.ui_text_check.setChecked(c.include_ui_text)
+        self.ui_chars_spin = _spin(c.max_ui_text_chars, 500, 50000, 500, " chars")
+        self.history_spin = _spin(c.images_in_history, 0, 20)
+        self.exclude_check = QCheckBox("Hide the panel from all screenshots and screen sharing")
+        self.exclude_check.setChecked(c.exclude_panel_from_capture)
+        form.addRow("Longest image side", self.max_side_spin)
+        form.addRow("", self.ui_text_check)
+        form.addRow("Max text per capture", self.ui_chars_spin)
+        form.addRow("Keep images for the last", self.history_spin)
+        form.addRow("", QLabel("user turns (older images are dropped to save tokens)"))
+        form.addRow("", self.exclude_check)
+        return page
+
+    def _build_hotkey_tab(self) -> QWidget:
+        page = QWidget()
+        form = QFormLayout(page)
+        self.hotkey_edits: dict[str, QKeySequenceEdit] = {}
+        for action, label in HOTKEY_LABELS.items():
+            edit = QKeySequenceEdit(QKeySequence(getattr(self._settings.hotkeys, action)))
+            edit.setMaximumSequenceLength(1)
+            if hasattr(edit, "setClearButtonEnabled"):
+                edit.setClearButtonEnabled(True)
+            self.hotkey_edits[action] = edit
+            form.addRow(label, edit)
+        note = QLabel(
+            "Hotkeys work system-wide. Avoid Ctrl+Alt+letter combinations your keyboard layout uses for "
+            "characters (AltGr), e.g. Ctrl+Alt+Q for @ on Turkish/German layouts."
+        )
+        note.setObjectName("Faint")
+        note.setWordWrap(True)
+        form.addRow("", note)
+        return page
+
+    def _build_prompt_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.addWidget(QLabel("Instructions sent to the model with every conversation:"))
+        self.prompt_edit = QPlainTextEdit(self._settings.system_prompt)
+        layout.addWidget(self.prompt_edit, 1)
+        reset = QPushButton("Reset to default")
+        reset.clicked.connect(lambda: self.prompt_edit.setPlainText(DEFAULT_SYSTEM_PROMPT))
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(reset)
+        layout.addLayout(row)
+        return page
+
+    # ---- save ------------------------------------------------------------------------------------------------
+
+    def _on_save(self) -> None:
+        if self._current_pid is not None:
+            self._store_provider_form(self._current_pid)
+        hotkeys = {}
+        for action, edit in self.hotkey_edits.items():
+            text = edit.keySequence().toString(QKeySequence.SequenceFormat.PortableText)
+            if text:
+                try:
+                    parse_hotkey(text)
+                except HotkeyError as exc:
+                    QMessageBox.warning(self, "Invalid hotkey", f"{HOTKEY_LABELS[action]}: {exc}")
+                    return
+            hotkeys[action] = text
+        if len({v for v in hotkeys.values() if v}) < len([v for v in hotkeys.values() if v]):
+            QMessageBox.warning(self, "Invalid hotkey", "Each action needs a different hotkey.")
+            return
+        for pid, key in self._pending_keys.items():
+            try:
+                self._secrets.set(pid, key)
+            except Exception as exc:  # noqa: BLE001
+                QMessageBox.warning(self, "Could not save API key", f"{pid}: {exc}")
+                return
+
+        s = self._settings
+        for action, text in hotkeys.items():
+            setattr(s.hotkeys, action, text)
+        s.panel.theme = self.theme_combo.currentData() or "light"
+        s.panel.width = self.width_spin.value()
+        s.panel.peek = self.peek_spin.value()
+        s.panel.auto_hide = self.auto_hide_check.isChecked()
+        s.panel.auto_hide_delay_ms = self.delay_spin.value()
+        s.panel.idle_opacity = self.idle_slider.value() / 100
+        s.panel.collapsed_opacity = self.collapsed_slider.value() / 100
+        s.panel.background_alpha = round(self.alpha_slider.value() / 100 * 255)
+        s.panel.follow_cursor_screen = self.follow_check.isChecked()
+        s.panel.start_collapsed = self.start_collapsed_check.isChecked()
+        s.capture.max_image_side = self.max_side_spin.value()
+        s.capture.include_ui_text = self.ui_text_check.isChecked()
+        s.capture.max_ui_text_chars = self.ui_chars_spin.value()
+        s.capture.images_in_history = self.history_spin.value()
+        s.capture.exclude_panel_from_capture = self.exclude_check.isChecked()
+        s.system_prompt = self.prompt_edit.toPlainText().strip() or DEFAULT_SYSTEM_PROMPT
+
+        pid = self.provider_combo.currentData()
+        provider: ProviderSettings = s.providers[pid]
+        s.provider = pid
+        if provider.models and s.model not in provider.models:
+            s.model = provider.models[0]
+        elif not provider.models and provider.kind != "demo":
+            s.model = ""
+        self.accept()

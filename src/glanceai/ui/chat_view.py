@@ -1,0 +1,315 @@
+"""Conversation view: message rows rendered from Markdown, plus the empty state."""
+
+from __future__ import annotations
+
+import math
+
+from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QCursor, QDesktopServices, QGuiApplication, QPixmap, QTextOption
+from PySide6.QtWidgets import (
+    QDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QScrollArea,
+    QSizePolicy,
+    QTextBrowser,
+    QToolButton,
+    QToolTip,
+    QVBoxLayout,
+    QWidget,
+)
+
+from glanceai.capture.models import ScreenCapture
+from glanceai.ui.icons import logo_pixmap, set_glyph
+from glanceai.ui.markdown_render import render_markdown
+from glanceai.ui.theme import PALETTE, document_css
+
+
+def capture_pixmap(capture: ScreenCapture) -> QPixmap:
+    pixmap = QPixmap()
+    pixmap.loadFromData(capture.image_png, "PNG")
+    return pixmap
+
+
+class ImagePreview(QDialog):
+    """Click a capture thumbnail to see what will be (or was) sent."""
+
+    def __init__(self, capture: ScreenCapture, parent: QWidget | None = None) -> None:
+        super().__init__(parent, Qt.WindowType.Dialog | Qt.WindowType.WindowStaysOnTopHint)
+        self.setWindowTitle(capture.short_label)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        pixmap = capture_pixmap(capture)
+        screen = QGuiApplication.primaryScreen().availableGeometry()
+        bound = QSize(int(screen.width() * 0.7), int(screen.height() * 0.7))
+        if pixmap.width() > bound.width() or pixmap.height() > bound.height():
+            pixmap = pixmap.scaled(bound, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        layout = QVBoxLayout(self)
+        image = QLabel()
+        image.setPixmap(pixmap)
+        layout.addWidget(image)
+        meta = QLabel(f"{capture.short_label}   ·   {capture.width} × {capture.height} px")
+        meta.setObjectName("Dim")
+        layout.addWidget(meta)
+
+
+class CaptureThumb(QLabel):
+    def __init__(self, capture: ScreenCapture, size: QSize | None = None, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        size = size or QSize(72, 44)
+        self.capture = capture
+        self.setFixedSize(size)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip(f"{capture.short_label}\n{capture.width} × {capture.height} px — click to preview")
+        pixmap = capture_pixmap(capture)
+        dpr = self.devicePixelRatioF() or 1.0
+        scaled = pixmap.scaled(
+            int(size.width() * dpr),
+            int(size.height() * dpr),
+            Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        scaled.setDevicePixelRatio(dpr)
+        self.setPixmap(scaled)
+        self.setScaledContents(False)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setObjectName("Thumb")
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            ImagePreview(self.capture, self.window()).show()
+
+
+class MarkdownView(QTextBrowser):
+    """Read-only rich text that grows to fit its content (the surrounding list scrolls, not this)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setOpenLinks(False)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.viewport().setAutoFillBackground(False)
+        self.document().setDocumentMargin(1)
+        self.document().documentLayout().documentSizeChanged.connect(self._fit)
+        self.anchorClicked.connect(self._on_anchor)
+        self.code_blocks: list[str] = []
+        self._source: tuple[str, str] = ("plain", "")
+        self._apply_colors()
+        self.setFixedHeight(20)
+
+    def _apply_colors(self) -> None:
+        self.setStyleSheet(f"QTextBrowser {{ background: transparent; border: none; color: {PALETTE.text}; }}")
+        self.document().setDefaultStyleSheet(document_css())
+
+    def apply_theme(self) -> None:
+        """Re-render with the current palette (colours are baked into the generated HTML)."""
+        self._apply_colors()
+        kind, text = self._source
+        if kind == "markdown":
+            self.set_markdown(text)
+        else:
+            self.set_plain(text)
+
+    def set_markdown(self, text: str) -> None:
+        self._source = ("markdown", text)
+        rendered = render_markdown(text)
+        self.code_blocks = rendered.code_blocks
+        self.setHtml(rendered.html)
+        self._fit()
+
+    def set_plain(self, text: str) -> None:
+        self._source = ("plain", text)
+        self.code_blocks = []
+        self.setPlainText(text)
+        self._fit()
+
+    def _fit(self, *_args) -> None:
+        height = math.ceil(self.document().size().height()) + 2
+        if height != self.height():
+            self.setFixedHeight(height)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit()
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()  # let the conversation scroll
+
+    def _on_anchor(self, url: QUrl) -> None:
+        target = url.toString()
+        if target.startswith("copy:"):
+            index = int(target.split(":", 1)[1] or -1)
+            if 0 <= index < len(self.code_blocks):
+                QGuiApplication.clipboard().setText(self.code_blocks[index])
+                QToolTip.showText(QCursor.pos(), "Copied", self)
+        elif url.scheme() in ("http", "https"):
+            QDesktopServices.openUrl(url)
+
+
+class MessageWidget(QFrame):
+    def __init__(
+        self, role: str, author: str, captures: list[ScreenCapture] | None = None, parent: QWidget | None = None
+    ) -> None:
+        super().__init__(parent)
+        self.role = role
+        self.text = ""
+        self.setObjectName("UserMessage" if role == "user" else "AssistantMessage")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(*((10, 8, 10, 8) if role == "user" else (2, 2, 2, 2)))
+        layout.setSpacing(6)
+
+        header = QHBoxLayout()
+        header.setSpacing(6)
+        avatar = QLabel()
+        if role == "user":
+            set_glyph(avatar, "person", "text_dim", 16)
+        else:
+            avatar.setPixmap(logo_pixmap(18))
+        header.addWidget(avatar)
+        name = QLabel(author)
+        name.setObjectName("Author")
+        header.addWidget(name)
+        header.addStretch(1)
+        self.copy_button = QToolButton()
+        set_glyph(self.copy_button, "copy", "text_faint", 14)
+        self.copy_button.setToolTip("Copy response")
+        self.copy_button.clicked.connect(self._copy_all)
+        self.copy_button.setVisible(False)
+        header.addWidget(self.copy_button)
+        layout.addLayout(header)
+
+        if captures:
+            thumbs = QHBoxLayout()
+            thumbs.setSpacing(6)
+            for capture in captures[:6]:
+                thumbs.addWidget(CaptureThumb(capture))
+            thumbs.addStretch(1)
+            layout.addLayout(thumbs)
+
+        self.body = MarkdownView()
+        layout.addWidget(self.body)
+        self.note = QLabel()
+        self.note.setWordWrap(True)
+        self.note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.note.setVisible(False)
+        layout.addWidget(self.note)
+
+    def set_user_text(self, text: str) -> None:
+        self.text = text
+        self.body.set_plain(text)
+        self.body.setVisible(bool(text))
+
+    def set_markdown(self, text: str, *, done: bool = False) -> None:
+        self.text = text
+        self.body.set_markdown(text if text else "…")
+        self.copy_button.setVisible(done and bool(text))
+
+    def set_note(self, text: str, *, error: bool = False) -> None:
+        self.note.setObjectName("ErrorText" if error else "Faint")
+        self.note.setText(text)
+        self.note.style().unpolish(self.note)
+        self.note.style().polish(self.note)
+        self.note.setVisible(bool(text))
+
+    def _copy_all(self) -> None:
+        QGuiApplication.clipboard().setText(self.text)
+        QToolTip.showText(self.copy_button.mapToGlobal(self.copy_button.rect().bottomLeft()), "Copied", self)
+
+    def apply_theme(self) -> None:
+        self.body.apply_theme()
+
+
+class EmptyState(QWidget):
+    settings_requested = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 40, 12, 12)
+        layout.setSpacing(10)
+        logo = QLabel()
+        logo.setPixmap(logo_pixmap(48))
+        logo.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(logo)
+        title = QLabel("Point at it. Ask about it.")
+        title.setObjectName("EmptyTitle")
+        title.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(title)
+        self.tips = QLabel()
+        self.tips.setWordWrap(True)
+        self.tips.setTextFormat(Qt.TextFormat.RichText)
+        self.tips.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        self.tips.setObjectName("Dim")
+        layout.addWidget(self.tips)
+        self.model_hint = QLabel()
+        self.model_hint.setWordWrap(True)
+        self.model_hint.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        self.model_hint.setObjectName("Faint")
+        self.model_hint.linkActivated.connect(lambda _link: self.settings_requested.emit())
+        layout.addWidget(self.model_hint)
+
+    def set_info(self, hotkeys: dict[str, str], model_label: str, is_demo: bool) -> None:
+        key = f'<span style="color: {PALETTE.text};"><b>{{}}</b></span>'
+        rows = [
+            (hotkeys.get("point"), "capture whatever is under your mouse"),
+            (hotkeys.get("region"), "select a region or click a window"),
+            (hotkeys.get("toggle"), "show / tuck away this panel"),
+        ]
+        lines = [f"{key.format(k)} &nbsp;{what}" for k, what in rows if k]
+        lines.append(f"{key.format('Ctrl+V')} &nbsp;paste an image")
+        self.tips.setText("<br>".join(lines))
+        if is_demo:
+            self.model_hint.setText(
+                f'Offline demo mode. <a href="settings" style="color: {PALETTE.accent};">Connect a model</a>'
+            )
+        else:
+            self.model_hint.setText(f"Model: {model_label}")
+
+
+class ChatView(QScrollArea):
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        container = QWidget()
+        container.setObjectName("ChatContainer")
+        self._layout = QVBoxLayout(container)
+        self._layout.setContentsMargins(0, 4, 8, 4)
+        self._layout.setSpacing(14)
+        self.empty = EmptyState()
+        self._layout.addWidget(self.empty)
+        self._layout.addStretch(1)
+        self.setWidget(container)
+        self.viewport().setAutoFillBackground(False)
+        self._stick = True
+        bar = self.verticalScrollBar()
+        bar.valueChanged.connect(lambda value: setattr(self, "_stick", value >= bar.maximum() - 24))
+        bar.rangeChanged.connect(lambda _lo, hi: bar.setValue(hi) if self._stick else None)
+
+    def messages(self) -> list[MessageWidget]:
+        return [w for w in self.widget().findChildren(MessageWidget) if w.parent() is self.widget()]
+
+    def add_message(self, widget: MessageWidget) -> MessageWidget:
+        self.empty.hide()
+        self._layout.insertWidget(self._layout.count() - 1, widget)
+        self._stick = True
+        QTimer.singleShot(0, self.scroll_to_bottom)
+        return widget
+
+    def clear(self) -> None:
+        for widget in self.messages():
+            widget.setParent(None)
+            widget.deleteLater()
+        self.empty.show()
+
+    def apply_theme(self) -> None:
+        for message in self.messages():
+            message.apply_theme()
+
+    def scroll_to_bottom(self) -> None:
+        bar = self.verticalScrollBar()
+        bar.setValue(bar.maximum())

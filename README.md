@@ -1,0 +1,133 @@
+# GlanceAI
+
+**Point at anything on your screen and ask an LLM about it, without copy-pasting.**
+
+GlanceAI is a translucent assistant panel that lives at the edge of your Windows desktop. When you need
+help, point at the thing that's bothering you, such as an error in a terminal, a dialog, or a chart. Glance
+captures a screenshot of that element **plus the text behind it** (through Windows UI Automation) and the
+app/window it belongs to, then sends it to the model with your question. When you go back to work, the
+panel slides away into a slim handle on the screen edge. Click the handle to bring it back.
+
+![Glance panel (light theme) next to a terminal](docs/preview.png)
+
+<sub>Light theme (default). A dark theme is available in Settings → Panel → Theme ([preview](docs/preview-dark.png)).</sub>
+
+## Features
+
+- **Point & ask.** Hover over anything and press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd>. Glance finds the UI
+  element under the mouse, walks up to a meaningful container (an editor, a terminal pane, a dialog) and
+  attaches a screenshot with the **line of text under the pointer** and the element's **visible text**.
+- **Select a region.** Press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>R</kbd> (or the region button). Drag a rectangle, click a window to
+  snap to it, or press <kbd>Enter</kbd> for the whole screen. This works across multiple monitors with mixed DPI.
+- **Paste images.** Press <kbd>Ctrl</kbd>+<kbd>V</kbd> in the input to attach any image from the clipboard.
+- **Translucent, out of the way.** The panel stays on top, fades when you work elsewhere, slides to a slim handle
+  after a short delay and comes back on click or <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd>. A dot on the handle pulses while
+  an answer streams and stays lit when an unread reply arrives. Pin the panel to keep it open.
+- **Never captures itself.** The panel is hidden from its own screenshots, and optionally from all screen
+  capture and sharing.
+- **Pluggable models.** Azure OpenAI / Microsoft Foundry (API key or Microsoft Entra ID via `az login`), OpenAI,
+  Anthropic, Ollama and any OpenAI-compatible endpoint. Responses stream with Markdown and highlighted code
+  blocks that have a **Copy** button. An **offline demo** model shows exactly what would be sent.
+- **Light and dark themes.** Light is the default; dark or "Match Windows" are one click away, and the switch is live.
+
+## Getting started
+
+Requirements: Windows 10 2004+ or Windows 11, and Python 3.10+.
+
+```powershell
+git clone https://github.com/mntalha/GlanceAI.git
+cd GlanceAI
+python -m venv .venv
+.venv\Scripts\python -m pip install -e ".[dev]"
+
+.venv\Scripts\glanceai            # start (no console window)
+.venv\Scripts\python -m glanceai --demo     # try it with the offline demo model
+```
+
+Options: `--demo` (offline model, nothing saved), `--collapsed` (start tucked away), `--no-hotkeys`.
+
+> Anaconda/Miniconda Pythons work too. GlanceAI loads the Windows system ICU before PySide6 so conda's
+> `Library\bin\icuuc.dll` cannot break Qt ("DLL load failed … procedure could not be found").
+
+### Hotkeys
+
+| Hotkey | Action |
+| --- | --- |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd> | Capture the UI element under the mouse (screenshot + its text) |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>R</kbd> | Select a region or click a window |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd> | Show / focus / tuck away the panel |
+| <kbd>Enter</kbd> / <kbd>Shift</kbd>+<kbd>Enter</kbd> | Send / new line |
+| <kbd>Esc</kbd> | Tuck the panel away (or cancel a region selection) |
+| <kbd>Ctrl</kbd>+<kbd>L</kbd> / <kbd>Ctrl</kbd>+<kbd>,</kbd> | New chat / settings |
+
+All global hotkeys can be changed in **Settings → Hotkeys**. Avoid <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+letter combinations that your
+keyboard layout uses for AltGr characters (for example <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Q</kbd> types `@` on Turkish Q and German layouts).
+
+## Connecting a model
+
+Open **Settings → Model**, pick a provider, fill in the fields, then use **Fetch models** or **Test connection**.
+API keys are stored in **Windows Credential Manager**, never in the settings file. Environment variables work
+too (`AZURE_OPENAI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`).
+
+| Provider | Endpoint | Auth |
+| --- | --- | --- |
+| Azure OpenAI / Foundry | `https://<resource>.openai.azure.com` (models = deployment names) or a `…/openai/v1` URL | API key, or Microsoft Entra ID (`az login`, VS Code, …) |
+| OpenAI | `https://api.openai.com/v1` | API key |
+| Anthropic | `https://api.anthropic.com` | API key |
+| Ollama | `http://localhost:11434/v1` | none (use a vision model such as `qwen2.5vl`) |
+| OpenAI-compatible | LM Studio, vLLM, … | optional key |
+
+Use a **vision-capable** model. Glance sends images as well as text.
+
+## What gets sent
+
+Nothing leaves your machine until you press **Send**. Each message contains your text and, for each attached
+capture, the PNG (downscaled to 1600 px on the long side by default), the app and window title, and, for
+pointed elements, the UI path, the text under the pointer and the element's visible text. Only the last
+three turns keep their images (configurable) to keep token use down. You can preview every capture by
+clicking its thumbnail and remove it before sending.
+
+Settings live in `%APPDATA%\GlanceAI\settings.json` and logs in `%APPDATA%\GlanceAI\logs`.
+
+## How it works
+
+```
+hotkey ─► HotkeyManager (RegisterHotKey thread) ─► GlanceApp
+                                                  ├─ PointCapturer ─► UIAutomationService (COM MTA thread)
+                                                  │                    element under cursor → container,
+                                                  │                    text at pointer, visible text
+                                                  ├─ RegionSelector ─► one frozen-screenshot overlay per monitor
+                                                  ├─ ChatSession ──► provider-neutral messages (+ screen context)
+                                                  └─ ChatStreamer ─► provider.stream_chat() on a worker thread
+GlancePanel (translucent, always on top) ◄── streamed Markdown, captures, status
+```
+
+| Module | Responsibility |
+| --- | --- |
+| `glanceai/ui/panel.py` | Sliding translucent panel, auto-hide, handle strip, model picker |
+| `glanceai/ui/chat_view.py`, `composer.py`, `markdown_render.py` | Conversation, input with capture chips, Markdown → Qt HTML |
+| `glanceai/capture/` | Region overlay, point capture, screen geometry (physical ↔ Qt logical pixels), highlight flash |
+| `glanceai/platform/` | Win32 bindings, global hotkeys, UI Automation |
+| `glanceai/llm/` | OpenAI-compatible, Azure, Anthropic and demo providers (streaming SSE) |
+| `glanceai/chat/` | Conversation history and the streaming worker |
+| `glanceai/config.py` | Settings and secret storage |
+
+## Development
+
+```powershell
+.venv\Scripts\python -m pytest            # headless Qt tests (offscreen platform)
+.venv\Scripts\ruff check src tests scripts
+.venv\Scripts\python scripts\render_preview.py docs\preview.png --theme light   # README screenshot
+```
+
+## Roadmap
+
+- **VS Code / GitHub Copilot bridge.** A small VS Code extension that exposes your Copilot models (`vscode.lm`) to
+  Glance over localhost, so no separate API key is needed.
+- **Speak mode.** Push-to-talk questions and spoken answers, reusing the SpeakFreeAI speech pipeline.
+- **Live point mode.** A hover highlight that shows what will be captured, element-level snapping inside the region
+  overlay, and "expand to parent" on a capture.
+- **Agent actions.** Let the model propose follow-ups such as "open this file in VS Code" or "run this command",
+  with confirmation.
+- OCR fallback for text-only models, conversation history, resizable/left-docked panel, start with Windows,
+  and a packaged installer.

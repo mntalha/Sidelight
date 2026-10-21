@@ -1,0 +1,126 @@
+from PySide6.QtCore import QRect, QRectF, QSize
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter
+
+from glanceai.capture.screens import ScreenGeom, crop_physical, encode_png, geom_for_physical_point
+from glanceai.chat.session import ChatSession
+from glanceai.config import DEFAULT_QUESTION
+from glanceai.geometry import Rect
+from glanceai.platform.uia import PointedElement, UIElementInfo
+from glanceai.ui.markdown_render import render_markdown, split_fences
+
+
+def pointed() -> PointedElement:
+    return PointedElement(
+        point=(100, 100),
+        leaf=UIElementInfo(name="ModuleNotFoundError", control_type="Text"),
+        target=UIElementInfo(name="Terminal 1", control_type="Pane", rect=Rect(0, 0, 800, 300)),
+        path=['Window "app.py - VS Code"', 'Pane "Terminal 1"'],
+        text_at_point="ModuleNotFoundError: No module named 'foo'",
+        visible_text="$ python app.py\nModuleNotFoundError: No module named 'foo'",
+    )
+
+
+# ---- captures & conversation ------------------------------------------------------------------------------------
+
+
+def test_capture_labels_and_context(make_capture):
+    capture = make_capture("element", app="Code.exe", window_title="app.py - VS Code", element=pointed())
+    assert capture.short_label == 'Code · Text "ModuleNotFoundError"'
+    assert make_capture("region").short_label == "Selected region"
+    text = capture.context_text(1)
+    assert text.startswith("[Screen capture 1: Pointed element, 64x40 px image attached]")
+    assert 'Application: Code.exe; window title: "app.py - VS Code"' in text
+    assert "Text under the pointer: \"ModuleNotFoundError: No module named 'foo'\"" in text
+    assert 'UI path: Window "app.py - VS Code" > Pane "Terminal 1"' in text
+    assert "<<<\n$ python app.py" in text
+    assert "Text under the pointer" not in capture.context_text(1, include_ui_text=False)
+
+
+def test_build_messages_keeps_recent_images_only(make_capture):
+    session = ChatSession()
+    session.add_user("", [make_capture("element", app="Code.exe", element=pointed())])
+    session.add_assistant("It is a missing module.")
+    session.add_user("and this one?", [make_capture("region")])
+    messages = session.build_messages("SYS", images_in_history=1)
+    assert [m.role for m in messages] == ["system", "user", "assistant", "user"]
+    first, last = messages[1], messages[3]
+    assert first.images == [] and "image shown earlier" in first.text and first.text.endswith(DEFAULT_QUESTION)
+    assert len(last.images) == 1 and "[Screen capture 2: Selected region" in last.text
+    assert last.text.endswith("---\nand this one?")
+
+
+def test_build_messages_plain_and_empty_assistant():
+    session = ChatSession()
+    session.add_user("hi")
+    session.add_assistant("")
+    messages = session.build_messages("  ")
+    assert [(m.role, m.text) for m in messages] == [("user", "hi")]
+    session.clear()
+    assert session.build_messages("SYS")[0].role == "system"
+
+
+# ---- markdown -------------------------------------------------------------------------------------------------------
+
+
+def test_split_fences_closed_and_unclosed():
+    text = "intro\n```python\nprint(1)\n```\nmiddle\n~~~\nraw\n"
+    assert split_fences(text) == [
+        ("md", "intro", ""),
+        ("code", "print(1)", "python"),
+        ("md", "middle", ""),
+        ("code", "raw\n", ""),
+    ]
+
+
+def test_render_code_block_with_copy_link_and_highlighting():
+    rendered = render_markdown("Try:\n```python\nimport os\n```")
+    assert rendered.code_blocks == ["import os"]
+    assert 'href="copy:0"' in rendered.html and ">python<" in rendered.html
+    assert "<span style=" in rendered.html and "white-space: pre-wrap" in rendered.html
+
+
+def test_render_escapes_raw_html_and_skips_images():
+    rendered = render_markdown('<img src="file:///c:/secret.png"> **bold** ![x](http://e/x.png)')
+    assert "<img" not in rendered.html and "&lt;img" in rendered.html
+    assert "<strong>bold</strong>" in rendered.html
+
+
+def test_render_tables_indented_and_streaming_code():
+    rendered = render_markdown("| a | b |\n|---|---|\n| 1 | 2 |\n\n    indented code\n")
+    assert "border-collapse" in rendered.html and "<td>1</td>" in rendered.html
+    assert rendered.code_blocks == ["indented code"]
+    assert render_markdown("```js\nconst a = 1").code_blocks == ["const a = 1"]
+
+
+# ---- screens --------------------------------------------------------------------------------------------------------
+
+
+def test_screen_geom_conversions(qapp):
+    screen = QGuiApplication.primaryScreen()
+    geom = ScreenGeom(screen, QRect(2560, 0, 1707, 1067), Rect(2560, 0, 2560, 1600), 1.5)
+    point = geom.to_logical_point(2860, 150)
+    assert (point.x(), point.y()) == (2760.0, 100.0)
+    assert geom.physical_to_local_logical(Rect(2860, 150, 600, 300)) == QRectF(200, 100, 400, 200)
+    assert geom.local_logical_to_physical(QRectF(200, 100, 400, 200)) == Rect(2860, 150, 600, 300)
+    assert geom.local_logical_to_physical(QRectF(1600, 1000, 400, 400)) == Rect.from_ltrb(4960, 1500, 5120, 1600)
+    assert geom.to_logical_rect(Rect(2860, 150, 600, 300)) == QRectF(2760, 100, 400, 200)
+    other = ScreenGeom(screen, QRect(0, 0, 2560, 1440), Rect(0, 0, 2560, 1440), 1.0)
+    assert geom_for_physical_point(3000, 10, [other, geom]) is geom
+    assert geom_for_physical_point(9000, 10, [other, geom]) is geom  # nearest screen
+
+
+def test_crop_and_encode(qapp):
+    image = QImage(200, 100, QImage.Format.Format_RGB32)
+    image.fill(QColor("red"))
+    painter = QPainter(image)
+    painter.fillRect(100, 0, 100, 100, QColor("blue"))
+    painter.end()
+    geom = ScreenGeom(QGuiApplication.primaryScreen(), QRect(-200, 0, 200, 100), Rect(-200, 0, 200, 100), 1.0)
+    right_half = crop_physical(image, geom, Rect(-100, 0, 100, 100))
+    assert right_half.size() == QSize(100, 100) and right_half.pixelColor(50, 50) == QColor("blue")
+    assert crop_physical(image, geom, Rect(-250, -10, 100, 50)).size() == QSize(50, 40)
+    png, width, height = encode_png(image, 50)
+    assert (width, height) == (50, 25) and png.startswith(b"\x89PNG")
+    loaded = QImage.fromData(png, "PNG")
+    assert loaded.size() == QSize(50, 25)
+    assert encode_png(image, 0)[1:] == (200, 100)
