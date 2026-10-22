@@ -42,10 +42,11 @@ class PointCapturer(QObject):
     failed = Signal(str)
     _resolved = Signal(object, object, object)  # job, PointedElement | None, error | None
 
-    def __init__(self, capture_settings, parent: QObject | None = None) -> None:
+    def __init__(self, capture_settings, parent: QObject | None = None, *, uia: UIAutomationService | None = None) -> None:
         super().__init__(parent)
         self._settings = capture_settings  # callable -> CaptureSettings
-        self._uia = UIAutomationService() if win32.IS_WINDOWS else None
+        self._owns_uia = uia is None
+        self._uia = uia if uia is not None else (UIAutomationService() if win32.IS_WINDOWS else None)
         self._job: _PointJob | None = None
         self._resolved.connect(self._on_resolved, Qt.ConnectionType.QueuedConnection)
 
@@ -105,7 +106,7 @@ class PointCapturer(QObject):
         png, width, height = encode_png(crop_physical(job.image, job.geom, rect), self._settings().max_image_side)
         app, title = win32.describe_window(job.hwnd)
         kind = "element" if element is not None else "window"
-        self.captured.emit(ScreenCapture(png, width, height, kind, rect, app, title, element))
+        self.captured.emit(ScreenCapture(png, width, height, kind, rect, app, title, element, hwnd=job.hwnd))
         HighlightFlash.flash(job.geom.to_logical_rect(rect))
 
 

@@ -93,7 +93,7 @@ def render_panel(width: int, height: int) -> QImage:
     reply.set_markdown(ANSWER, done=True)
     content.chat.add_message(reply)
     content.composer.add_capture(terminal_capture())
-    content.composer.set_hotkeys({"region": "Ctrl+Alt+R", "point": "Ctrl+Alt+P"})
+    content.composer.set_hotkeys({"region": "Ctrl+Alt+R", "point": "Ctrl+Alt+P", "dictate": "Ctrl+Alt+D"})
     host.show()
     for _ in range(10):
         QApplication.processEvents()

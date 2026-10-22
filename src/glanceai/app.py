@@ -7,6 +7,7 @@ import copy
 import getpass
 import logging
 import os
+import re
 import sys
 from collections.abc import Callable
 from logging.handlers import RotatingFileHandler
@@ -16,7 +17,8 @@ from PySide6.QtGui import QCursor, QGuiApplication
 from PySide6.QtWidgets import QApplication, QDialog, QSystemTrayIcon
 
 from glanceai import __version__
-from glanceai.capture.models import ScreenCapture
+from glanceai.actions.fill import FieldFiller, FillResult
+from glanceai.capture.models import ScreenCapture, WebPage, is_browser
 from glanceai.capture.overlay import RegionSelector
 from glanceai.capture.pointer import PointCapturer
 from glanceai.chat.session import ChatSession
@@ -27,6 +29,7 @@ from glanceai.llm.registry import create_provider, is_ready
 from glanceai.llm.types import ProviderError
 from glanceai.platform import win32
 from glanceai.platform.hotkeys import HotkeyManager
+from glanceai.platform.uia import UIAutomationService
 from glanceai.single_instance import SingleInstance
 from glanceai.ui.async_call import run_async
 from glanceai.ui.chat_view import MessageWidget
@@ -36,13 +39,22 @@ from glanceai.ui.panel import GlancePanel
 from glanceai.ui.settings_dialog import SettingsDialog
 from glanceai.ui.theme import PALETTE, resolve_theme, set_theme, stylesheet, ui_font
 from glanceai.ui.tray import Tray
+from glanceai.voice.dictation import Dictation
 
 log = logging.getLogger(__name__)
 
 CAPTURE_HIDE_DELAY_MS = 90  # time for DWM to drop the panel from captures before grabbing the screen
 STREAM_RENDER_INTERVAL_MS = 50
+PAGE_READ_TIMEOUT_S = 15
 COPILOT = "copilot"
 GROUP_TITLES = {"copilot": "GitHub Copilot", "demo": "Offline"}
+
+
+def code_block(text: str) -> str:
+    """A Markdown code block whose fence is longer than any backtick run inside the text."""
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}text\n{text}\n{fence}"
 
 
 class GlanceApp(QObject):
@@ -63,11 +75,15 @@ class GlanceApp(QObject):
         self._enable_hotkeys = enable_hotkeys
         self._discover_copilot = discover_copilot
         self._copilot_loading = False
+        self._dictation_guard = False
         self.session = ChatSession()
         self.streamer = ChatStreamer(self)
         self.panel = GlancePanel(settings.panel)
+        self.uia = UIAutomationService() if win32.IS_WINDOWS else None  # shared by pointing, page reading, filling
         self.region = RegionSelector(lambda: self.settings.capture, self)
-        self.pointer = PointCapturer(lambda: self.settings.capture, self)
+        self.pointer = PointCapturer(lambda: self.settings.capture, self, uia=self.uia)
+        self.filler = FieldFiller(self.uia, lambda: self.settings.capture, parent=self)
+        self.dictation = Dictation(lambda: self.settings.voice, parent=self)
         self.hotkeys = HotkeyManager(self)
         self.tray = Tray(app_icon(), self) if enable_tray and QSystemTrayIcon.isSystemTrayAvailable() else None
         self._settings_dialog: SettingsDialog | None = None
@@ -86,6 +102,16 @@ class GlanceApp(QObject):
         p.settings_requested.connect(self.open_settings)
         p.model_selected.connect(self._on_model_selected)
         p.placement_changed.connect(self._on_placement_changed)
+        p.page_requested.connect(lambda: self.read_page())
+        p.dictate_requested.connect(self.toggle_dictation)
+        self.filler.progress.connect(lambda text: self.panel.show_status(text, timeout_ms=60000))
+        self.filler.filled.connect(self._on_filled)
+        self.filler.failed.connect(self._on_fill_failed)
+        self.dictation.state_changed.connect(self._on_dictation_state)
+        self.dictation.level.connect(self.panel.composer.set_level)
+        self.dictation.text_ready.connect(self._on_dictated)
+        self.dictation.failed.connect(lambda text: self.panel.show_status(text, error=True, timeout_ms=8000))
+        self.dictation.note.connect(lambda text: self.panel.show_status(text, timeout_ms=30000))
         self.streamer.delta.connect(self._on_delta)
         self.streamer.finished.connect(self._on_finished)
         self.streamer.failed.connect(self._on_failed)
@@ -124,7 +150,11 @@ class GlanceApp(QObject):
     def quit(self) -> None:
         self.hotkeys.stop()
         self.streamer.reset()
+        self.dictation.shutdown()
+        self.filler.cancel()
         self.pointer.shutdown()
+        if self.uia is not None:
+            self.uia.shutdown()
         if self.tray is not None:
             self.tray.hide()
         CopilotService.shutdown_current()
@@ -199,9 +229,14 @@ class GlanceApp(QObject):
 
     def _on_hotkey(self, action: str) -> None:
         log.debug("hotkey %s", action)
-        {"toggle": self.toggle_panel, "region": self.capture_region, "point": self.capture_point}.get(
-            action, lambda: None
-        )()
+        handlers = {
+            "toggle": self.toggle_panel,
+            "region": self.capture_region,
+            "point": self.capture_point,
+            "fill": self.fill_at_cursor,
+            "dictate": self.toggle_dictation,
+        }
+        handlers.get(action, lambda: None)()
 
     # ---- captures ------------------------------------------------------------------------------------------------
 
@@ -254,19 +289,48 @@ class GlanceApp(QObject):
         self._deliver_capture(capture, self.settings.capture.auto_send)
 
     def _deliver_capture(self, capture: ScreenCapture, send_now: bool) -> None:
-        """Add the capture to the message; with "Ask instantly" on it is sent to the agent right away."""
+        """Add the capture to the message; with "Ask instantly" on it is sent to the agent right away.
+
+        A capture of a browser window also brings along the full text of the page, read in the background.
+        """
         first = not self.panel.composer.captures()
         self.panel.end_capture()
         self.panel.add_capture(capture)
         self.panel.expand(screen=self._target_screen())
-        if not send_now:
-            if first:
-                self.panel.show_status("Screenshot added. Add more or type your question, then press Enter.")
+        if self._should_read_page(capture):
+            then = None
+            if send_now:
+                draft = self.panel.composer.input.toPlainText()
+                then = lambda attached: self._send_after_page(capture, draft, attached)  # noqa: E731
+            self.read_page(capture.hwnd, capture.app, then=then, quiet=not send_now)
             return
+        if send_now:
+            self._submit_captures()
+        elif first:
+            self.panel.show_status("Screenshot added. Add more or type your question, then press Enter.")
+
+    def _submit_captures(self) -> None:
         if self.streamer.busy:
             self.panel.show_status("Screenshot attached. It will go with your next message (still answering).")
         else:
-            self.panel.composer.submit()  # sends whatever is typed plus every attached capture
+            self.panel.composer.submit()  # sends whatever is typed plus every attachment
+
+    def _send_after_page(self, capture: ScreenCapture, draft: str, attached: bool) -> None:
+        """Ask instantly, once the page is read; not if the user edited or sent the message in the meantime."""
+        composer = self.panel.composer
+        if any(c.id == capture.id for c in composer.captures()) and composer.input.toPlainText() == draft:
+            self._submit_captures()
+        elif attached:
+            self.panel.show_status("Added the page text to your message. Press Enter when you're ready to send it.")
+
+    def _should_read_page(self, capture: ScreenCapture) -> bool:
+        return bool(
+            self.uia is not None
+            and self.settings.capture.read_web_pages
+            and capture.hwnd
+            and capture.kind != "screen"
+            and is_browser(capture.app)
+        )
 
     def _on_snip_preferences(self, mode: str, send_now: bool) -> None:
         self.settings.capture.snip_mode, self.settings.capture.auto_send = mode, send_now
@@ -276,6 +340,141 @@ class GlanceApp(QObject):
         self.panel.end_capture()
         self.panel.expand(screen=self._target_screen())
         self.panel.show_status(message, error=True)
+
+    # ---- web pages -----------------------------------------------------------------------------------------------
+
+    def read_page(
+        self, hwnd: int = 0, app: str = "", *, then: Callable[[bool], None] | None = None, quiet: bool = False
+    ) -> None:
+        """Attach the full text of the page in browser window ``hwnd`` (default: the frontmost browser window).
+
+        ``then(attached)`` runs afterwards, whether or not the page could be read.
+        """
+        if self.uia is None:
+            self.panel.show_status("Reading web pages needs Windows UI Automation.", error=True)
+            return
+        if not hwnd:
+            window = self._frontmost_browser()
+            if window is None:
+                self.panel.show_status("No browser window found. Open the page in Edge, Chrome or Firefox first.", error=True)
+                return
+            hwnd, app = window.hwnd, win32.process_name(window.pid)
+        if not quiet:
+            self.panel.show_status("Reading the web page…", timeout_ms=PAGE_READ_TIMEOUT_S * 1000)
+        uia, limit = self.uia, self.settings.capture.max_page_chars
+
+        def done(page, error: BaseException | None) -> None:
+            attached = error is None and page is not None and bool(page.text.strip())
+            if not attached:
+                log.info("Could not read the page: %s", error)
+                self.panel.show_status(
+                    "Couldn't read the page's text (the browser didn't expose it). Try the globe button again.",
+                    error=True,
+                )
+            else:
+                self._attach_page(WebPage(page.title, page.url, page.text, app, page.truncated))
+            if then is not None:
+                then(attached)
+
+        run_async(lambda: uia.read_page(hwnd, limit).result(timeout=PAGE_READ_TIMEOUT_S), done, self)
+
+    def _attach_page(self, page: WebPage) -> None:
+        composer = self.panel.composer
+        for existing in composer.captures():
+            if isinstance(existing, WebPage) and existing.url == page.url:
+                composer.remove_capture(existing.id)  # a newer read of the same page replaces the old one
+        composer.add_capture(page)
+        size = f"{len(page.text):,} characters" + (", truncated" if page.truncated else "")
+        self.panel.show_status(f"Added the full text of “{page.title or page.domain}” ({size}).")
+
+    @staticmethod
+    def _frontmost_browser() -> win32.WindowInfo | None:
+        """The browser window in front; when every browser window is minimized, the most recently used one."""
+        windows = win32.top_level_windows(exclude_pid=os.getpid(), include_minimized=True)
+        browsers = [w for w in windows if w.title and is_browser(win32.process_name(w.pid))]
+        return next((w for w in browsers if not w.minimized), browsers[0] if browsers else None)
+
+    # ---- dictation ---------------------------------------------------------------------------------------------
+
+    def toggle_dictation(self) -> None:
+        if self.dictation.state == "idle" and (self.panel.is_collapsed or not self.panel.isVisible()):
+            self.panel.expand(activate=False, screen=self._target_screen())
+        self.dictation.toggle()
+
+    def _on_dictation_state(self, state: str) -> None:
+        self.panel.set_dictation_state(state)
+        listening = state == "listening"
+        if listening != self._dictation_guard:  # keep the panel open while listening
+            self._dictation_guard = listening
+            (self.panel.begin_capture if listening else self.panel.end_capture)()
+
+    def _on_dictated(self, text: str) -> None:
+        self.panel.expand(screen=self._target_screen())
+        self.panel.composer.insert_text(text)
+        if self.settings.voice.send_after:
+            self.panel.composer.submit()
+
+    # ---- filling fields ------------------------------------------------------------------------------------------
+
+    def fill_at_cursor(self, at: tuple[int, int] | None = None) -> None:
+        """Fill the text field under the mouse with the model's suggestion; typed text in the panel guides it."""
+        if self.filler.busy:
+            self.panel.show_status("Still filling the previous field…")
+            return
+        if self.uia is None:
+            self.panel.show_status("Filling fields needs Windows UI Automation.", error=True)
+            return
+        pid, provider_settings = self.settings.active_provider()
+        if provider_settings.kind == "demo":
+            self.panel.expand(activate=False, screen=self._target_screen())
+            self.panel.show_status(
+                "Filling fields needs a real model. Pick one in the model menu (e.g. GitHub Copilot).", error=True
+            )
+            return
+        model = self.settings.model or (provider_settings.models[0] if provider_settings.models else "")
+        try:
+            provider = create_provider(pid, provider_settings, self.secrets)
+        except ProviderError as exc:
+            self.panel.show_status(str(exc), error=True)
+            return
+        x, y = at if at is not None else win32.cursor_pos()
+        instructions = self.panel.composer.input.toPlainText().strip()
+        history = self.session.history_text()
+        self.panel.handle.set_busy(True)
+        self.panel.begin_capture()
+        self._without_panel_in_capture(
+            lambda: self.filler.start(x, y, provider=provider, model=model, instructions=instructions, history=history)
+        )
+
+    def _end_fill(self) -> None:
+        self.panel.end_capture()
+        self.panel.handle.set_busy(self.streamer.busy)
+
+    def _on_filled(self, result: FillResult) -> None:
+        self._end_fill()
+        if result.method == "unchanged":
+            self.panel.show_status(f"“{result.target.label()}” already says that, so Glance left it as it is.", timeout_ms=8000)
+            return
+        composer = self.panel.composer
+        if result.instructions and composer.input.toPlainText().strip() == result.instructions:
+            composer.input.clear()  # the typed instructions have been used
+        app = result.app[:-4] if result.app.lower().endswith(".exe") else result.app
+        caveat = "" if result.verified else " I couldn't confirm it took effect, so please check the field."
+        body = f"Filled **{result.target.label()}** in {app or 'the app'}.{caveat}\n\n{code_block(result.text)}"
+        previous = result.target.value.strip()
+        if previous and result.method == "value":  # set directly, which most apps can't undo
+            body += f"\n\nIt replaced this text:\n\n{code_block(previous)}"
+        message = MessageWidget("assistant", "Glance · filled a field")
+        message.set_markdown(body, done=True)
+        self.panel.chat.add_message(message)
+        undo = " Press Ctrl+Z in the field to undo." if result.method == "paste" else ""
+        self.panel.show_status(f"Filled “{result.target.label()}”.{undo}", timeout_ms=8000)
+        self.panel.notify_reply_ready()
+
+    def _on_fill_failed(self, message: str) -> None:
+        self._end_fill()
+        self.panel.expand(activate=False, screen=self._target_screen())
+        self.panel.show_status(message, error=True, timeout_ms=10000)
 
     # ---- models --------------------------------------------------------------------------------------------------
 

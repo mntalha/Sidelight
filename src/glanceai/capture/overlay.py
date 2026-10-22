@@ -473,5 +473,7 @@ class RegionSelector(QObject):
             window = next((w for w in self._windows if w.rect.contains(cx, cy)), None)
         app = win32.process_name(window.pid) if window else ""
         title = window.title if window else ""
-        capture = ScreenCapture(png, width, height, result.kind, result.physical, app, title)
+        capture = ScreenCapture(
+            png, width, height, result.kind, result.physical, app, title, hwnd=window.hwnd if window else 0
+        )
         self.captured.emit(capture, self.send_now != result.invert_send)

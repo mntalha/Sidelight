@@ -119,9 +119,27 @@ class HotkeySettings:
     toggle: str = "Ctrl+Alt+Space"
     region: str = "Ctrl+Alt+R"
     point: str = "Ctrl+Alt+P"
+    fill: str = "Ctrl+Alt+F"
+    dictate: str = "Ctrl+Alt+D"
 
     def bindings(self) -> dict[str, str]:
-        return {"toggle": self.toggle, "region": self.region, "point": self.point}
+        return {
+            "toggle": self.toggle,
+            "region": self.region,
+            "point": self.point,
+            "fill": self.fill,
+            "dictate": self.dictate,
+        }
+
+
+@dataclass
+class VoiceSettings:
+    model: str = "small"  # faster-whisper model: tiny | base | small | medium | large-v3-turbo
+    language: str = ""  # "" detects the language; otherwise an ISO code such as "en" or "tr"
+    auto_stop: bool = True  # stop listening after a pause
+    pause_s: float = 1.6
+    max_seconds: int = 120
+    send_after: bool = False  # send the message as soon as the dictation is transcribed
 
 
 @dataclass
@@ -133,6 +151,8 @@ class CaptureSettings:
     max_ui_text_chars: int = 4000
     exclude_panel_from_capture: bool = False  # also hides the panel from screen sharing/recording
     images_in_history: int = 3
+    read_web_pages: bool = True  # a capture of a browser also attaches the page's full text
+    max_page_chars: int = 60000
 
 
 @dataclass
@@ -144,6 +164,7 @@ class Settings:
     panel: PanelSettings = field(default_factory=PanelSettings)
     hotkeys: HotkeySettings = field(default_factory=HotkeySettings)
     capture: CaptureSettings = field(default_factory=CaptureSettings)
+    voice: VoiceSettings = field(default_factory=VoiceSettings)
 
     def active_provider(self) -> tuple[str, ProviderSettings]:
         if self.provider in self.providers:

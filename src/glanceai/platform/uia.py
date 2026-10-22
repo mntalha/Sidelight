@@ -1,13 +1,15 @@
-"""UI Automation: find out *what* is under the mouse pointer.
+"""UI Automation: find out *what* is under the mouse pointer, read web pages and fill in form fields.
 
 Given a screen point, returns the exact element there (the "leaf"), a meaningful surrounding container to
-screenshot (the "target"), the line of text under the pointer and the visible text of the target. All COM work
-happens on one dedicated multithreaded-apartment thread so the GUI never blocks on slow UIA providers.
+screenshot (the "target"), the line of text under the pointer and the visible text of the target. It also reads the
+full text of a browser tab and finds/fills editable fields. All COM work happens on one dedicated
+multithreaded-apartment thread so the GUI never blocks on slow UIA providers.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 import sys
 import time
 from collections.abc import Callable
@@ -16,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
 from glanceai.geometry import Rect
+from glanceai.platform import win32
 
 log = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -45,6 +48,30 @@ NOISE_SUBTREES = {"TitleBar", "ScrollBar", "Thumb"}  # window chrome adds "Minim
 MAX_WALK_NODES = 1500
 MAX_SCAN_LINES = 400
 LINE_SCAN_BUDGET_S = 0.6
+UIA_IS_PASSWORD_PROPERTY = 30019
+UIA_ARIA_PROPERTIES_PROPERTY = 30102
+TREE_SCOPE_DESCENDANTS = 4
+DOCUMENT, EDIT, COMBO_BOX, SPINNER = 50030, 50004, 50003, 50016
+EDITABLE_TYPES = {EDIT, DOCUMENT, COMBO_BOX, SPINNER}
+FIELD_TYPES = (EDIT, COMBO_BOX, SPINNER)  # inputs for a short value (number boxes are spinners)
+# Pointing at one of these means "this control", never "the text box next to it".
+NOT_TEXT_INPUTS = {50001, 50002, 50013, 50015}  # calendar, check box, radio button, slider
+SELECTION_ITEMS = {50007, 50024, 50029}  # list, tree and grid items
+PAGE_WARMUP_S = 3.0  # Chromium builds its accessibility tree on the first request
+PAGE_WALK_NODES = 20000
+ES_MULTILINE = 0x0004
+MULTILINE_MIN_HEIGHT = 80  # physical px; taller single-purpose fields are treated as multi-line
+NEAREST_FIELD_PX = 160
+
+
+def tidy_text(text: str) -> str:
+    """Normalise page text: Unix newlines, no trailing spaces, at most one blank line in a row."""
+    lines = [" ".join(line.split()) for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+    out: list[str] = []
+    for line in lines:
+        if line or (out and out[-1]):
+            out.append(line)
+    return "\n".join(out).strip()
 
 
 @dataclass
@@ -73,6 +100,38 @@ class PointedElement:
     visible_text: str = ""
 
 
+@dataclass
+class PageText:
+    """A browser tab's document: title, address and the text of the whole page."""
+
+    title: str
+    url: str
+    text: str
+    truncated: bool = False
+
+
+@dataclass
+class FieldInfo:
+    """An editable text field found under (or next to) the mouse pointer."""
+
+    point: tuple[int, int]
+    name: str = ""  # accessible name, usually the label
+    control_type: str = ""
+    value: str = ""
+    hint: str = ""  # placeholder / help text
+    rect: Rect | None = None
+    multiline: bool = False
+    is_password: bool = False
+    read_only: bool = False
+    pid: int = 0
+    context: str = ""  # text of the surrounding form
+    token: int = 0  # handle to the element on the UI Automation thread
+
+    def label(self) -> str:
+        text = " ".join((self.name or self.hint or self.control_type or "field").split())
+        return text if len(text) <= 60 else text[:57] + "..."
+
+
 def _safe(fn: Callable[[], T], default: Any = None) -> T | Any:
     try:
         return fn()
@@ -95,6 +154,8 @@ class UIAutomationService:
         )
         self._uia: Any = None
         self._mod: Any = None
+        self._fields: dict[int, Any] = {}
+        self._next_token = 0
 
     def inspect(
         self,
@@ -107,6 +168,26 @@ class UIAutomationService:
     ) -> Future:
         """Inspect the element at physical point (x, y); resolves to a :class:`PointedElement`."""
         return self._executor.submit(self._inspect, x, y, min_size, max_text_chars, text_budget_s)
+
+    def read_page(self, hwnd: int, max_chars: int = 60000) -> Future:
+        """Read the active tab of browser window ``hwnd``; resolves to a :class:`PageText` or None."""
+        return self._executor.submit(self._read_page, hwnd, max_chars)
+
+    def inspect_field(self, x: int, y: int, max_context_chars: int = 2500) -> Future:
+        """Find the editable field at (or next to) physical point (x, y); resolves to a :class:`FieldInfo` or None."""
+        return self._executor.submit(self._inspect_field, x, y, max_context_chars)
+
+    def prepare_fill(self, token: int, select_all: bool) -> Future:
+        """Focus the field (and select its content); resolves to ``{"focused": bool, "selected": bool}``."""
+        return self._executor.submit(self._prepare_fill, token, select_all)
+
+    def set_field_value(self, token: int, text: str) -> Future:
+        """Replace the field's content through UI Automation; resolves to True on success."""
+        return self._executor.submit(self._set_field_value, token, text)
+
+    def field_value(self, token: int) -> Future:
+        """Current text of the field; resolves to a string."""
+        return self._executor.submit(self._field_value, token)
 
     def shutdown(self) -> None:
         self._executor.shutdown(wait=False, cancel_futures=True)
@@ -179,16 +260,19 @@ class UIAutomationService:
             visible_text=visible_text.strip()[:max_chars],
         )
 
-    def _info(self, element: Any) -> UIElementInfo:
+    @staticmethod
+    def _rect(element: Any) -> Rect | None:
         r = _safe(lambda: element.CurrentBoundingRectangle)
-        rect = None
-        if r is not None and r.right > r.left and r.bottom > r.top:
-            rect = Rect.from_ltrb(r.left, r.top, r.right, r.bottom)
+        if r is None or r.right <= r.left or r.bottom <= r.top:
+            return None
+        return Rect.from_ltrb(r.left, r.top, r.right, r.bottom)
+
+    def _info(self, element: Any) -> UIElementInfo:
         return UIElementInfo(
             name=_safe(lambda: element.CurrentName, "") or "",
             control_type=CONTROL_TYPES.get(_safe(lambda: element.CurrentControlType, 0), "Element"),
             class_name=_safe(lambda: element.CurrentClassName, "") or "",
-            rect=rect,
+            rect=self._rect(element),
             value=self._value(element)[:2000],
             pid=_safe(lambda: element.CurrentProcessId, 0) or 0,
         )
@@ -264,7 +348,7 @@ class UIAutomationService:
                 return text
         return self._descendant_text(target, max_chars, budget)
 
-    def _descendant_text(self, root: Any, max_chars: int, budget: float) -> str:
+    def _descendant_text(self, root: Any, max_chars: int, budget: float, max_nodes: int = MAX_WALK_NODES) -> str:
         """Collect element names/values below ``root`` in reading order, within a time and size budget."""
         uia = self._uia
         request = uia.CreateCacheRequest()
@@ -276,7 +360,7 @@ class UIAutomationService:
         lines: list[str] = []
         total, visited, last = 0, 0, root_name
         stack = [_safe(lambda: walker.GetFirstChildElementBuildCache(root, request))]
-        while stack and visited < MAX_WALK_NODES and total < max_chars and time.monotonic() < deadline:
+        while stack and visited < max_nodes and total < max_chars and time.monotonic() < deadline:
             node = stack.pop()
             if not node:
                 continue
@@ -303,3 +387,222 @@ class UIAutomationService:
             if child:
                 stack.append(child)
         return "\n".join(lines)[:max_chars]
+
+    # ---- web pages ----------------------------------------------------------------------------------------
+
+    def _read_page(self, hwnd: int, max_chars: int) -> PageText | None:
+        uia = self._uia
+        root = _safe(lambda: uia.ElementFromHandle(hwnd))
+        if root is None:
+            return None
+        condition = uia.CreatePropertyCondition(UIA_CONTROL_TYPE_PROPERTY, DOCUMENT)
+        deadline = time.monotonic() + PAGE_WARMUP_S
+        while True:
+            document = self._main_document(_safe(lambda: root.FindAll(TREE_SCOPE_DESCENDANTS, condition)))
+            if document is not None or time.monotonic() > deadline:
+                break
+            time.sleep(0.25)
+        if document is None:
+            return None
+        title = (_safe(lambda: document.CurrentName, "") or "").strip()
+        url = self._value(document).strip()
+        if "://" not in url[:16] and not url.startswith(("about:", "edge:", "chrome:")):
+            url = ""
+        raw = ""
+        text_pattern = self._text_pattern(document)
+        if text_pattern is not None:
+            raw = _safe(lambda: text_pattern.DocumentRange.GetText(max_chars + 1), "") or ""
+        if not raw.strip():
+            raw = self._descendant_text(document, max_chars + 1, 4.0, PAGE_WALK_NODES)
+        return PageText(title, url, tidy_text(raw)[:max_chars], truncated=len(raw) > max_chars)
+
+    @staticmethod
+    def _main_document(found: Any) -> Any:
+        """The largest on-screen document: the page itself rather than one of its frames."""
+        best, best_area = None, 0
+        count = (_safe(lambda: found.Length, 0) or 0) if found else 0
+        for index in range(count):
+            element = _safe(lambda index=index: found.GetElement(index))
+            if element is None or _safe(lambda element=element: element.CurrentIsOffscreen, False):
+                continue
+            r = _safe(lambda element=element: element.CurrentBoundingRectangle)
+            area = max(0, r.right - r.left) * max(0, r.bottom - r.top) if r is not None else 0
+            if area > best_area:
+                best, best_area = element, area
+        return best
+
+    # ---- form fields --------------------------------------------------------------------------------------
+
+    def _value_pattern(self, element: Any) -> Any:
+        pattern = _safe(lambda: element.GetCurrentPattern(UIA_VALUE_PATTERN))
+        return _safe(lambda: pattern.QueryInterface(self._mod.IUIAutomationValuePattern)) if pattern else None
+
+    def _field_state(self, element: Any) -> str:
+        """"editable", "locked" (an input the user can't type into: disabled or read-only) or "" (not an input).
+
+        Only fields with a settable value are editable. That rules out browser pages (a page's value is its address)
+        and whole-document editors, where replacing "the content" would be destructive.
+        """
+        kind = _safe(lambda: element.CurrentControlType, 0)
+        if kind not in EDITABLE_TYPES:
+            return ""
+        value_pattern = self._value_pattern(element)
+        if value_pattern is None:
+            # A spinner without a value of its own wraps a text box (e.g. a WinForms NumericUpDown).
+            return "locked" if kind in (EDIT, COMBO_BOX) else ""
+        if _safe(lambda: element.CurrentIsEnabled, True) and not _safe(lambda: value_pattern.CurrentIsReadOnly, True):
+            return "editable"
+        return "locked" if kind in FIELD_TYPES else ""  # a read-only document is a web page or a viewer
+
+    def _is_editable(self, element: Any) -> bool:
+        return self._field_state(element) == "editable"
+
+    def _inspect_field(self, x: int, y: int, max_chars: int) -> FieldInfo | None:
+        uia, mod = self._uia, self._mod
+        point = mod.tagPOINT(x, y)
+        walker = uia.ControlViewWalker
+        leaf = _safe(lambda: uia.ElementFromPoint(point))
+        if leaf is None:
+            return None
+        if _safe(lambda: leaf.CurrentClassName) in CHROMIUM_HOSTS and not _safe(
+            lambda: walker.GetFirstChildElement(leaf)
+        ):
+            time.sleep(0.3)  # Chromium/Electron apps build their accessibility tree on first use
+            leaf = _safe(lambda: uia.ElementFromPoint(point)) or leaf
+        root = uia.GetRootElement()
+        chain = [leaf]
+        for _ in range(10):
+            parent = _safe(lambda current=chain[-1]: walker.GetParentElement(current))
+            if not parent or _safe(lambda parent=parent: uia.CompareElements(parent, root), True):
+                break
+            chain.append(parent)
+        for element in chain[:8]:
+            # A locked field is reported too (the filler refuses it) rather than filling the field next to it.
+            if self._field_state(element):
+                return self._field_info(element, x, y, max_chars)
+        types = [_safe(lambda element=element: element.CurrentControlType, 0) for element in chain[:2]]
+        if types[0] in NOT_TEXT_INPUTS | SELECTION_ITEMS or (len(types) > 1 and types[1] in NOT_TEXT_INPUTS):
+            return None  # a check box, slider or list item: not a text field, nor the label of one
+        target = self._nearest_field(chain, x, y)  # e.g. pointing at a field's label
+        if target is None:
+            return None
+        return self._field_info(target, x, y, max_chars)
+
+    def _nearest_field(self, chain: list[Any], x: int, y: int) -> Any:
+        """The input closest to the pointer, e.g. when pointing at a field's label.
+
+        Locked inputs compete too: pointing at the label of a read-only field must refuse, not fill its neighbour.
+        """
+        uia = self._uia
+        by_type = [uia.CreatePropertyCondition(UIA_CONTROL_TYPE_PROPERTY, kind) for kind in FIELD_TYPES]
+        condition = uia.CreateOrCondition(uia.CreateOrCondition(by_type[0], by_type[1]), by_type[2])
+        for container in chain[1:5]:  # widen the search one level at a time
+            found = _safe(lambda container=container: container.FindAll(TREE_SCOPE_DESCENDANTS, condition))
+            count = min((_safe(lambda found=found: found.Length, 0) or 0) if found else 0, 300)
+            best, best_distance = None, float(NEAREST_FIELD_PX)
+            for index in range(count):
+                element = _safe(lambda index=index, found=found: found.GetElement(index))
+                if element is None or _safe(lambda element=element: element.CurrentIsOffscreen, False):
+                    continue
+                if not self._field_state(element):
+                    continue  # e.g. the spinner around a number box; the box itself is a candidate
+                rect = self._rect(element)
+                if rect is None:
+                    continue
+                dx = max(rect.x - x, 0, x - rect.right)
+                dy = max(rect.y - y, 0, y - rect.bottom)
+                distance = math.hypot(dx, dy)
+                if distance < best_distance:
+                    best, best_distance = element, distance
+            if best is not None:
+                return best
+        return None
+
+    def _field_info(self, element: Any, x: int, y: int, max_chars: int) -> FieldInfo:
+        value_pattern = self._value_pattern(element)
+        name = (_safe(lambda: element.CurrentName, "") or "").strip()
+        labeled_by = _safe(lambda: element.CurrentLabeledBy)
+        label = (_safe(lambda: labeled_by.CurrentName, "") or "").strip() if labeled_by else ""
+        rect = self._rect(element)
+        self._next_token += 1
+        self._fields[self._next_token] = element
+        for stale in sorted(self._fields)[:-8]:
+            del self._fields[stale]
+        return FieldInfo(
+            point=(x, y),
+            name=name or label,
+            control_type=CONTROL_TYPES.get(_safe(lambda: element.CurrentControlType, 0), "Edit"),
+            value=(_safe(lambda: value_pattern.CurrentValue, "") or "") if value_pattern else "",
+            hint=(_safe(lambda: element.CurrentHelpText, "") or "").strip(),
+            rect=rect,
+            multiline=self._multiline(element, rect),
+            is_password=bool(_safe(lambda: element.CurrentIsPassword, False)),
+            read_only=not self._is_editable(element),
+            pid=_safe(lambda: element.CurrentProcessId, 0) or 0,
+            context=self._form_context(element, max_chars),
+            token=self._next_token,
+        )
+
+    def _multiline(self, element: Any, rect: Rect | None) -> bool:
+        aria = str(_safe(lambda: element.GetCurrentPropertyValue(UIA_ARIA_PROPERTIES_PROPERTY), "") or "").lower()
+        if "multiline=true" in aria:
+            return True
+        if "multiline=false" in aria:
+            return False
+        if _safe(lambda: element.CurrentControlType, 0) == DOCUMENT:
+            return True
+        hwnd = int(_safe(lambda: element.CurrentNativeWindowHandle, 0) or 0)
+        if hwnd and "edit" in win32.class_name(hwnd).lower():
+            return bool(win32.window_style(hwnd) & ES_MULTILINE)
+        return rect is not None and rect.h >= MULTILINE_MIN_HEIGHT
+
+    def _form_context(self, element: Any, max_chars: int) -> str:
+        """Text of the form around the field: labels, headings, other fields."""
+        walker = self._uia.ControlViewWalker
+        container = element
+        for _ in range(6):
+            parent = _safe(lambda current=container: walker.GetParentElement(current))
+            if not parent:
+                break
+            container = parent
+            r = _safe(lambda current=container: current.CurrentBoundingRectangle)
+            if r is not None and r.right - r.left >= 500 and r.bottom - r.top >= 220:
+                break
+        return self._descendant_text(container, max_chars, 1.0)
+
+    def _has_focus(self, element: Any) -> bool:
+        focused = _safe(lambda: self._uia.GetFocusedElement())
+        if focused is None:
+            return False
+        if _safe(lambda: self._uia.CompareElements(focused, element), False):
+            return True
+        inner, outer = self._rect(focused), self._rect(element)
+        if inner is None or outer is None:
+            return False
+        return outer.intersected(inner) == inner or inner.intersected(outer) == outer
+
+    def _prepare_fill(self, token: int, select_all: bool) -> dict[str, bool]:
+        element = self._fields.get(token)
+        if element is None:
+            return {"focused": False, "selected": False}
+        _safe(lambda: element.SetFocus())
+        time.sleep(0.12)
+        focused = self._has_focus(element)
+        selected = False
+        if focused and select_all:
+            text_pattern = self._text_pattern(element)
+            if text_pattern is not None:
+                selected = bool(_safe(lambda: (text_pattern.DocumentRange.Select(), True)[1], False))
+        return {"focused": focused, "selected": selected}
+
+    def _set_field_value(self, token: int, text: str) -> bool:
+        element = self._fields.get(token)
+        value_pattern = self._value_pattern(element) if element is not None else None
+        if value_pattern is None:
+            return False
+        return bool(_safe(lambda: (value_pattern.SetValue(text), True)[1], False))
+
+    def _field_value(self, token: int) -> str:
+        element = self._fields.get(token)
+        value_pattern = self._value_pattern(element) if element is not None else None
+        return (_safe(lambda: value_pattern.CurrentValue, "") or "") if value_pattern else ""

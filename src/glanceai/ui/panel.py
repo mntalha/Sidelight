@@ -199,6 +199,7 @@ class HandleStrip(QWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMouseTracking(True)
         self._hover = self._snip_hover = self._busy = self._unread = self._pressed = False
+        self._listening = False
         self._pulse = 0.0
         self.side = "right"
         self._logo = logo_pixmap(16)
@@ -233,6 +234,10 @@ class HandleStrip(QWidget):
 
     def set_unread(self, unread: bool) -> None:
         self._unread = unread
+        self.update()
+
+    def set_listening(self, listening: bool) -> None:
+        self._listening = listening
         self.update()
 
     def set_side(self, side: str) -> None:
@@ -311,7 +316,10 @@ class HandleStrip(QWidget):
         painter.setBrush(QColor(*(PALETTE.grip_hover if self._hover else PALETTE.grip)))
         for dy in (-8, 0, 8):
             painter.drawEllipse(QPointF(w / 2, h / 2 + dy), 1.6, 1.6)
-        if self._busy or self._unread:
+        if self._listening:
+            painter.setBrush(QColor(PALETTE.danger))
+            painter.drawEllipse(QPointF(w / 2, self.STATUS_Y), 4.0, 4.0)
+        elif self._busy or self._unread:
             dot = QColor(PALETTE.accent)
             if self._busy:
                 dot.setAlphaF(0.3 + 0.7 * (0.5 - 0.5 * math.cos(self._pulse * 2 * math.pi)))
@@ -408,6 +416,8 @@ class GlancePanel(QWidget):
     settings_requested = Signal()
     model_selected = Signal(str, str)
     placement_changed = Signal()  # screen, edge or follow-the-mouse choice changed (the app saves it)
+    page_requested = Signal()
+    dictate_requested = Signal()
 
     def __init__(self, settings: PanelSettings) -> None:
         super().__init__(
@@ -462,6 +472,8 @@ class GlancePanel(QWidget):
         self.composer.send_requested.connect(self.send_requested)
         self.composer.stop_requested.connect(self.stop_requested)
         self.composer.region_requested.connect(self.region_requested)
+        self.composer.page_requested.connect(self.page_requested)
+        self.composer.dictate_requested.connect(self.dictate_requested)
         self.composer.escape_pressed.connect(lambda: self.collapse())
         self.chat.empty.settings_requested.connect(self.settings_requested)
         for keys, slot in (
@@ -875,6 +887,10 @@ class GlancePanel(QWidget):
     def set_busy(self, busy: bool) -> None:
         self.composer.set_busy(busy)
         self.handle.set_busy(busy)
+
+    def set_dictation_state(self, state: str) -> None:
+        self.composer.set_dictation_state(state)
+        self.handle.set_listening(state == "listening")
 
     def notify_reply_ready(self) -> None:
         if self._collapsed:

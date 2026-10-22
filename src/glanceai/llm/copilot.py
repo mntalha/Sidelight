@@ -186,7 +186,7 @@ class CopilotService:
         self._thread.start()
         self._client: Any = None
         self._client_key: tuple[str, str] | None = None
-        self._conversation: _Conversation | None = None
+        self._conversations: dict[str, _Conversation] = {}
         self._client_lock: asyncio.Lock | None = None
         self._turn_lock: asyncio.Lock | None = None
         self.auth_source = ""
@@ -283,7 +283,8 @@ class CopilotService:
         raise ProviderError(describe_error(error) if error else "Could not start the GitHub Copilot runtime.")
 
     async def _discard_client(self) -> None:
-        await self._drop_conversation()
+        for channel in list(self._conversations):
+            await self._drop_conversation(channel)
         client, self._client, self._client_key = self._client, None, None
         if client is not None:
             with contextlib.suppress(Exception):
@@ -326,19 +327,21 @@ class CopilotService:
         messages: list[Message],
         emit: Callable[[str], None],
         cancel: threading.Event,
+        channel: str = "chat",
     ) -> str:
+        """``channel`` keeps independent conversations apart (the chat vs. one-off requests like filling a field)."""
         _, turn_lock = self._locks()
         async with turn_lock:
             try:
-                return await self._chat(settings, saved_token, model, messages, emit, cancel)
+                return await self._chat(settings, saved_token, model, messages, emit, cancel, channel)
             except ProviderError:
-                await self._drop_conversation()
+                await self._drop_conversation(channel)
                 raise
             except Exception as exc:  # noqa: BLE001
-                await self._drop_conversation()
+                await self._drop_conversation(channel)
                 raise ProviderError(describe_error(exc)) from exc
 
-    async def _chat(self, settings, saved_token, model, messages, emit, cancel) -> str:
+    async def _chat(self, settings, saved_token, model, messages, emit, cancel, channel: str = "chat") -> str:
         system = "\n\n".join(m.text for m in messages if m.role == "system" and m.text)
         history = [m for m in messages if m.role != "system"]
         if not history or history[-1].role != "user":
@@ -346,7 +349,7 @@ class CopilotService:
         prefix, last = history[:-1], history[-1]
         keys = [fingerprint(m) for m in prefix]
         client = await self._client_for(settings, saved_token)
-        conversation = self._conversation
+        conversation = self._conversations.get(channel)
         if (
             conversation is not None
             and conversation.client is client
@@ -356,19 +359,19 @@ class CopilotService:
         ):
             prompt, images = last.text, last.images
         else:
-            await self._drop_conversation()
-            conversation = await self._new_conversation(client, model, system)
+            await self._drop_conversation(channel)
+            conversation = await self._new_conversation(client, model, system, channel)
             prompt, images = flatten(prefix, last)
         text, cancelled = await self._run_turn(conversation, prompt, images, emit, cancel)
         if cancelled:
-            await self._drop_conversation()  # the session's view of the conversation no longer matches ours
+            await self._drop_conversation(channel)  # the session's view of the conversation no longer matches ours
         else:
             conversation.sent = [*keys, fingerprint(last)]
             if text.strip():
                 conversation.sent.append(fingerprint(Message("assistant", text)))
         return text
 
-    async def _new_conversation(self, client: Any, model: str, system: str) -> _Conversation:
+    async def _new_conversation(self, client: Any, model: str, system: str, channel: str = "chat") -> _Conversation:
         session = await client.create_session(
             model=model,
             streaming=True,
@@ -382,11 +385,16 @@ class CopilotService:
         )
         conversation = _Conversation(session, client, model, system)
         conversation.unsubscribe = session.on(lambda event: self._on_event(conversation, event))
-        self._conversation = conversation
+        self._conversations[channel] = conversation
         return conversation
 
-    async def _drop_conversation(self) -> None:
-        conversation, self._conversation = self._conversation, None
+    @property
+    def _conversation(self) -> _Conversation | None:
+        """The chat's conversation."""
+        return self._conversations.get("chat")
+
+    async def _drop_conversation(self, channel: str = "chat") -> None:
+        conversation = self._conversations.pop(channel, None)
         if conversation is None:
             return
         if conversation.unsubscribe is not None:
@@ -396,10 +404,10 @@ class CopilotService:
             await asyncio.wait_for(conversation.client.delete_session(conversation.session.session_id), 5.0)
 
     async def reset(self) -> None:
-        """Forget the current conversation (e.g. "New chat")."""
+        """Forget the chat's conversation (e.g. "New chat")."""
         _, turn_lock = self._locks()
         async with turn_lock:
-            await self._drop_conversation()
+            await self._drop_conversation("chat")
 
     @staticmethod
     def _on_event(conversation: _Conversation, event: Any) -> None:
@@ -470,6 +478,7 @@ class CopilotProvider(ChatProvider):
     def __init__(self, provider_id: str, settings: ProviderSettings, api_key: str | None = None, **kwargs) -> None:
         super().__init__(provider_id, settings, api_key, **kwargs)
         self.models_info: list[CopilotModel] = []
+        self.channel = "chat"  # "fill" for one-off requests that must not disturb the chat's session
 
     @staticmethod
     def _service() -> CopilotService:
@@ -484,7 +493,7 @@ class CopilotProvider(ChatProvider):
         cancel = cancel or threading.Event()
         chunks: queue.Queue[str] = queue.Queue()
         future = service.submit(
-            service.chat(self.settings, self.api_key, model or "auto", messages, chunks.put, cancel)
+            service.chat(self.settings, self.api_key, model or "auto", messages, chunks.put, cancel, self.channel)
         )
         try:
             while True:

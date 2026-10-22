@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 IS_WINDOWS = sys.platform == "win32"
 
 GWL_EXSTYLE = -20
+GWL_STYLE = -16
 WS_EX_TRANSPARENT = 0x00000020
 WS_EX_LAYERED = 0x00080000
 LWA_ALPHA = 0x2
@@ -48,6 +49,7 @@ class WindowInfo:
     title: str
     class_name: str
     pid: int
+    minimized: bool = False
 
 
 if IS_WINDOWS:
@@ -164,6 +166,12 @@ def class_name(hwnd: int) -> str:
     return buf.value
 
 
+def window_style(hwnd: int) -> int:
+    if not IS_WINDOWS or not hwnd:
+        return 0
+    return int(user32.GetWindowLongPtrW(hwnd, GWL_STYLE))
+
+
 def window_pid(hwnd: int) -> int:
     if not IS_WINDOWS or not hwnd:
         return 0
@@ -220,15 +228,18 @@ def process_name(pid: int) -> str:
     return ""
 
 
-def top_level_windows(exclude_pid: int | None = None) -> list[WindowInfo]:
-    """Visible top-level windows in z-order (topmost first)."""
+def top_level_windows(exclude_pid: int | None = None, include_minimized: bool = False) -> list[WindowInfo]:
+    """Visible top-level windows in z-order (topmost first); minimized ones only with ``include_minimized``."""
     if not IS_WINDOWS:
         return []
     result: list[WindowInfo] = []
 
     def _cb(hwnd, _lparam):
         try:
-            if not hwnd or not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd) or is_cloaked(hwnd):
+            if not hwnd or not user32.IsWindowVisible(hwnd) or is_cloaked(hwnd):
+                return True
+            minimized = bool(user32.IsIconic(hwnd))
+            if minimized and not include_minimized:
                 return True
             if _is_invisible_overlay(hwnd):
                 return True
@@ -241,7 +252,7 @@ def top_level_windows(exclude_pid: int | None = None) -> list[WindowInfo]:
             rect = window_rect(hwnd)
             if rect is None or rect.w < 8 or rect.h < 8:
                 return True
-            result.append(WindowInfo(int(hwnd), rect, window_title(hwnd), cls, pid))
+            result.append(WindowInfo(int(hwnd), rect, window_title(hwnd), cls, pid, minimized))
         except Exception:  # noqa: BLE001 - never let one odd window abort enumeration
             log.debug("window enumeration error", exc_info=True)
         return True
@@ -255,6 +266,13 @@ def root_window_at(x: int, y: int) -> int:
         return 0
     hwnd = user32.WindowFromPoint(wt.POINT(x, y))
     if not hwnd:
+        return 0
+    return int(user32.GetAncestor(hwnd, GA_ROOT) or hwnd)
+
+
+def root_of(hwnd: int) -> int:
+    """The top-level window that ``hwnd`` belongs to."""
+    if not IS_WINDOWS or not hwnd:
         return 0
     return int(user32.GetAncestor(hwnd, GA_ROOT) or hwnd)
 

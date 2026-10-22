@@ -1,4 +1,4 @@
-"""Settings dialog: model providers, panel behaviour, capture, hotkeys and instructions."""
+"""Settings dialog: model providers, panel behaviour, capture, voice, hotkeys and instructions."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QDoubleSpinBox,
     QFormLayout,
     QHBoxLayout,
     QKeySequenceEdit,
@@ -34,10 +35,14 @@ from glanceai.platform.hotkeys import HotkeyError, parse_hotkey
 from glanceai.ui.async_call import run_async
 from glanceai.ui.panel import screen_id, screen_label, screens_left_to_right
 from glanceai.ui.theme import THEME_CHOICES
+from glanceai.voice.whisper import LANGUAGES as WHISPER_LANGUAGES
+from glanceai.voice.whisper import MODELS as WHISPER_MODELS
 
 HOTKEY_LABELS = {
     "point": "Capture what's under the mouse",
     "region": "Take a screenshot (screenshot bar)",
+    "fill": "Fill the text field under the mouse",
+    "dictate": "Start / stop dictation",
     "toggle": "Show / tuck away the panel",
 }
 
@@ -73,6 +78,7 @@ class SettingsDialog(QDialog):
         tabs.addTab(self._build_model_tab(), "Model")
         tabs.addTab(self._build_panel_tab(), "Panel")
         tabs.addTab(self._build_capture_tab(), "Capture")
+        tabs.addTab(self._build_voice_tab(), "Voice")
         tabs.addTab(self._build_hotkey_tab(), "Hotkeys")
         tabs.addTab(self._build_prompt_tab(), "Instructions")
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
@@ -320,6 +326,47 @@ class SettingsDialog(QDialog):
         form.addRow("Keep images for the last", self.history_spin)
         form.addRow("", QLabel("user turns (older images are dropped to save tokens)"))
         form.addRow("", self.exclude_check)
+        self.pages_check = QCheckBox("Read the whole web page when I capture a browser (adds its full text)")
+        self.pages_check.setChecked(c.read_web_pages)
+        self.page_chars_spin = _spin(c.max_page_chars, 5000, 400000, 5000, " chars")
+        form.addRow("", self.pages_check)
+        form.addRow("Max page text", self.page_chars_spin)
+        return page
+
+    def _build_voice_tab(self) -> QWidget:
+        v = self._settings.voice
+        page = QWidget()
+        form = QFormLayout(page)
+        self.voice_model_combo = QComboBox()
+        for key, label in WHISPER_MODELS.items():
+            self.voice_model_combo.addItem(label, key)
+        self.voice_model_combo.setCurrentIndex(max(0, self.voice_model_combo.findData(v.model)))
+        self.voice_language_combo = QComboBox()
+        for key, label in WHISPER_LANGUAGES.items():
+            self.voice_language_combo.addItem(label, key)
+        self.voice_language_combo.setCurrentIndex(max(0, self.voice_language_combo.findData(v.language)))
+        self.auto_stop_check = QCheckBox("Stop listening when I pause")
+        self.auto_stop_check.setChecked(v.auto_stop)
+        self.pause_spin = QDoubleSpinBox()
+        self.pause_spin.setRange(0.6, 6.0)
+        self.pause_spin.setSingleStep(0.2)
+        self.pause_spin.setDecimals(1)
+        self.pause_spin.setSuffix(" s")
+        self.pause_spin.setValue(v.pause_s)
+        self.send_after_check = QCheckBox("Send the message right after dictating")
+        self.send_after_check.setChecked(v.send_after)
+        form.addRow("Speech model", self.voice_model_combo)
+        form.addRow("Language", self.voice_language_combo)
+        form.addRow("", self.auto_stop_check)
+        form.addRow("Pause length", self.pause_spin)
+        form.addRow("", self.send_after_check)
+        note = QLabel(
+            "Speech is transcribed on this PC with Whisper; audio never leaves your computer. "
+            "A model is downloaded once on first use."
+        )
+        note.setObjectName("Faint")
+        note.setWordWrap(True)
+        form.addRow("", note)
         return page
 
     def _build_hotkey_tab(self) -> QWidget:
@@ -404,6 +451,13 @@ class SettingsDialog(QDialog):
         s.capture.max_ui_text_chars = self.ui_chars_spin.value()
         s.capture.images_in_history = self.history_spin.value()
         s.capture.exclude_panel_from_capture = self.exclude_check.isChecked()
+        s.capture.read_web_pages = self.pages_check.isChecked()
+        s.capture.max_page_chars = self.page_chars_spin.value()
+        s.voice.model = self.voice_model_combo.currentData() or "small"
+        s.voice.language = self.voice_language_combo.currentData() or ""
+        s.voice.auto_stop = self.auto_stop_check.isChecked()
+        s.voice.pause_s = round(self.pause_spin.value(), 1)
+        s.voice.send_after = self.send_after_check.isChecked()
         s.system_prompt = self.prompt_edit.toPlainText().strip() or DEFAULT_SYSTEM_PROMPT
 
         pid = self.provider_combo.currentData()

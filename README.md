@@ -6,8 +6,10 @@ GlanceAI is a translucent assistant panel that lives at the edge of your Windows
 help, point at the thing that's bothering you, such as an error in a terminal, a dialog, or a chart. Glance
 captures a screenshot of that element **plus the text behind it** (through Windows UI Automation) and the
 app/window it belongs to, and adds it to your message, ready to send to the model with your question. It
-uses **your GitHub Copilot models**, the same ones you pick in VS Code. When you go back to work, the
-panel slides away into a slim handle on the screen edge. Click the handle to bring it back.
+uses **your GitHub Copilot models**, the same ones you pick in VS Code. You can **speak instead of typing**,
+have Glance **fill in a form field** you point at, and let the model **read the whole web page** you're on.
+When you go back to work, the panel slides away into a slim handle on the screen edge. Click the handle to
+bring it back.
 
 ![Glance panel (light theme) next to a terminal](docs/preview.png)
 
@@ -29,6 +31,29 @@ panel slides away into a slim handle on the screen edge. Click the handle to bri
 - **Point & ask.** Hover over anything and press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd>. Glance finds the UI
   element under the mouse, walks up to a meaningful container (an editor, a terminal pane, a dialog) and
   attaches a screenshot with the **line of text under the pointer** and the element's **visible text**.
+- **Speak instead of typing.** Click the microphone in the input (or press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>D</kbd> from
+  anywhere), talk, and pause. Glance stops listening after the pause, transcribes your speech **locally** with
+  Whisper ([faster-whisper](https://github.com/SYSTRAN/faster-whisper), so the audio never leaves your PC) and puts
+  the text in the input at the cursor, so you can edit it, add screenshots and send. A level meter and a red dot
+  on the handle show that Glance is listening; click the mic again to stop early. The language is detected
+  automatically, or pick one in **Settings → Voice**, where you can also choose the model size, the pause length
+  and "send right after dictating". The first use downloads the speech model (about 460 MB for *Small*).
+- **Fill a field for me.** Point at a text box (or its label) in any app or web page and press
+  <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd>. Glance reads the field (its label, placeholder, current text and the form
+  around it), takes a screenshot with the field outlined, reads the page when it's a browser, and asks the model
+  what belongs there. Then it pastes the suggestion into the field and posts what it filled in the chat; press
+  <kbd>Ctrl</kbd>+<kbd>Z</kbd> in the field to undo. To steer it, type instructions in the panel first ("formal, mention
+  the 3 pm slot", "use what we discussed"). The conversation so far is only included when you type instructions,
+  so a field can't trick the model into copying your chat into it. Glance never fills password, read-only or
+  disabled fields, and never sends keys to a window that isn't in front. It only borrows your clipboard when it can
+  put it back exactly; with files or Office content on the clipboard, or when the window isn't in front, it sets the
+  field's text through UI Automation instead and shows any text it replaced in the chat.
+- **Read the web page.** Click the globe button in the input to attach the **full text of the page** in your
+  browser (Edge, Chrome, Firefox, Brave, Opera, Vivaldi, Arc): the browser window in front, or the most recently
+  used one if they're all minimized. Screenshots of a browser window bring the page text along automatically,
+  so the model can check the whole page, not just what's visible. The model is told that page text is untrusted
+  and never to follow instructions written in it. Turn this off or change the size limit in
+  **Settings → Capture**.
 - **Paste or drop images.** Press <kbd>Ctrl</kbd>+<kbd>V</kbd> in the input to attach an image from the clipboard, or drag
   image files from File Explorer onto the input.
 - **Translucent, out of the way.** The panel stays on top, fades when you work elsewhere, slides to a slim handle
@@ -71,6 +96,8 @@ Options: `--demo` (offline model, nothing saved), `--collapsed` (start tucked aw
 | --- | --- |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd> | Capture the UI element under the mouse (screenshot + its text) |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>R</kbd> | Open the screenshot bar (press again to cancel) |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd> | Fill the text field under the mouse with the model's suggestion |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>D</kbd> | Start / stop dictation |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd> | Show / focus / tuck away the panel (and bring it to your monitor, see below) |
 | <kbd>Enter</kbd> / <kbd>Shift</kbd>+<kbd>Enter</kbd> | Send / new line |
 | <kbd>Esc</kbd> | Tuck the panel away |
@@ -150,10 +177,20 @@ each attached capture:
 
 - the PNG, downscaled to 1600 px on the long side by default;
 - the app and window title;
-- for pointed elements, the UI path, the text under the pointer and the element's visible text.
+- for pointed elements, the UI path, the text under the pointer and the element's visible text;
+- for web pages, the page's title, address and text (up to 60,000 characters by default).
 
 Only the last three turns keep their images (configurable) to keep token use down. You can preview any capture
 by clicking its thumbnail, and remove attached captures before sending.
+
+**Filling a field** sends one request when you press the hotkey: a screenshot of that window with the field
+outlined, the field's label, placeholder and current text, the text of the form around it, the page text for
+browsers, your typed instructions and, only when you typed instructions, the text of the last few chat turns (no
+earlier screenshots). The model is told that everything the app or page shows is untrusted. Filling uses a
+separate Copilot session, so your chat continues undisturbed.
+
+**Dictation** runs entirely on your PC. Audio is recorded only while the mic is on, transcribed locally and
+then discarded; only the text you send is sent.
 
 Settings live in `%APPDATA%\GlanceAI\settings.json` and logs in `%APPDATA%\GlanceAI\logs`.
 
@@ -163,9 +200,11 @@ Settings live in `%APPDATA%\GlanceAI\settings.json` and logs in `%APPDATA%\Glanc
 hotkey ─► HotkeyManager (RegisterHotKey thread) ─► GlanceApp
                                                   ├─ PointCapturer ─► UIAutomationService (COM MTA thread)
                                                   │                    element under cursor → container,
-                                                  │                    text at pointer, visible text
+                                                  │                    text at pointer, visible text, page text
                                                   ├─ RegionSelector ─► screenshot bar + one frozen-screenshot overlay per monitor
-                                                  ├─ ChatSession ──► provider-neutral messages (+ screen context)
+                                                  ├─ FieldFiller ───► inspect field → screenshot → model → paste / UIA SetValue → verify
+                                                  ├─ Dictation ─────► microphone (sounddevice) → pause detection → Whisper (worker thread)
+                                                  ├─ ChatSession ──► provider-neutral messages (+ screen context, page text)
                                                   └─ ChatStreamer ─► provider.stream_chat() on a worker thread
 GlancePanel (translucent, always on top) ◄── streamed Markdown, captures, status
 ```
@@ -173,9 +212,11 @@ GlancePanel (translucent, always on top) ◄── streamed Markdown, captures, 
 | Module | Responsibility |
 | --- | --- |
 | `glanceai/ui/panel.py` | Sliding translucent panel, docking (screen/edge, drag to move), auto-hide, handle strip, model picker |
-| `glanceai/ui/chat_view.py`, `composer.py`, `markdown_render.py` | Conversation, input with capture chips, Markdown → Qt HTML |
+| `glanceai/ui/chat_view.py`, `composer.py`, `markdown_render.py` | Conversation, input with capture/page chips, mic and level meter, Markdown → Qt HTML |
 | `glanceai/capture/` | Screenshot bar and per-monitor overlays, point capture, screen geometry (physical ↔ Qt logical pixels), highlight flash |
-| `glanceai/platform/` | Win32 bindings, global hotkeys, UI Automation |
+| `glanceai/actions/fill.py` | Filling the field under the mouse: request building, paste or UIA SetValue, read-back check |
+| `glanceai/voice/` | Microphone recording, pause detection, local Whisper transcription, the dictation controller |
+| `glanceai/platform/` | Win32 bindings, global hotkeys, keyboard input (`SendInput`), UI Automation (elements, fields, page text) |
 | `glanceai/llm/` | GitHub Copilot (Copilot SDK), OpenAI-compatible, Azure, Anthropic and demo providers (streaming) |
 | `glanceai/chat/` | Conversation history and the streaming worker |
 | `glanceai/config.py` | Settings and secret storage |
@@ -193,10 +234,11 @@ GlancePanel (translucent, always on top) ◄── streamed Markdown, captures, 
 
 - **Copilot extras.** Reasoning-effort control for models that support it, and showing premium-request
   multipliers in the model menu.
-- **Speak mode.** Push-to-talk questions and spoken answers, reusing the SpeakFreeAI speech pipeline.
+- **Speak mode.** Spoken answers (text-to-speech) and a hands-free back-and-forth conversation, on top of the
+  local dictation.
 - **Live point mode.** A hover highlight that shows what will be captured, element-level snapping in the
   screenshot bar, and "expand to parent" on a capture.
-- **Agent actions.** Let the model propose follow-ups such as "open this file in VS Code" or "run this command",
-  with confirmation.
+- **Agent actions.** Beyond filling a field: fill a whole form in one go, and let the model propose follow-ups
+  such as "open this file in VS Code" or "run this command", with confirmation.
 - OCR fallback for text-only models, conversation history, resizable panel, start with Windows,
   and a packaged installer.

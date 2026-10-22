@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from glanceai.capture.models import ScreenCapture
+from glanceai.capture.models import ScreenCapture, WebPage
 from glanceai.ui.dialogs import attach_to
 from glanceai.ui.icons import logo_pixmap, set_glyph
 from glanceai.ui.markdown_render import render_markdown
@@ -158,9 +158,32 @@ class MarkdownView(QTextBrowser):
             QDesktopServices.openUrl(url)
 
 
+class PageBadge(QFrame):
+    """A web page attached to a message: globe, title and address."""
+
+    def __init__(self, page: WebPage, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.page = page
+        self.setObjectName("Chip")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(8, 4, 10, 4)
+        layout.setSpacing(8)
+        icon = QLabel()
+        set_glyph(icon, "globe", "accent", 16)
+        layout.addWidget(icon)
+        label = QLabel()
+        label.setObjectName("Dim")
+        text = f"{page.title or page.domain} · {page.domain}" if page.domain else (page.title or "Web page")
+        label.setText(label.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, 300))
+        size = f"{len(page.text):,} characters of page text" + (" (truncated)" if page.truncated else "")
+        self.setToolTip(f"{page.title}\n{page.url}\n{size}")
+        layout.addWidget(label, 1)
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+
+
 class MessageWidget(QFrame):
     def __init__(
-        self, role: str, author: str, captures: list[ScreenCapture] | None = None, parent: QWidget | None = None
+        self, role: str, author: str, captures: list | None = None, parent: QWidget | None = None
     ) -> None:
         super().__init__(parent)
         self.role = role
@@ -190,16 +213,20 @@ class MessageWidget(QFrame):
         header.addWidget(self.copy_button)
         layout.addLayout(header)
 
-        if captures:
+        shots = [c for c in captures or [] if not isinstance(c, WebPage)]
+        pages = [c for c in captures or [] if isinstance(c, WebPage)]
+        if shots:
             thumbs = QHBoxLayout()
             thumbs.setSpacing(6)
-            if len(captures) == 1:  # a single screenshot is shown large: it's what the agent is looking at
-                thumbs.addWidget(CaptureThumb(captures[0], QSize(340, 200), fit=True))
+            if len(shots) == 1:  # a single screenshot is shown large: it's what the agent is looking at
+                thumbs.addWidget(CaptureThumb(shots[0], QSize(340, 200), fit=True))
             else:
-                for capture in captures[:6]:
+                for capture in shots[:6]:
                     thumbs.addWidget(CaptureThumb(capture, QSize(96, 60)))
             thumbs.addStretch(1)
             layout.addLayout(thumbs)
+        for page in pages:
+            layout.addWidget(PageBadge(page))
 
         self.body = MarkdownView()
         layout.addWidget(self.body)

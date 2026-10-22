@@ -44,9 +44,15 @@ class ChatSession:
         include_ui_text: bool = True,
         max_ui_text_chars: int = 4000,
     ) -> list[Message]:
-        """Provider-neutral messages. Only the last ``images_in_history`` user turns keep their images."""
+        """Provider-neutral messages. Only the last ``images_in_history`` user turns keep their images.
+
+        Attachments are screenshots (:class:`ScreenCapture`, sent as images plus a description) or web pages
+        (:class:`WebPage`, sent as text).
+        """
         messages = [Message("system", system_prompt.strip())] if system_prompt.strip() else []
-        image_turns = [i for i, turn in enumerate(self.turns) if turn.role == "user" and turn.captures]
+        image_turns = [
+            i for i, turn in enumerate(self.turns) if turn.role == "user" and any(_has_image(c) for c in turn.captures)
+        ]
         keep = set(image_turns[-images_in_history:]) if images_in_history > 0 else set()
         capture_number = 0
         for index, turn in enumerate(self.turns):
@@ -68,6 +74,19 @@ class ChatSession:
                 )
             question = turn.text or (DEFAULT_QUESTION if turn.captures else "")
             text = "\n\n".join(contexts) + "\n\n---\n" + question if contexts else question
-            images = [ImageInput(c.image_png) for c in turn.captures] if attach else []
+            images = [ImageInput(c.image_png) for c in turn.captures if _has_image(c)] if attach else []
             messages.append(Message("user", text, images, key=turn.id))
         return messages
+
+    def history_text(self, max_turns: int = 6, max_chars: int = 4000) -> str:
+        """The last few turns as plain text (no screenshots or page text), e.g. as facts for filling a field."""
+        lines = []
+        for turn in self.turns[-max_turns:]:
+            text = " ".join(turn.text.split())
+            if text:
+                lines.append(f"{'User' if turn.role == 'user' else 'Assistant'}: {text}")
+        return "\n".join(lines)[-max_chars:]
+
+
+def _has_image(attachment) -> bool:
+    return bool(getattr(attachment, "image_png", b""))

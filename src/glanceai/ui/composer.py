@@ -1,12 +1,12 @@
-"""Message composer: attached captures, the input box and send/stop."""
+"""Message composer: attachments (screenshots, web pages), the input box, dictation and send/stop."""
 
 from __future__ import annotations
 
 import math
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QImage
+from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QImage, QPainter, QTextCursor
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -18,13 +18,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from glanceai.capture.models import ScreenCapture
+from glanceai.capture.models import ScreenCapture, WebPage
 from glanceai.capture.screens import encode_png
 from glanceai.ui.chat_view import CaptureThumb
 from glanceai.ui.icons import set_glyph
+from glanceai.ui.theme import PALETTE
 
 MAX_INPUT_LINES = 8
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"}
+PLACEHOLDER = "Ask about your screen…"
+Attachment = ScreenCapture | WebPage
 
 
 def image_files(mime) -> list[Path]:
@@ -35,21 +38,35 @@ def image_files(mime) -> list[Path]:
     return [path for path in paths if path.suffix.lower() in IMAGE_SUFFIXES]
 
 
+def page_tooltip(page: WebPage) -> str:
+    size = f"{len(page.text):,} characters of page text" + (" (truncated)" if page.truncated else "")
+    return f"{page.title}\n{page.url}\n{size}"
+
+
 class CaptureChip(QFrame):
     removed = Signal(str)
 
-    def __init__(self, capture: ScreenCapture, parent: QWidget | None = None) -> None:
+    def __init__(self, capture: Attachment, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.capture = capture
         self.setObjectName("Chip")
         layout = QHBoxLayout(self)
         layout.setContentsMargins(4, 4, 2, 4)
         layout.setSpacing(6)
-        layout.addWidget(CaptureThumb(capture, QSize(64, 40)))
+        if isinstance(capture, WebPage):
+            icon = QLabel()
+            set_glyph(icon, "globe", "accent", 20)
+            icon.setFixedSize(QSize(30, 40))
+            icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            layout.addWidget(icon)
+            tooltip = page_tooltip(capture)
+        else:
+            layout.addWidget(CaptureThumb(capture, QSize(64, 40)))
+            tooltip = capture.short_label
         label = QLabel()
         label.setObjectName("Dim")
         label.setText(label.fontMetrics().elidedText(capture.short_label, Qt.TextElideMode.ElideRight, 140))
-        label.setToolTip(capture.short_label)
+        label.setToolTip(tooltip)
         layout.addWidget(label)
         close = QToolButton()
         close.setObjectName("ChipClose")
@@ -58,6 +75,32 @@ class CaptureChip(QFrame):
         close.setToolTip("Remove")
         close.clicked.connect(lambda: self.removed.emit(capture.id))
         layout.addWidget(close)
+
+
+class LevelMeter(QWidget):
+    """Five little bars that move with the microphone level while dictating."""
+
+    SHAPE = (0.45, 0.75, 1.0, 0.75, 0.45)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(26, 18)
+        self.level = 0.0
+
+    def set_level(self, level: float) -> None:
+        self.level = max(float(level), self.level * 0.7)  # quick attack, gentle decay
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        color = QColor(PALETTE.danger)
+        height = float(self.height())
+        for index, weight in enumerate(self.SHAPE):
+            bar = max(3.0, height * min(1.0, 0.15 + self.level * weight))
+            painter.setBrush(color)
+            painter.drawRoundedRect(QRectF(index * 5 + 1, (height - bar) / 2, 3, bar), 1.5, 1.5)
 
 
 class InputBox(QTextEdit):
@@ -128,16 +171,21 @@ class InputBox(QTextEdit):
 
 
 class Composer(QFrame):
-    send_requested = Signal(str, list)  # text, [ScreenCapture]
+    send_requested = Signal(str, list)  # text, [ScreenCapture | WebPage]
     stop_requested = Signal()
     region_requested = Signal()
+    page_requested = Signal()
+    dictate_requested = Signal()
     escape_pressed = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("Composer")
-        self._captures: list[ScreenCapture] = []
+        self._captures: list[Attachment] = []
         self._busy = False
+        self._hint_text = ""
+        self._dictate_key = ""
+        self.dictation_state = "idle"
         self.max_image_side = 1600
 
         layout = QVBoxLayout(self)
@@ -161,7 +209,7 @@ class Composer(QFrame):
         layout.addWidget(self._chip_scroll)
 
         self.input = InputBox(self)
-        self.input.setPlaceholderText("Ask about your screen…")
+        self.input.setPlaceholderText(PLACEHOLDER)
         self.input.submit.connect(self.submit)
         self.input.escape.connect(self.escape_pressed)
         self.input.image_pasted.connect(self._add_pasted_image)
@@ -169,11 +217,24 @@ class Composer(QFrame):
         layout.addWidget(self.input)
 
         bar = QHBoxLayout()
-        bar.setSpacing(4)
+        bar.setSpacing(2)
         self.region_button = QToolButton()
         set_glyph(self.region_button, "camera", "text_dim", 16)
         self.region_button.clicked.connect(self.region_requested)
         bar.addWidget(self.region_button)
+        self.page_button = QToolButton()
+        set_glyph(self.page_button, "globe", "text_dim", 16)
+        self.page_button.setToolTip("Read the web page you have open (adds its full text)")
+        self.page_button.clicked.connect(self.page_requested)
+        bar.addWidget(self.page_button)
+        self.mic_button = QToolButton()
+        set_glyph(self.mic_button, "mic", "text_dim", 16)
+        self.mic_button.clicked.connect(self.dictate_requested)
+        bar.addWidget(self.mic_button)
+        self.level_meter = LevelMeter()
+        self.level_meter.setVisible(False)
+        bar.addWidget(self.level_meter)
+        bar.addSpacing(4)
         self.hint = QLabel()
         self.hint.setObjectName("Faint")
         bar.addWidget(self.hint)
@@ -185,13 +246,14 @@ class Composer(QFrame):
         bar.addWidget(self.send_button)
         layout.addLayout(bar)
         self.set_busy(False)
+        self.set_dictation_state("idle")
 
     # ---- captures ----------------------------------------------------------------------------------------
 
-    def captures(self) -> list[ScreenCapture]:
+    def captures(self) -> list[Attachment]:
         return list(self._captures)
 
-    def add_capture(self, capture: ScreenCapture) -> None:
+    def add_capture(self, capture: Attachment) -> None:
         self._captures.append(capture)
         chip = CaptureChip(capture)
         chip.removed.connect(self.remove_capture)
@@ -235,8 +297,48 @@ class Composer(QFrame):
     def set_hotkeys(self, hotkeys: dict[str, str]) -> None:
         region = hotkeys.get("region")
         self.region_button.setToolTip(f"Take a screenshot ({region})" if region else "Take a screenshot")
+        self._dictate_key = hotkeys.get("dictate", "")
         point = hotkeys.get("point")
-        self.hint.setText(f"{point}: capture what's under the mouse" if point else "")
+        self._hint_text = f"{point}: capture what's under the mouse" if point else ""
+        self.set_dictation_state(self.dictation_state)
+
+    def set_dictation_state(self, state: str) -> None:
+        """idle | listening | transcribing: mic button, level meter, hint and placeholder follow the dictation."""
+        self.dictation_state = state
+        key = f" ({self._dictate_key})" if self._dictate_key else ""
+        listening, transcribing = state == "listening", state == "transcribing"
+        set_glyph(self.mic_button, "mic_on" if listening else "mic", "danger" if listening else "text_dim", 16)
+        self.mic_button.setEnabled(not transcribing)
+        self.mic_button.setToolTip(f"Stop and transcribe{key}" if listening else f"Dictate instead of typing{key}")
+        self.level_meter.setVisible(listening)
+        if not listening:
+            self.level_meter.set_level(0.0)
+        if listening:
+            self.hint.setText("Listening… pause to finish")
+            self.input.setPlaceholderText("Speak now…")
+        elif transcribing:
+            self.hint.setText("Transcribing…")
+            self.input.setPlaceholderText("Transcribing…")
+        else:
+            self.hint.setText(self._hint_text)
+            self.input.setPlaceholderText(PLACEHOLDER)
+
+    def set_level(self, level: float) -> None:
+        self.level_meter.set_level(level)
+
+    def insert_text(self, text: str) -> None:
+        """Insert dictated text at the cursor (replacing any selection), with spaces around it where needed."""
+        cursor = self.input.textCursor()
+        document = self.input.document()  # its positions count UTF-16 units, like the cursor's
+        start, end = cursor.selectionStart(), cursor.selectionEnd()
+        if start > 0 and not document.characterAt(start - 1).isspace():
+            text = " " + text
+        after = document.characterAt(end)  # the end of the text reads as a paragraph separator (a space)
+        if after not in ("", "\x00") and not after.isspace():
+            text += " "
+        cursor.insertText(text)
+        self.input.setTextCursor(cursor)
+        self.focus_input()
 
     def focus_input(self) -> None:
         self.input.setFocus(Qt.FocusReason.OtherFocusReason)
@@ -258,10 +360,11 @@ class Composer(QFrame):
         self.clear_captures()
         self.send_requested.emit(text, captures)
 
-    def restore(self, text: str, captures: list[ScreenCapture]) -> None:
+    def restore(self, text: str, captures: list[Attachment]) -> None:
         """Put back a message that could not be sent."""
         if text and not self.input.toPlainText().strip():
             self.input.setPlainText(text)
+            self.input.moveCursor(QTextCursor.MoveOperation.End)  # keep typing/dictating after it
         known = {c.id for c in self._captures}
         for capture in captures:
             if capture.id not in known:
