@@ -30,6 +30,7 @@ from glanceai.platform.hotkeys import HotkeyManager
 from glanceai.single_instance import SingleInstance
 from glanceai.ui.async_call import run_async
 from glanceai.ui.chat_view import MessageWidget
+from glanceai.ui.dialogs import attach_to, place_beside
 from glanceai.ui.icons import app_icon, write_glyph_file
 from glanceai.ui.panel import GlancePanel
 from glanceai.ui.settings_dialog import SettingsDialog
@@ -424,8 +425,7 @@ class GlanceApp(QObject):
 
     def open_settings(self) -> None:
         if self._settings_dialog is not None:
-            self._settings_dialog.raise_()
-            self._settings_dialog.activateWindow()
+            self._bring_to_front(self._settings_dialog)
             return
         self.hotkeys.stop()  # let the shortcut editors receive key combinations
         if self.panel.is_collapsed:
@@ -434,7 +434,18 @@ class GlanceApp(QObject):
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.finished.connect(lambda code: self._on_settings_closed(dialog, code))
         self._settings_dialog = dialog
+        attach_to(dialog, self.panel)  # owned by the panel, so it opens (and stays) in front of it
+        screen = self.panel.current_screen() or QGuiApplication.primaryScreen()
+        place_beside(dialog, self.panel.geometry_for(1.0), screen, self.panel.side)
         dialog.open()
+        self._bring_to_front(dialog)
+
+    @staticmethod
+    def _bring_to_front(window) -> None:
+        window.raise_()
+        window.activateWindow()
+        if QGuiApplication.platformName() == "windows":
+            win32.force_foreground(int(window.winId()))
 
     def _on_settings_closed(self, dialog: SettingsDialog, code: int) -> None:
         self._settings_dialog = None

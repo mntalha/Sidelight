@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from glanceai.capture.models import ScreenCapture
+from glanceai.ui.dialogs import attach_to
 from glanceai.ui.icons import logo_pixmap, set_glyph
 from glanceai.ui.markdown_render import render_markdown
 from glanceai.ui.theme import PALETTE, document_css
@@ -83,7 +84,9 @@ class CaptureThumb(QLabel):
 
     def mouseReleaseEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            ImagePreview(self.capture, self.window()).show()
+            preview = ImagePreview(self.capture, self.window())
+            attach_to(preview, self.window())  # keeps it in front of the always-on-top panel
+            preview.show()
 
 
 class MarkdownView(QTextBrowser):
