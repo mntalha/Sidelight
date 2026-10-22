@@ -226,12 +226,23 @@ def test_registry_keys_and_creation(monkeypatch):
 def test_is_ready():
     providers, secrets = default_providers(), MemorySecretStore()
     assert is_ready("demo", providers["demo"], secrets)
+    assert not is_ready("ollama", providers["ollama"], secrets)  # until installed models are fetched
+    providers["ollama"].models = ["llava"]
     assert is_ready("ollama", providers["ollama"], secrets)
     assert not is_ready("openai", providers["openai"], secrets)
     assert not is_ready("azure", providers["azure"], secrets)
     assert not is_ready("custom", providers["custom"], secrets)  # no models yet
     providers["azure"].base_url, providers["azure"].models = "https://r", ["gpt-4o"]
     assert is_ready("azure", providers["azure"], secrets)
+
+
+def test_placeholder_ollama_models_from_old_settings_are_dropped():
+    from glanceai.config import Settings
+
+    old = {"providers": {"ollama": {"models": ["qwen2.5vl", "llama3.2-vision", "gemma3"]}}}
+    assert Settings.from_dict(old).providers["ollama"].models == []
+    fetched = {"providers": {"ollama": {"models": ["llava", "qwen2.5vl"]}}}
+    assert Settings.from_dict(fetched).providers["ollama"].models == ["llava", "qwen2.5vl"]
 
 
 def test_provider_base_defaults():

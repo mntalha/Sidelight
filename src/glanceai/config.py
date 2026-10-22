@@ -28,6 +28,7 @@ blocks with a language tag.
 shares, so give them the commands or steps to run themselves."""
 
 DEFAULT_QUESTION = "Look at what I'm showing you and help me with it."
+_OLD_OLLAMA_GUESSES = ["qwen2.5vl", "llama3.2-vision", "gemma3"]
 
 
 def app_home() -> Path:
@@ -84,8 +85,7 @@ def default_providers() -> dict[str, ProviderSettings]:
             kind="openai",
             label="Ollama (local)",
             base_url="http://localhost:11434/v1",
-            models=["qwen2.5vl", "llama3.2-vision", "gemma3"],
-            requires_key=False,
+            requires_key=False,  # models come from "Fetch models" (your installed ones), so the menu only lists real ones
         ),
         "custom": ProviderSettings(
             kind="openai",
@@ -163,6 +163,9 @@ class Settings:
                 if isinstance(raw, dict):
                     base = settings.providers.get(str(pid)) or ProviderSettings(label=str(pid))
                     settings.providers[str(pid)] = _merge(base, raw)
+        ollama = settings.providers.get("ollama")
+        if ollama is not None and ollama.models == _OLD_OLLAMA_GUESSES:
+            ollama.models = []  # placeholder list saved by early versions; it made the menu offer models that weren't installed
         return settings
 
     @classmethod

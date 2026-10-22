@@ -115,7 +115,7 @@ too (`AZURE_OPENAI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`).
 | Azure OpenAI / Foundry | `https://<resource>.openai.azure.com` (models = deployment names) or a `…/openai/v1` URL | API key, or Microsoft Entra ID (`az login`, VS Code, …) |
 | OpenAI | `https://api.openai.com/v1` | API key |
 | Anthropic | `https://api.anthropic.com` | API key |
-| Ollama | `http://localhost:11434/v1` | none (use a vision model such as `qwen2.5vl`) |
+| Ollama | `http://localhost:11434/v1` | none; click **Fetch models** to list your installed models (use a vision model such as `qwen2.5vl`) |
 | OpenAI-compatible | LM Studio, vLLM, … | optional key |
 
 Use a **vision-capable** model. Glance sends images as well as text.

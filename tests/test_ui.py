@@ -438,8 +438,12 @@ def test_send_without_api_key_keeps_message(glance, make_capture):
 def test_model_menu_lists_ready_providers(glance):
     combo = glance.panel.header.model
     labels = [combo.itemText(i) for i in range(combo.count())]
-    assert "Offline demo" in labels and "qwen2.5vl · Ollama (local)" in labels
+    assert "Offline demo" in labels and not any("Ollama" in label for label in labels)  # nothing fetched yet
     assert not any("OpenAI" in label and "compatible" not in label for label in labels)
+    glance.settings.providers["ollama"].models = ["qwen2.5vl"]  # what "Fetch models" stores for installed models
+    glance.refresh_models()
+    labels = [combo.itemText(i) for i in range(combo.count())]
+    assert "OLLAMA (LOCAL)" in labels and "qwen2.5vl · Ollama (local)" in labels
     glance._on_model_selected("ollama", "qwen2.5vl")
     assert (glance.settings.provider, glance.settings.model) == ("ollama", "qwen2.5vl")
     assert combo.currentText() == "qwen2.5vl · Ollama (local)"
