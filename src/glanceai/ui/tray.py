@@ -20,6 +20,7 @@ class Tray(QSystemTrayIcon):
         self._menu = QMenu()
         self._toggle = self._add("Show / tuck away", self.toggle_requested)
         self._region = self._add("Take a screenshot…", self.region_requested)
+        self.display_menu = self._menu.addMenu("Move to screen")  # filled by the panel right before it opens
         self._add("New chat", self.new_chat_requested)
         self._add("Settings…", self.settings_requested)
         self._menu.addSeparator()

@@ -84,6 +84,7 @@ class GlanceApp(QObject):
         p.new_chat_requested.connect(self.new_chat)
         p.settings_requested.connect(self.open_settings)
         p.model_selected.connect(self._on_model_selected)
+        p.placement_changed.connect(self._on_placement_changed)
         self.streamer.delta.connect(self._on_delta)
         self.streamer.finished.connect(self._on_finished)
         self.streamer.failed.connect(self._on_failed)
@@ -102,11 +103,12 @@ class GlanceApp(QObject):
             self.tray.new_chat_requested.connect(self.new_chat)
             self.tray.settings_requested.connect(self.open_settings)
             self.tray.quit_requested.connect(self.quit)
+            self.tray.display_menu.aboutToShow.connect(lambda: self.panel.build_display_menu(self.tray.display_menu))
 
     # ---- lifecycle -------------------------------------------------------------------------------------------
 
     def start(self) -> None:
-        self.panel.place_on_screen(self._cursor_screen() if self.settings.panel.follow_cursor_screen else None)
+        self.panel.place_on_screen(self._target_screen() or QGuiApplication.primaryScreen())
         self.panel.show()
         self._apply_settings()
         if not self.settings.panel.start_collapsed:
@@ -171,15 +173,28 @@ class GlanceApp(QObject):
         return QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
 
     def _target_screen(self):
-        return self._cursor_screen() if self.settings.panel.follow_cursor_screen else None
+        """Where Glance should appear: the mouse's monitor, the monitor it's kept on, or None (stay put)."""
+        if self.settings.panel.follow_cursor_screen:
+            return self._cursor_screen()
+        return self.panel.pinned_screen()
 
     def toggle_panel(self) -> None:
-        if self.panel.is_collapsed:
-            self.panel.expand(screen=self._target_screen())
+        target = self._target_screen()
+        moving = target is not None and target is not self.panel.current_screen()
+        if self.panel.is_collapsed or moving:
+            self.panel.expand(screen=target)  # also brings it over from another monitor
         elif not self.panel.isActiveWindow():
             self.panel.expand()
         else:
             self.panel.collapse()
+
+    def _on_placement_changed(self) -> None:
+        self._save()
+        panel, side = self.settings.panel, self.panel.side
+        if panel.follow_cursor_screen:
+            self.panel.show_status(f"Glance opens on the monitor your mouse is on ({side} edge).")
+        else:
+            self.panel.show_status(f"Glance stays on {panel.display or 'this monitor'} ({side} edge).")
 
     def _on_hotkey(self, action: str) -> None:
         log.debug("hotkey %s", action)

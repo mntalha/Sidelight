@@ -34,6 +34,9 @@ panel slides away into a slim handle on the screen edge. Click the handle to bri
 - **Translucent, out of the way.** The panel stays on top, fades when you work elsewhere, slides to a slim handle
   after a short delay and comes back on click or <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd>. A dot on the handle pulses while
   an answer streams and stays lit when an unread reply arrives. Pin the panel to keep it open.
+- **Any monitor, either edge.** Drag the panel by its header (or its tucked-away handle) to another monitor and
+  drop it on the left or right half to dock it to that edge, or pick a screen from the two-monitor button in the
+  header. See [Multiple monitors](#multiple-monitors).
 - **Never captures itself.** The panel is hidden from its own screenshots, and optionally from all screen
   capture and sharing.
 - **Other models too.** Azure OpenAI / Microsoft Foundry (API key or Microsoft Entra ID via `az login`), OpenAI,
@@ -68,7 +71,7 @@ Options: `--demo` (offline model, nothing saved), `--collapsed` (start tucked aw
 | --- | --- |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd> | Capture the UI element under the mouse (screenshot + its text) |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>R</kbd> | Open the screenshot bar (press again to cancel) |
-| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd> | Show / focus / tuck away the panel |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd> | Show / focus / tuck away the panel (and bring it to your monitor, see below) |
 | <kbd>Enter</kbd> / <kbd>Shift</kbd>+<kbd>Enter</kbd> | Send / new line |
 | <kbd>Esc</kbd> | Tuck the panel away |
 | <kbd>Ctrl</kbd>+<kbd>L</kbd> / <kbd>Ctrl</kbd>+<kbd>,</kbd> | New chat / settings |
@@ -79,6 +82,25 @@ The bar remembers your last mode and the Ask instantly choice.
 
 All global hotkeys can be changed in **Settings → Hotkeys**. Avoid <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+letter combinations that your
 keyboard layout uses for AltGr characters (for example <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Q</kbd> types `@` on Turkish Q and German layouts).
+
+### Multiple monitors
+
+There are three ways to put Glance on another screen:
+
+- **Drag it.** Grab the header (the "Glance" title or any empty space next to it) or the tucked-away handle and
+  drag. An outline shows where it will dock: on the monitor under the mouse, at the edge of the half you're
+  over. Release to dock it there.
+- **Pick a screen.** Click the two-monitor button in the header (also in the tray menu under *Move to screen*)
+  and choose a monitor and an edge.
+
+  ![Displays menu](docs/displays-menu.png)
+- **Let it follow you.** With **Follow the mouse** (the default), <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd> and new screenshots
+  bring Glance to the monitor your mouse is on.
+
+Dragging the panel or picking a screen keeps Glance on that monitor (it stops following the mouse) until you
+choose **Follow the mouse** again. Glance remembers the screen and edge, returns to that monitor when it's
+plugged back in, and falls back to the main monitor while it's disconnected. The same choices are in
+**Settings → Panel**.
 
 ## Models
 
@@ -150,7 +172,7 @@ GlancePanel (translucent, always on top) ◄── streamed Markdown, captures, 
 
 | Module | Responsibility |
 | --- | --- |
-| `glanceai/ui/panel.py` | Sliding translucent panel, auto-hide, handle strip, model picker |
+| `glanceai/ui/panel.py` | Sliding translucent panel, docking (screen/edge, drag to move), auto-hide, handle strip, model picker |
 | `glanceai/ui/chat_view.py`, `composer.py`, `markdown_render.py` | Conversation, input with capture chips, Markdown → Qt HTML |
 | `glanceai/capture/` | Screenshot bar and per-monitor overlays, point capture, screen geometry (physical ↔ Qt logical pixels), highlight flash |
 | `glanceai/platform/` | Win32 bindings, global hotkeys, UI Automation |
@@ -176,5 +198,5 @@ GlancePanel (translucent, always on top) ◄── streamed Markdown, captures, 
   screenshot bar, and "expand to parent" on a capture.
 - **Agent actions.** Let the model propose follow-ups such as "open this file in VS Code" or "run this command",
   with confirmation.
-- OCR fallback for text-only models, conversation history, resizable/left-docked panel, start with Windows,
+- OCR fallback for text-only models, conversation history, resizable panel, start with Windows,
   and a packaged installer.

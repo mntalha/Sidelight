@@ -99,6 +99,8 @@ def default_providers() -> dict[str, ProviderSettings]:
 @dataclass
 class PanelSettings:
     theme: str = "light"  # light | dark | system
+    side: str = "right"  # screen edge the panel docks to: right | left
+    display: str = ""  # monitor Glance stays on when it doesn't follow the mouse (Qt screen name)
     width: int = 440
     peek: int = 22  # px of the handle that stays visible when the panel is tucked away
     margin: int = 12

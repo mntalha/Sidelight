@@ -32,6 +32,7 @@ from glanceai.llm.registry import KIND_LABELS, PROVIDER_CLASSES, resolve_api_key
 from glanceai.llm.types import Message
 from glanceai.platform.hotkeys import HotkeyError, parse_hotkey
 from glanceai.ui.async_call import run_async
+from glanceai.ui.panel import screen_id, screen_label, screens_left_to_right
 from glanceai.ui.theme import THEME_CHOICES
 
 HOTKEY_LABELS = {
@@ -259,6 +260,22 @@ class SettingsDialog(QDialog):
             self.theme_combo.addItem(label, key)
         self.theme_combo.setCurrentIndex(max(0, self.theme_combo.findData(p.theme)))
         form.addRow("Theme", self.theme_combo)
+        self.display_combo = QComboBox()
+        self.display_combo.addItem("Follow the mouse", "")
+        for screen in screens_left_to_right():
+            self.display_combo.addItem(screen_label(screen), screen_id(screen))
+        if p.display and self.display_combo.findData(p.display) < 0:
+            self.display_combo.addItem(f"{p.display} (not connected)", p.display)
+        self.display_combo.setCurrentIndex(
+            0 if p.follow_cursor_screen else max(0, self.display_combo.findData(p.display))
+        )
+        self.display_combo.setToolTip("Tip: you can also drag the panel's header to another screen or edge")
+        form.addRow("Show Glance on", self.display_combo)
+        self.side_combo = QComboBox()
+        self.side_combo.addItem("Right edge", "right")
+        self.side_combo.addItem("Left edge", "left")
+        self.side_combo.setCurrentIndex(1 if p.side == "left" else 0)
+        form.addRow("Dock to", self.side_combo)
         self.width_spin = _spin(p.width, 320, 1200, 10, " px")
         self.peek_spin = _spin(p.peek, 8, 80, 1, " px")
         self.auto_hide_check = QCheckBox("Slide away when I'm working elsewhere")
@@ -267,8 +284,6 @@ class SettingsDialog(QDialog):
         self.idle_slider = _percent_slider(p.idle_opacity)
         self.collapsed_slider = _percent_slider(p.collapsed_opacity)
         self.alpha_slider = _percent_slider(p.background_alpha / 255, 40)
-        self.follow_check = QCheckBox("Open on the monitor where the mouse is")
-        self.follow_check.setChecked(p.follow_cursor_screen)
         self.start_collapsed_check = QCheckBox("Start tucked away")
         self.start_collapsed_check.setChecked(p.start_collapsed)
         form.addRow("Panel width", self.width_spin)
@@ -278,7 +293,6 @@ class SettingsDialog(QDialog):
         form.addRow("Opacity when idle", self.idle_slider)
         form.addRow("Opacity when tucked away", self.collapsed_slider)
         form.addRow("Background opacity", self.alpha_slider)
-        form.addRow("", self.follow_check)
         form.addRow("", self.start_collapsed_check)
         return page
 
@@ -378,7 +392,11 @@ class SettingsDialog(QDialog):
         s.panel.idle_opacity = self.idle_slider.value() / 100
         s.panel.collapsed_opacity = self.collapsed_slider.value() / 100
         s.panel.background_alpha = round(self.alpha_slider.value() / 100 * 255)
-        s.panel.follow_cursor_screen = self.follow_check.isChecked()
+        display = self.display_combo.currentData() or ""
+        s.panel.follow_cursor_screen = not display
+        if display:
+            s.panel.display = display
+        s.panel.side = self.side_combo.currentData() or "right"
         s.panel.start_collapsed = self.start_collapsed_check.isChecked()
         s.capture.auto_send = self.auto_send_check.isChecked()
         s.capture.max_image_side = self.max_side_spin.value()

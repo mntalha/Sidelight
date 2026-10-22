@@ -1,8 +1,9 @@
-"""The translucent side panel that tucks itself away at the screen edge.
+"""The translucent side panel that tucks itself away at a screen edge.
 
 The window's *visible width* animates between ``peek`` (only the handle strip shows) and the full panel width,
-while the content inside stays a fixed size anchored to the window's left edge. That gives a slide-in effect
-without ever spilling onto a neighbouring monitor.
+while the content inside stays a fixed size anchored to the window's inner edge. That gives a slide-in effect
+without ever spilling onto a neighbouring monitor. The panel docks to the left or right edge of any monitor:
+drag it by its header (or its tucked-away handle), or pick a screen from the displays menu.
 """
 
 from __future__ import annotations
@@ -12,8 +13,10 @@ import math
 import os
 
 from PySide6.QtCore import (
+    QAbstractAnimation,
     QEasingCurve,
     QEvent,
+    QPoint,
     QPointF,
     QPropertyAnimation,
     QRect,
@@ -24,8 +27,11 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import (
+    QActionGroup,
     QColor,
     QCursor,
+    QFont,
+    QFontMetricsF,
     QGuiApplication,
     QKeySequence,
     QPainter,
@@ -36,9 +42,11 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QBoxLayout,
     QComboBox,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QSizePolicy,
     QToolButton,
     QToolTip,
@@ -58,11 +66,59 @@ log = logging.getLogger(__name__)
 
 CORNER_RADIUS = 14
 MANAGE_MODELS_KEY = "__manage__"
+SIDES = ("left", "right")
 
 
 def _native_windows() -> bool:
     """True when Qt drives real Win32 windows (not the offscreen platform used by tests)."""
     return QGuiApplication.platformName() == "windows"
+
+
+def screen_near(point: QPoint) -> QScreen:
+    """The screen containing ``point`` (logical coordinates), else the nearest one."""
+    screen = QGuiApplication.screenAt(point)
+    if screen is not None:
+        return screen
+
+    def distance(candidate: QScreen) -> int:
+        g = candidate.geometry()
+        dx = max(g.left() - point.x(), 0, point.x() - g.right())
+        dy = max(g.top() - point.y(), 0, point.y() - g.bottom())
+        return dx * dx + dy * dy
+
+    return min(QGuiApplication.screens(), key=distance)
+
+
+def screen_id(screen: QScreen) -> str:
+    """Stable identifier for a monitor: its name, or its size and position when it has no name."""
+    if screen.name():
+        return screen.name()
+    g = screen.geometry()
+    return f"{g.width()}x{g.height()} at {g.x()},{g.y()}"
+
+
+def screen_role(screen: QScreen) -> str:
+    """Where a monitor sits relative to the primary one: main, left, right, above or below."""
+    primary = QGuiApplication.primaryScreen()
+    if screen is primary or primary is None:
+        return "main"
+    g, p = screen.geometry(), primary.geometry()
+    if g.right() < p.left():
+        return "left"
+    if g.left() > p.right():
+        return "right"
+    return "above" if g.bottom() < p.top() else "below" if g.top() > p.bottom() else "main"
+
+
+def screen_label(screen: QScreen) -> str:
+    """Menu label for a monitor, e.g. "B180QAN · right · 1707×1067"."""
+    size = screen.geometry()
+    name = screen.name() or "Display"
+    return f"{name} · {screen_role(screen)} · {size.width()}×{size.height()}"
+
+
+def screens_left_to_right() -> list[QScreen]:
+    return sorted(QGuiApplication.screens(), key=lambda s: (s.geometry().x(), s.geometry().y()))
 
 
 def _tool_button(glyph: str, tooltip: str, *, checkable: bool = False) -> QToolButton:
@@ -72,6 +128,59 @@ def _tool_button(glyph: str, tooltip: str, *, checkable: bool = False) -> QToolB
     button.setCheckable(checkable)
     button.setAutoRaise(True)
     return button
+
+
+class DockPreview(QWidget):
+    """Click-through outline showing where the panel will dock while it is being dragged."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            None,
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowTransparentForInput
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+            | Qt.WindowType.NoDropShadowWindowHint,
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.label = ""
+        self.winId()
+
+    def show_at(self, rect: QRect, screen: QScreen, label: str) -> None:
+        # Don't read windowHandle().screen(): PySide ties the returned QScreen wrapper to this window, so it
+        # would be invalidated everywhere once the preview is destroyed. setScreen() is a no-op when unchanged.
+        if self.windowHandle() is not None:
+            self.windowHandle().setScreen(screen)
+        self.label = label
+        self.setGeometry(rect)
+        self.show()
+        self.raise_()
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        accent = QColor(PALETTE.accent)
+        fill = QColor(accent)
+        fill.setAlpha(46)
+        painter.setPen(QPen(accent, 2))
+        painter.setBrush(fill)
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), CORNER_RADIUS, CORNER_RADIUS)
+        if self.label:
+            font = QFont(QApplication.font())
+            font.setPointSizeF(10.5)
+            painter.setFont(font)
+            metrics = QFontMetricsF(font)
+            width = min(self.width() - 24.0, metrics.horizontalAdvance(self.label) + 28)
+            box = QRectF((self.width() - width) / 2, (self.height() - 34) / 2, width, 34)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(accent)
+            painter.drawRoundedRect(box, 17, 17)
+            painter.setPen(QColor("white"))
+            text = metrics.elidedText(self.label, Qt.TextElideMode.ElideMiddle, box.width() - 20)
+            painter.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
 
 
 class HandleStrip(QWidget):
@@ -91,6 +200,7 @@ class HandleStrip(QWidget):
         self.setMouseTracking(True)
         self._hover = self._snip_hover = self._busy = self._unread = self._pressed = False
         self._pulse = 0.0
+        self.side = "right"
         self._logo = logo_pixmap(16)
         self.toggle_tip = "Open / tuck away Glance"
         self.snip_tip = "Take a screenshot"
@@ -124,6 +234,14 @@ class HandleStrip(QWidget):
     def set_unread(self, unread: bool) -> None:
         self._unread = unread
         self.update()
+
+    def set_side(self, side: str) -> None:
+        self.side = side
+        self.update()
+
+    def reset_press(self) -> None:
+        """Forget a pending click (the press turned into a drag)."""
+        self._pressed = False
 
     def _on_pulse(self, value: float) -> None:
         self._pulse = float(value)
@@ -172,12 +290,16 @@ class HandleStrip(QWidget):
         w, h = float(self.width()), float(self.height())
         if self._hover:
             path = QPainterPath()
-            path.addRoundedRect(QRectF(0, 0, w + CORNER_RADIUS, h), CORNER_RADIUS, CORNER_RADIUS)
+            left_dock = self.side == "left"  # the handle is then the panel's right edge, so round that side
+            path.addRoundedRect(
+                QRectF(-CORNER_RADIUS if left_dock else 0, 0, w + CORNER_RADIUS, h), CORNER_RADIUS, CORNER_RADIUS
+            )
             painter.setClipRect(QRectF(0, 0, w, h))
             painter.fillPath(path, QColor(*PALETTE.handle_hover))
             painter.setClipping(False)
+        line_x = 0.5 if self.side == "left" else w - 0.5
         painter.setPen(QPen(QColor(*PALETTE.handle_line), 1))
-        painter.drawLine(QPointF(w - 0.5, 14), QPointF(w - 0.5, h - 14))
+        painter.drawLine(QPointF(line_x, 14), QPointF(line_x, h - 14))
         painter.drawPixmap(round((w - 16) / 2), 14, self._logo)
         if self._snip_hover:
             painter.setPen(Qt.PenStyle.NoPen)
@@ -205,6 +327,9 @@ class Header(QWidget):
         layout.setSpacing(2)
         title = QLabel("Glance")
         title.setObjectName("Title")
+        title.setToolTip("Drag to move Glance to another screen or edge")
+        title.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.title = title
         layout.addWidget(title)
         layout.addSpacing(6)
         self.model = QComboBox()
@@ -217,11 +342,14 @@ class Header(QWidget):
         layout.addWidget(self.model, 1)
         layout.addSpacing(4)
         self.snip = _tool_button("camera", "Take a screenshot")
+        self.displays = _tool_button("displays", "Move Glance to another screen or edge")
+        self.displays.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.displays.setStyleSheet("QToolButton::menu-indicator { image: none; width: 0px; }")
         self.pin = _tool_button("pin", "Keep open (don't auto-hide)", checkable=True)
         self.new_chat = _tool_button("add", "New chat (Ctrl+L)")
         self.settings = _tool_button("settings", "Settings (Ctrl+,)")
         self.collapse = _tool_button("chevron_right", "Tuck away (Esc)")
-        for button in (self.snip, self.pin, self.new_chat, self.settings, self.collapse):
+        for button in (self.snip, self.displays, self.pin, self.new_chat, self.settings, self.collapse):
             layout.addWidget(button)
 
 
@@ -229,13 +357,13 @@ class PanelContent(QWidget):
     def __init__(self, settings: PanelSettings, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._alpha = settings.background_alpha
-        outer = QHBoxLayout(self)
+        self._outer = outer = QHBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
         self.handle = HandleStrip(settings.peek)
         outer.addWidget(self.handle)
         body = QWidget()
-        column = QVBoxLayout(body)
+        self._column = column = QVBoxLayout(body)
         column.setContentsMargins(10, 10, 12, 12)
         column.setSpacing(8)
         self.header = Header()
@@ -255,6 +383,13 @@ class PanelContent(QWidget):
         self._alpha = max(60, min(255, alpha))
         self.update()
 
+    def set_side(self, side: str) -> None:
+        """Put the handle on the panel's inner edge: left of the content when docked right, and vice versa."""
+        left = side == "left"
+        self._outer.setDirection(QBoxLayout.Direction.RightToLeft if left else QBoxLayout.Direction.LeftToRight)
+        self._column.setContentsMargins(12 if left else 10, 10, 10 if left else 12, 12)
+        self.handle.set_side(side)
+
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -272,6 +407,7 @@ class GlancePanel(QWidget):
     new_chat_requested = Signal()
     settings_requested = Signal()
     model_selected = Signal(str, str)
+    placement_changed = Signal()  # screen, edge or follow-the-mouse choice changed (the app saves it)
 
     def __init__(self, settings: PanelSettings) -> None:
         super().__init__(
@@ -293,6 +429,12 @@ class GlancePanel(QWidget):
         self._previous_foreground = 0
         self._capture_guard = 0
         self._model_index = 0
+        self._drag_origin: QPointF | None = None
+        self._dragging = False
+        self._preview: DockPreview | None = None
+        self._drag_watch = QTimer(self)
+        self._drag_watch.setInterval(120)
+        self._drag_watch.timeout.connect(self._check_drag_buttons)
 
         self._slide = QVariantAnimation(self)
         self._slide.setEasingCurve(QEasingCurve.Type.OutCubic)
@@ -314,6 +456,9 @@ class GlancePanel(QWidget):
         self.header.new_chat.clicked.connect(self.new_chat_requested)
         self.header.settings.clicked.connect(self.settings_requested)
         self.header.model.activated.connect(self._on_model_activated)
+        self.display_menu = QMenu(self)
+        self.display_menu.aboutToShow.connect(lambda: self.build_display_menu(self.display_menu))
+        self.header.displays.setMenu(self.display_menu)
         self.composer.send_requested.connect(self.send_requested)
         self.composer.stop_requested.connect(self.stop_requested)
         self.composer.region_requested.connect(self.region_requested)
@@ -322,10 +467,15 @@ class GlancePanel(QWidget):
         for keys, slot in (
             ("Ctrl+L", self.new_chat_requested.emit),
             ("Ctrl+,", self.settings_requested.emit),
-            ("Esc", lambda: self.collapse()),
+            ("Esc", lambda: self.cancel_drag() if self._dragging else self.collapse()),
         ):
             QShortcut(QKeySequence(keys), self).activated.connect(slot)
-        QGuiApplication.instance().screenRemoved.connect(self._on_screen_removed)
+        for widget in (self.header, self.handle):
+            widget.installEventFilter(self)  # drag either one to move the panel to another screen or edge
+        app = QGuiApplication.instance()
+        app.screenRemoved.connect(self._on_screen_removed)
+        app.screenAdded.connect(self._on_screen_added)
+        self._apply_side()
         self.setWindowOpacity(settings.collapsed_opacity if self._collapsed else settings.active_opacity)
 
     # ---- placement -------------------------------------------------------------------------------------------
@@ -338,8 +488,18 @@ class GlancePanel(QWidget):
     def progress(self) -> float:
         return self._progress
 
+    @property
+    def side(self) -> str:
+        return "left" if self.settings.side == "left" else "right"
+
     def current_screen(self) -> QScreen | None:
         return self._screen
+
+    def pinned_screen(self) -> QScreen | None:
+        """The monitor Glance stays on (None while it follows the mouse, or if that monitor isn't connected)."""
+        if self.settings.follow_cursor_screen or not self.settings.display:
+            return None
+        return next((s for s in QGuiApplication.screens() if screen_id(s) == self.settings.display), None)
 
     def place_on_screen(self, screen: QScreen | None = None) -> None:
         screen = screen or self._screen or QGuiApplication.primaryScreen()
@@ -356,14 +516,20 @@ class GlancePanel(QWidget):
         if self.windowHandle() is not None:
             self.windowHandle().setScreen(screen)
         self._apply_progress(self._progress)
+        if _native_windows():
+            # Windows may rescale a window that just crossed onto a monitor with different scaling; settle it.
+            QTimer.singleShot(0, self._settle_geometry)
 
-    def geometry_for(self, progress: float) -> QRect:
-        avail = (self._screen or QGuiApplication.primaryScreen()).availableGeometry()
+    def geometry_for(self, progress: float, screen: QScreen | None = None, side: str | None = None) -> QRect:
+        avail = (screen or self._screen or QGuiApplication.primaryScreen()).availableGeometry()
         s = self.settings
         width = self._full_width(avail)
         visible = round(s.peek + progress * (width - s.peek))
         gap = round(progress * s.margin)
-        x = avail.x() + avail.width() - gap - visible
+        if (side or self.side) == "left":
+            x = avail.x() + gap
+        else:
+            x = avail.x() + avail.width() - gap - visible
         return QRect(x, avail.y() + s.margin, visible, self._height(avail))
 
     def _full_width(self, avail: QRect) -> int:
@@ -375,7 +541,26 @@ class GlancePanel(QWidget):
     def _apply_progress(self, value: float) -> None:
         self._progress = float(value)
         if self._screen is not None:
-            self.setGeometry(self.geometry_for(self._progress))
+            geometry = self.geometry_for(self._progress)
+            self.setGeometry(geometry)
+            # The content stays put while the window grows from the docking edge, so the handle stays inside.
+            self.content.move(geometry.width() - self.content.width() if self.side == "left" else 0, 0)
+
+    def _settle_geometry(self) -> None:
+        if not self._dragging and self._slide.state() != QAbstractAnimation.State.Running:
+            self._apply_progress(self._progress)
+
+    def _apply_side(self) -> None:
+        side = self.side
+        self.content.set_side(side)
+        set_glyph(self.header.collapse, "chevron_left" if side == "left" else "chevron_right", "text_dim", 16)
+
+    def dock(self, screen: QScreen | None = None, side: str | None = None) -> None:
+        """Place the panel on ``screen`` (default: where it is) at the ``side`` edge (default: unchanged)."""
+        if side in SIDES:
+            self.settings.side = side
+        self._apply_side()
+        self.place_on_screen(screen)
 
     def _on_screen_geometry(self, _rect) -> None:
         self.place_on_screen(self._screen)
@@ -385,11 +570,155 @@ class GlancePanel(QWidget):
             self._screen = None
             self.place_on_screen(QGuiApplication.primaryScreen())
 
+    def _on_screen_added(self, _screen: QScreen) -> None:
+        QTimer.singleShot(400, self._return_to_pinned)  # e.g. the laptop was docked again; geometry settles first
+
+    def _return_to_pinned(self) -> None:
+        screen = self.pinned_screen()
+        if screen is not None and screen is not self._screen:
+            self.dock(screen)
+
+    # ---- choosing a screen -------------------------------------------------------------------------------------
+
+    def move_to_screen(self, screen: QScreen, side: str | None = None) -> None:
+        """Dock on ``screen`` and keep Glance there (it stops following the mouse)."""
+        self.settings.follow_cursor_screen = False
+        self.settings.display = screen_id(screen)
+        self.dock(screen, side)
+        self.expand(focus_input=False)
+        self.placement_changed.emit()
+
+    def set_side(self, side: str) -> None:
+        if side in SIDES:
+            self.dock(self._screen, side)
+            self.placement_changed.emit()
+
+    def set_follow_mouse(self, follow: bool) -> None:
+        self.settings.follow_cursor_screen = follow
+        if not follow and self._screen is not None:
+            self.settings.display = screen_id(self._screen)
+        self.placement_changed.emit()
+
+    def build_display_menu(self, menu: QMenu) -> None:
+        """Fill ``menu`` with the screen and edge choices (used by the header button and the tray)."""
+        menu.clear()
+        menu.setToolTipsVisible(True)
+
+        def heading(text: str) -> None:
+            action = menu.addAction(text)
+            action.setEnabled(False)
+
+        heading("Show Glance on")
+        screens = QActionGroup(menu)
+        follow = menu.addAction("Follow the mouse")
+        follow.setCheckable(True)
+        follow.setChecked(self.settings.follow_cursor_screen)
+        follow.setToolTip("Open on the monitor your mouse is on when you press the hotkey or take a screenshot")
+        follow.triggered.connect(lambda _checked=False: self.set_follow_mouse(True))
+        screens.addAction(follow)
+        pinned = None if self.settings.follow_cursor_screen else (self.pinned_screen() or self._screen)
+        for screen in screens_left_to_right():
+            action = menu.addAction(screen_label(screen))
+            action.setCheckable(True)
+            action.setChecked(screen is pinned)
+            action.setToolTip("Keep Glance on this monitor")
+            action.triggered.connect(lambda _checked=False, s=screen: self.move_to_screen(s))
+            screens.addAction(action)
+        menu.addSeparator()
+        heading("Dock to")
+        edges = QActionGroup(menu)
+        for side, text in (("left", "Left edge"), ("right", "Right edge")):
+            action = menu.addAction(text)
+            action.setCheckable(True)
+            action.setChecked(self.side == side)
+            action.triggered.connect(lambda _checked=False, s=side: self.set_side(s))
+            edges.addAction(action)
+        menu.addSeparator()
+        heading("Tip: drag the header to move Glance")
+
+    # ---- drag to another screen or edge ------------------------------------------------------------------------
+
+    @property
+    def dragging(self) -> bool:
+        return self._dragging
+
+    def eventFilter(self, watched, event) -> bool:
+        kind = event.type()
+        if kind == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+            self._drag_origin = event.globalPosition()
+            # The header has no click action of its own; claiming the press makes it receive the drag.
+            return watched is self.header
+        if kind == QEvent.Type.MouseMove and self._drag_origin is not None:
+            if not event.buttons() & Qt.MouseButton.LeftButton:
+                return False
+            position = event.globalPosition()
+            if not self._dragging:
+                if (position - self._drag_origin).manhattanLength() < QApplication.startDragDistance():
+                    return False
+                self._begin_drag()
+            self._update_drag(position.toPoint())
+            return True
+        if kind == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
+            self._drag_origin = None
+            if self._dragging:
+                self._finish_drag(event.globalPosition().toPoint())
+                self.handle.reset_press()
+                return True
+        return super().eventFilter(watched, event)
+
+    def drop_target(self, point: QPoint) -> tuple[QScreen, str]:
+        """Screen and edge the panel docks to when dropped at ``point``: the nearer edge of that screen."""
+        screen = screen_near(point)
+        return screen, ("left" if point.x() < screen.geometry().center().x() else "right")
+
+    def _begin_drag(self) -> None:
+        self._dragging = True
+        self._slide.stop()
+        self.begin_capture()  # no auto-hide while dragging
+        self._fade_to(0.55)
+        QApplication.setOverrideCursor(Qt.CursorShape.ClosedHandCursor)
+        if self._preview is None:
+            self._preview = DockPreview()
+        if _native_windows():
+            self._drag_watch.start()
+
+    def _update_drag(self, point: QPoint) -> None:
+        screen, side = self.drop_target(point)
+        label = f"{screen.name() or 'Display'} · {side} edge"
+        self._preview.show_at(self.geometry_for(1.0, screen, side), screen, label)
+
+    def _end_drag(self) -> None:
+        self._dragging = False
+        self._drag_origin = None
+        self._drag_watch.stop()
+        if self._preview is not None:
+            self._preview.hide()
+        QApplication.restoreOverrideCursor()
+        self.end_capture()
+
+    def _finish_drag(self, point: QPoint) -> None:
+        screen, side = self.drop_target(point)
+        self._end_drag()
+        if screen is self._screen and side == self.side:
+            self.expand(focus_input=False)  # dropped where it already was: nothing changes
+            return
+        self.move_to_screen(screen, side)
+
+    def cancel_drag(self) -> None:
+        if self._dragging:
+            self._end_drag()
+            self._fade_to(self.settings.collapsed_opacity if self._collapsed else self.settings.active_opacity)
+
+    def _check_drag_buttons(self) -> None:
+        if self._dragging and not QGuiApplication.mouseButtons() & Qt.MouseButton.LeftButton:
+            self.cancel_drag()  # the release went somewhere else (e.g. another app grabbed the mouse)
+
     def apply_settings(self, settings: PanelSettings) -> None:
         self.settings = settings
         self.handle.setFixedWidth(settings.peek)
         self.content.set_background_alpha(settings.background_alpha)
-        self.place_on_screen(self._screen)
+        self._apply_side()
+        self.place_on_screen(self.pinned_screen() or self._screen)
         if self._collapsed:
             self._fade_to(settings.collapsed_opacity)
         else:

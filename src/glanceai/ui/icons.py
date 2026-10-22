@@ -39,6 +39,8 @@ GLYPHS = {
     "region": "\ue8b3",
     "point": "\ue7c9",
     "camera": "\ue722",
+    "displays": "\uebc6",
+    "move": "\ue7c2",
     "snip_rect": "\uf407",
     "snip_free": "\uf408",
     "snip_window": "\ue737",
