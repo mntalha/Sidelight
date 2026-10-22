@@ -12,6 +12,7 @@ from glanceai.platform.uia import PointedElement
 KIND_LABELS = {
     "region": "Selected region",
     "freeform": "Freeform selection",
+    "file": "Image file",
     "window": "Window",
     "screen": "Full screen",
     "element": "Pointed element",
@@ -24,10 +25,10 @@ class ScreenCapture:
     image_png: bytes
     width: int
     height: int
-    kind: str  # region | window | screen | element | clipboard
+    kind: str  # region | freeform | window | screen | element | clipboard | file
     rect: Rect | None = None  # physical pixels on the virtual desktop
     app: str = ""
-    window_title: str = ""
+    window_title: str = ""  # for kind == "file": the file name
     element: PointedElement | None = None
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     created: float = field(default_factory=time.time)
@@ -38,6 +39,8 @@ class ScreenCapture:
 
     @property
     def short_label(self) -> str:
+        if self.kind == "file" and self.window_title:
+            return self.window_title
         if self.element is not None:
             what = (self.element.leaf if self.element.leaf.name else self.element.target).label()
         else:
@@ -53,7 +56,10 @@ class ScreenCapture:
             lines = [f"[Screen capture {index}: {kind}, {self.width}x{self.height} px image attached]"]
         else:
             lines = [f"[Screen capture {index}: {kind}; image shown earlier in the conversation]"]
-        if self.app or self.window_title:
+        if self.kind == "file":
+            if self.window_title:
+                lines.append(f'File name: "{self.window_title}"')
+        elif self.app or self.window_title:
             lines.append(f'Application: {self.app or "unknown"}; window title: "{self.window_title}"')
         element = self.element
         if element is not None and include_ui_text:

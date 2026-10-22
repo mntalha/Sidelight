@@ -85,11 +85,11 @@ def render_panel(width: int, height: int) -> QImage:
     host.resize(width, height)
     content = PanelContent(PanelSettings(width=width), host)
     content.setFixedSize(width, height)
-    content.header.model.addItem("gpt-5-mini · Azure OpenAI")
+    content.header.model.addItem("Claude Sonnet 5")
     user = MessageWidget("user", "You", [terminal_capture()])
     user.set_user_text("Why does this fail?")
     content.chat.add_message(user)
-    reply = MessageWidget("assistant", "gpt-5-mini · Azure OpenAI")
+    reply = MessageWidget("assistant", "Claude Sonnet 5")
     reply.set_markdown(ANSWER, done=True)
     content.chat.add_message(reply)
     content.composer.add_capture(terminal_capture())
@@ -143,7 +143,7 @@ def render_snip(snapshot: QImage) -> QImage:
     geom = ScreenGeom(QApplication.primaryScreen(), QRect(0, 0, width, height), Rect(0, 0, width, height), 1.0)
     overlay = SelectionOverlay(geom, snapshot, [], "rect")
     overlay.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
-    overlay.attach_bar(SnipBar("rect", True))
+    overlay.attach_bar(SnipBar("rect", False))
     overlay._drag = QRect(72, 205, 760, 140)  # pretend the user is dragging around the traceback
     overlay.show()
     for _ in range(10):

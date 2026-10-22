@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QImage
@@ -23,6 +24,15 @@ from glanceai.ui.chat_view import CaptureThumb
 from glanceai.ui.icons import set_glyph
 
 MAX_INPUT_LINES = 8
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"}
+
+
+def image_files(mime) -> list[Path]:
+    """Local image files carried by a drag-and-drop or paste (e.g. dragged from File Explorer)."""
+    if not mime.hasUrls():
+        return []
+    paths = [Path(url.toLocalFile()) for url in mime.urls() if url.isLocalFile()]
+    return [path for path in paths if path.suffix.lower() in IMAGE_SUFFIXES]
 
 
 class CaptureChip(QFrame):
@@ -35,10 +45,10 @@ class CaptureChip(QFrame):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(4, 4, 2, 4)
         layout.setSpacing(6)
-        layout.addWidget(CaptureThumb(capture, QSize(44, 28)))
+        layout.addWidget(CaptureThumb(capture, QSize(64, 40)))
         label = QLabel()
         label.setObjectName("Dim")
-        label.setText(label.fontMetrics().elidedText(capture.short_label, Qt.TextElideMode.ElideRight, 150))
+        label.setText(label.fontMetrics().elidedText(capture.short_label, Qt.TextElideMode.ElideRight, 140))
         label.setToolTip(capture.short_label)
         layout.addWidget(label)
         close = QToolButton()
@@ -54,6 +64,7 @@ class InputBox(QTextEdit):
     submit = Signal()
     escape = Signal()
     image_pasted = Signal(QImage)
+    image_file_dropped = Signal(QImage, str)  # image, file name
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -83,7 +94,7 @@ class InputBox(QTextEdit):
         super().keyPressEvent(event)
 
     def canInsertFromMimeData(self, source) -> bool:
-        return source.hasImage() or super().canInsertFromMimeData(source)
+        return source.hasImage() or bool(image_files(source)) or super().canInsertFromMimeData(source)
 
     def insertFromMimeData(self, source) -> None:
         if source.hasImage():
@@ -91,6 +102,13 @@ class InputBox(QTextEdit):
             if not image.isNull():
                 self.image_pasted.emit(image)
                 return
+        files = image_files(source)
+        if files:
+            for path in files:
+                image = QImage(str(path))
+                if not image.isNull():
+                    self.image_file_dropped.emit(image, path.name)
+            return
         super().insertFromMimeData(source)
 
     def focusInEvent(self, event) -> None:
@@ -130,7 +148,7 @@ class Composer(QFrame):
         self._chip_scroll.setWidgetResizable(True)
         self._chip_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._chip_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._chip_scroll.setFixedHeight(46)
+        self._chip_scroll.setFixedHeight(58)
         self._chip_scroll.viewport().setAutoFillBackground(False)
         strip = QWidget()
         strip.setObjectName("ChipStrip")
@@ -147,6 +165,7 @@ class Composer(QFrame):
         self.input.submit.connect(self.submit)
         self.input.escape.connect(self.escape_pressed)
         self.input.image_pasted.connect(self._add_pasted_image)
+        self.input.image_file_dropped.connect(self._add_image_file)
         layout.addWidget(self.input)
 
         bar = QHBoxLayout()
@@ -194,6 +213,10 @@ class Composer(QFrame):
     def _add_pasted_image(self, image: QImage) -> None:
         png, width, height = encode_png(image, self.max_image_side)
         self.add_capture(ScreenCapture(png, width, height, "clipboard"))
+
+    def _add_image_file(self, image: QImage, name: str) -> None:
+        png, width, height = encode_png(image, self.max_image_side)
+        self.add_capture(ScreenCapture(png, width, height, "file", window_title=name))
 
     # ---- sending -----------------------------------------------------------------------------------------
 

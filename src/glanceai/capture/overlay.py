@@ -157,9 +157,9 @@ class SnipBar(QFrame):
     def _style_ask(self, on: bool) -> None:
         set_glyph(self.ask_button, "bolt", "accent" if on else "text_dim", 18)
         self.ask_button.setToolTip(
-            "Screenshots go to the agent right away (hold Shift to only attach)"
+            "On: screenshots are sent to the agent right away (hold Shift to only attach)"
             if on
-            else "Screenshots are attached for you to send (hold Shift to ask right away)"
+            else "Off: screenshots are added to your message so you can add more before sending"
         )
 
     def _on_ask_toggled(self, on: bool) -> None:
@@ -184,7 +184,7 @@ class SelectionOverlay(QWidget):
         self._pixmap.setDevicePixelRatio((snapshot.width() / max(1, geom.logical.width())) or 1.0)
         self._snaps = snaps
         self._mode = mode if mode in MODES else "rect"
-        self._send_now = True
+        self._send_now = False
         self._press: QPoint | None = None
         self._drag: QRect | None = None
         self._path: QPainterPath | None = None
@@ -340,8 +340,8 @@ class SelectionOverlay(QWidget):
             self._draw_pill(painter, self._hint(), QPointF(self.width() / 2, self.bar.geometry().bottom() + 12))
 
     def _hint(self) -> str:
-        shift = "Shift: only attach" if self._send_now else "Shift: ask right away"
-        return f"{MODE_INFO[self._mode][2]}   •   {shift}   •   Esc: cancel"
+        parts = [MODE_INFO[self._mode][2], "Shift: only attach" if self._send_now else "", "Esc: cancel"]
+        return "   •   ".join(part for part in parts if part)
 
     def _label_text(self, bounds: QRectF) -> str:
         size = f"{round(bounds.width() * self.geom.dpr)} × {round(bounds.height() * self.geom.dpr)}"

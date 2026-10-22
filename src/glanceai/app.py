@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import getpass
 import logging
+import os
 import sys
 from collections.abc import Callable
 from logging.handlers import RotatingFileHandler
@@ -20,11 +22,13 @@ from glanceai.capture.pointer import PointCapturer
 from glanceai.chat.session import ChatSession
 from glanceai.chat.streamer import ChatStreamer
 from glanceai.config import ProviderSettings, SecretStore, Settings, app_home
+from glanceai.llm.copilot import CopilotModel, CopilotProvider, CopilotService, default_model, sdk_available
 from glanceai.llm.registry import create_provider, is_ready
 from glanceai.llm.types import ProviderError
 from glanceai.platform import win32
 from glanceai.platform.hotkeys import HotkeyManager
 from glanceai.single_instance import SingleInstance
+from glanceai.ui.async_call import run_async
 from glanceai.ui.chat_view import MessageWidget
 from glanceai.ui.icons import app_icon, write_glyph_file
 from glanceai.ui.panel import GlancePanel
@@ -36,6 +40,8 @@ log = logging.getLogger(__name__)
 
 CAPTURE_HIDE_DELAY_MS = 90  # time for DWM to drop the panel from captures before grabbing the screen
 STREAM_RENDER_INTERVAL_MS = 50
+COPILOT = "copilot"
+GROUP_TITLES = {"copilot": "GitHub Copilot", "demo": "Offline"}
 
 
 class GlanceApp(QObject):
@@ -47,12 +53,15 @@ class GlanceApp(QObject):
         enable_hotkeys: bool = True,
         enable_tray: bool = True,
         persist: bool = True,
+        discover_copilot: bool = False,
     ) -> None:
         super().__init__()
         self.settings = settings
         self.secrets = secrets
         self._persist = persist
         self._enable_hotkeys = enable_hotkeys
+        self._discover_copilot = discover_copilot
+        self._copilot_loading = False
         self.session = ChatSession()
         self.streamer = ChatStreamer(self)
         self.panel = GlancePanel(settings.panel)
@@ -105,6 +114,9 @@ class GlanceApp(QObject):
         self._start_hotkeys()
         if self.tray is not None:
             self.tray.show()
+        copilot = self.settings.providers.get(COPILOT)
+        if copilot is not None and (self.settings.provider == COPILOT or not copilot.models):
+            self.load_copilot_models()  # first run: detect Copilot; otherwise warm up the runtime in the background
 
     def quit(self) -> None:
         self.hotkeys.stop()
@@ -112,6 +124,7 @@ class GlanceApp(QObject):
         self.pointer.shutdown()
         if self.tray is not None:
             self.tray.hide()
+        CopilotService.shutdown_current()
         QApplication.quit()
 
     def _start_hotkeys(self) -> None:
@@ -225,11 +238,14 @@ class GlanceApp(QObject):
         self._deliver_capture(capture, self.settings.capture.auto_send)
 
     def _deliver_capture(self, capture: ScreenCapture, send_now: bool) -> None:
-        """Put the capture into the chat; with "Ask instantly" it goes straight to the agent."""
+        """Add the capture to the message; with "Ask instantly" on it is sent to the agent right away."""
+        first = not self.panel.composer.captures()
         self.panel.end_capture()
         self.panel.add_capture(capture)
         self.panel.expand(screen=self._target_screen())
         if not send_now:
+            if first:
+                self.panel.show_status("Screenshot added. Add more or type your question, then press Enter.")
             return
         if self.streamer.busy:
             self.panel.show_status("Screenshot attached. It will go with your next message (still answering).")
@@ -249,11 +265,17 @@ class GlanceApp(QObject):
 
     @staticmethod
     def model_label(provider: ProviderSettings, model: str) -> str:
-        return "Offline demo" if provider.kind == "demo" else f"{model} · {provider.label}"
+        if provider.kind == "demo":
+            return "Offline demo"
+        if provider.kind == "copilot":
+            return provider.model_names.get(model) or model or "GitHub Copilot"
+        return f"{model} · {provider.label}"
 
     def refresh_models(self) -> None:
         entries = []
+        groups = dict(GROUP_TITLES)
         for pid, provider in self.settings.providers.items():
+            groups.setdefault(pid, provider.label or pid)
             active = pid == self.settings.provider
             if not (active or is_ready(pid, provider, self.secrets)):
                 continue
@@ -261,7 +283,7 @@ class GlanceApp(QObject):
             if active and self.settings.model and self.settings.model not in models:
                 models.insert(0, self.settings.model)
             entries += [(pid, model, self.model_label(provider, model)) for model in models]
-        self.panel.set_models(entries, (self.settings.provider, self.settings.model))
+        self.panel.set_models(entries, (self.settings.provider, self.settings.model), groups)
         pid, provider = self.settings.active_provider()
         self.panel.chat.empty.set_info(
             self.settings.hotkeys.bindings(), self.model_label(provider, self.settings.model), provider.kind == "demo"
@@ -269,6 +291,43 @@ class GlanceApp(QObject):
 
     def _on_model_selected(self, provider_id: str, model: str) -> None:
         self.settings.provider, self.settings.model = provider_id, model
+        self._save()
+        self.refresh_models()
+        if provider_id == COPILOT:
+            self.load_copilot_models()  # starts the runtime now so the first answer is quick
+
+    def load_copilot_models(self) -> None:
+        """Fetch the Copilot model list in the background (also starts the shared Copilot runtime)."""
+        provider = self.settings.providers.get(COPILOT)
+        if not self._discover_copilot or provider is None or self._copilot_loading or not sdk_available():
+            return
+        self._copilot_loading = True
+        instance = CopilotProvider(COPILOT, copy.deepcopy(provider), self.secrets.get(COPILOT))
+
+        def fetch() -> list[CopilotModel]:
+            instance.list_models()
+            return instance.models_info
+
+        run_async(fetch, self._on_copilot_models, self)
+
+    def _on_copilot_models(self, models: list[CopilotModel] | None, error: BaseException | None) -> None:
+        self._copilot_loading = False
+        provider = self.settings.providers.get(COPILOT)
+        if provider is None:
+            return
+        if error is not None or not models:
+            log.info("GitHub Copilot unavailable: %s", error)
+            if self.settings.provider == COPILOT:
+                self.panel.show_status(str(error or "GitHub Copilot returned no models."), error=True, timeout_ms=15000)
+            return
+        first_time = not provider.models
+        provider.models = [m.id for m in models]
+        provider.model_names = {m.id: m.name for m in models}
+        if self.settings.provider == "demo" and first_time:
+            self.settings.provider, self.settings.model = COPILOT, default_model(models)
+            self.panel.show_status(f"Connected to GitHub Copilot · {len(models)} models. Pick one in the model menu.")
+        elif self.settings.provider == COPILOT and self.settings.model not in provider.models:
+            self.settings.model = default_model(models)
         self._save()
         self.refresh_models()
 
@@ -340,6 +399,9 @@ class GlanceApp(QObject):
         self.panel.set_busy(False)
         self.session.clear()
         self.panel.chat.clear()
+        service = CopilotService.current()
+        if service is not None:
+            service.submit(service.reset())  # free the Copilot session now rather than on the next message
         if not self.panel.is_collapsed:
             self.panel.composer.focus_input()
 
@@ -365,6 +427,8 @@ class GlanceApp(QObject):
             self.settings = dialog.result_settings()
             self._save()
             self._apply_settings()
+            if self.settings.provider == COPILOT:
+                self.load_copilot_models()
         self._start_hotkeys()
 
 
@@ -378,12 +442,15 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 def setup_logging() -> None:
+    for name in ("stdout", "stderr"):  # pythonw / the gui launcher have no console; give libraries a sink
+        if getattr(sys, name) is None:
+            setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))  # noqa: SIM115
     log_dir = app_home() / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     handlers: list[logging.Handler] = [
         RotatingFileHandler(log_dir / "glanceai.log", maxBytes=1_000_000, backupCount=3, encoding="utf-8")
     ]
-    if sys.stderr is not None:
+    if sys.stderr is not None and not getattr(sys.stderr, "name", "") == os.devnull:
         handlers.append(logging.StreamHandler())
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=handlers)
 
@@ -429,7 +496,13 @@ def run(argv: list[str] | None = None) -> int:
         settings.provider, settings.model = "demo", "demo"
     if args.collapsed:
         settings.panel.start_collapsed = True
-    controller = GlanceApp(settings, SecretStore(), enable_hotkeys=not args.no_hotkeys, persist=not args.demo)
+    controller = GlanceApp(
+        settings,
+        SecretStore(),
+        enable_hotkeys=not args.no_hotkeys,
+        persist=not args.demo,
+        discover_copilot=not args.demo,
+    )
     instance.message_received.connect(lambda _message: controller.panel.expand(screen=controller._target_screen()))
     controller.start()
     log.info("GlanceAI %s started (provider=%s, model=%s)", __version__, settings.provider, settings.model)

@@ -481,7 +481,48 @@ def test_screenshot_preferences_are_remembered(glance):
 def test_settings_dialog_saves_ask_instantly(qtbot):
     dialog = SettingsDialog(Settings(), MemorySecretStore())
     qtbot.addWidget(dialog)
-    assert dialog.auto_send_check.isChecked()  # on by default
-    dialog.auto_send_check.setChecked(False)
+    assert not dialog.auto_send_check.isChecked()  # screenshots are attached, not sent, by default
+    dialog.auto_send_check.setChecked(True)
     dialog._on_save()
-    assert dialog.result_settings().capture.auto_send is False
+    assert dialog.result_settings().capture.auto_send is True
+
+
+def test_screenshots_are_attached_not_sent_by_default(qtbot, monkeypatch):
+    monkeypatch.setattr("glanceai.platform.win32.top_level_windows", lambda exclude_pid=None: [])
+    monkeypatch.setattr("glanceai.capture.overlay.grab_screen", lambda geom: _filled(geom))
+    assert CaptureSettings().auto_send is False
+    selector = RegionSelector(lambda: CaptureSettings())
+    selector.start()
+    assert not selector.bar.ask_button.isChecked()
+    with qtbot.waitSignal(selector.captured) as blocker:
+        selector.bar.screen_button.click()
+    assert blocker.args[1] is False
+
+
+def test_attached_capture_waits_for_the_user(glance, make_capture):
+    glance.panel.begin_capture()
+    glance._on_region_captured(make_capture("region"), glance.settings.capture.auto_send)
+    glance.panel.begin_capture()
+    glance._on_region_captured(make_capture("freeform"), glance.settings.capture.auto_send)
+    assert len(glance.panel.composer.captures()) == 2 and glance.session.turns == []
+    assert "Screenshot added" in glance.panel.content.status.text()
+    assert not glance.streamer.busy
+
+
+def test_composer_accepts_dropped_image_files(qtbot, tmp_path):
+    from PySide6.QtCore import QUrl
+
+    composer = Composer()
+    qtbot.addWidget(composer)
+    path = tmp_path / "error.png"
+    image = QImage(40, 30, QImage.Format.Format_RGB32)
+    image.fill(QColor("red"))
+    image.save(str(path))
+    (tmp_path / "notes.txt").write_text("not an image", encoding="utf-8")
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(path)), QUrl.fromLocalFile(str(tmp_path / "notes.txt"))])
+    assert composer.input.canInsertFromMimeData(mime)
+    composer.input.insertFromMimeData(mime)
+    (capture,) = composer.captures()
+    assert (capture.kind, capture.short_label, capture.width, capture.height) == ("file", "error.png", 40, 30)
+    assert 'File name: "error.png"' in capture.context_text(1)

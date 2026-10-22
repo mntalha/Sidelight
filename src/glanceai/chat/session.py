@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass, field
 
 from glanceai.capture.models import ScreenCapture
@@ -15,6 +16,7 @@ class Turn:
     text: str
     captures: list[ScreenCapture] = field(default_factory=list)
     model: str = ""
+    id: str = field(default_factory=lambda: uuid.uuid4().hex)
 
 
 class ChatSession:
@@ -67,5 +69,5 @@ class ChatSession:
             question = turn.text or (DEFAULT_QUESTION if turn.captures else "")
             text = "\n\n".join(contexts) + "\n\n---\n" + question if contexts else question
             images = [ImageInput(c.image_png) for c in turn.captures] if attach else []
-            messages.append(Message("user", text, images))
+            messages.append(Message("user", text, images, key=turn.id))
         return messages

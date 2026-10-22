@@ -7,6 +7,7 @@ import os
 from glanceai.config import ProviderSettings, SecretStore
 from glanceai.llm.anthropic import AnthropicProvider
 from glanceai.llm.base import ChatProvider
+from glanceai.llm.copilot import CopilotProvider, sdk_available
 from glanceai.llm.demo import DemoProvider
 from glanceai.llm.openai_compat import AzureOpenAIProvider, OpenAICompatibleProvider
 from glanceai.llm.types import ProviderError
@@ -15,12 +16,14 @@ PROVIDER_CLASSES: dict[str, type[ChatProvider]] = {
     "openai": OpenAICompatibleProvider,
     "azure": AzureOpenAIProvider,
     "anthropic": AnthropicProvider,
+    "copilot": CopilotProvider,
     "demo": DemoProvider,
 }
 KIND_LABELS = {
     "openai": "OpenAI-compatible",
     "azure": "Azure OpenAI / Foundry",
     "anthropic": "Anthropic",
+    "copilot": "GitHub Copilot (your Copilot subscription, same models as VS Code)",
     "demo": "Offline demo",
 }
 
@@ -41,6 +44,8 @@ def is_ready(provider_id: str, settings: ProviderSettings, secrets: SecretStore 
         return True
     if not settings.models:
         return False
+    if settings.kind == "copilot":
+        return sdk_available()
     if settings.kind == "azure":
         return bool(settings.base_url) and (settings.use_entra_id or bool(resolve_api_key(provider_id, settings, secrets)[0]))
     if not settings.base_url and settings.kind != "anthropic":

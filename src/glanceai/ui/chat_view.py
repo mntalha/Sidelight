@@ -263,7 +263,7 @@ class EmptyState(QWidget):
     def set_info(self, hotkeys: dict[str, str], model_label: str, is_demo: bool) -> None:
         key = f'<span style="color: {PALETTE.text};"><b>{{}}</b></span>'
         rows = [
-            (hotkeys.get("region"), "take a screenshot (the agent sees it right away)"),
+            (hotkeys.get("region"), "take a screenshot and add it to your message"),
             (hotkeys.get("point"), "capture whatever is under your mouse"),
             (hotkeys.get("toggle"), "show / tuck away this panel"),
         ]

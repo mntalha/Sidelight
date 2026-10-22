@@ -98,7 +98,8 @@ class SettingsDialog(QDialog):
         self.kind_label.setObjectName("Dim")
         form.addRow("Type", self.kind_label)
         self.url_edit = QLineEdit()
-        form.addRow("Endpoint URL", self.url_edit)
+        self.url_label = QLabel("Endpoint URL")
+        form.addRow(self.url_label, self.url_edit)
         self.key_edit = QLineEdit()
         self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.clear_key = QPushButton("Forget saved key")
@@ -106,7 +107,8 @@ class SettingsDialog(QDialog):
         key_row = QHBoxLayout()
         key_row.addWidget(self.key_edit, 1)
         key_row.addWidget(self.clear_key)
-        form.addRow("API key", key_row)
+        self.key_label = QLabel("API key")
+        form.addRow(self.key_label, key_row)
         self.entra_check = QCheckBox("Sign in with Microsoft Entra ID when there is no key (az login, VS Code, …)")
         form.addRow("", self.entra_check)
         self.version_edit = QLineEdit()
@@ -129,7 +131,7 @@ class SettingsDialog(QDialog):
         self.model_status.setObjectName("Dim")
         self.model_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         form.addRow("", self.model_status)
-        note = QLabel("API keys are stored in Windows Credential Manager, never in the settings file.")
+        note = QLabel("API keys and tokens are stored in Windows Credential Manager, never in the settings file.")
         note.setObjectName("Faint")
         note.setWordWrap(True)
         form.addRow("", note)
@@ -147,16 +149,26 @@ class SettingsDialog(QDialog):
         self._current_pid = pid
         provider = self._settings.providers[pid]
         self.kind_label.setText(KIND_LABELS.get(provider.kind, provider.kind))
-        is_demo, is_azure = provider.kind == "demo", provider.kind == "azure"
+        is_demo, is_azure, is_copilot = provider.kind == "demo", provider.kind == "azure", provider.kind == "copilot"
+        self.url_label.setText("Copilot CLI path" if is_copilot else "Endpoint URL")
+        self.key_label.setText("GitHub token" if is_copilot else "API key")
         self.url_edit.setText(provider.base_url)
-        self.url_edit.setPlaceholderText(
-            "https://<resource>.openai.azure.com  or  …/openai/v1" if is_azure else "https://…/v1"
-        )
+        if is_copilot:
+            self.url_edit.setPlaceholderText("Optional. Empty: use the installed `copilot`, or download it automatically")
+        else:
+            self.url_edit.setPlaceholderText(
+                "https://<resource>.openai.azure.com  or  …/openai/v1" if is_azure else "https://…/v1"
+            )
         self.key_edit.clear()
         _key, source = resolve_api_key(pid, provider, self._secrets)
         if self._pending_keys.get(pid) is None and pid in self._pending_keys:
             source = ""
-        hint = f"Using key {source}" if source else (f"Paste a key, or set ${provider.api_key_env}" if provider.api_key_env else "Optional")
+        if is_copilot:
+            hint = f"Using token {source}" if source else "Optional. Empty: use your GitHub CLI sign-in (gh auth login)"
+        elif source:
+            hint = f"Using key {source}"
+        else:
+            hint = f"Paste a key, or set ${provider.api_key_env}" if provider.api_key_env else "Optional"
         self.key_edit.setPlaceholderText(hint)
         self.entra_check.setChecked(provider.use_entra_id)
         self.version_edit.setText(provider.api_version)
@@ -209,6 +221,7 @@ class SettingsDialog(QDialog):
             elif not models:
                 self.model_status.setText("The endpoint returned no models.")
             else:
+                self._settings.providers[self._current_pid].model_names.update(provider.settings.model_names)
                 current = [m for m in self.models_edit.toPlainText().splitlines() if m.strip()]
                 merged = current + [m for m in models if m not in current]
                 self.models_edit.setPlainText("\n".join(merged))
@@ -274,7 +287,10 @@ class SettingsDialog(QDialog):
         page = QWidget()
         form = QFormLayout(page)
         self.auto_send_check = QCheckBox("Ask instantly: send screenshots to the agent right away")
-        self.auto_send_check.setToolTip("Hold Shift while finishing a capture to do the opposite for that capture.")
+        self.auto_send_check.setToolTip(
+            "Off (default): screenshots are added to your message so you can add more before sending. "
+            "Hold Shift while finishing a capture to do the opposite for that capture."
+        )
         self.auto_send_check.setChecked(c.auto_send)
         form.addRow("", self.auto_send_check)
         self.max_side_spin = _spin(c.max_image_side, 512, 4096, 64, " px")

@@ -212,6 +212,7 @@ class Header(QWidget):
         self.model.setToolTip("Model")
         self.model.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.model.setMinimumContentsLength(8)
+        self.model.setMaxVisibleItems(28)
         self.model.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         layout.addWidget(self.model, 1)
         layout.addSpacing(4)
@@ -559,20 +560,46 @@ class GlancePanel(QWidget):
         label.setVisible(True)
         self._status_timer.start(timeout_ms)
 
-    def set_models(self, entries: list[tuple[str, str, str]], current: tuple[str, str]) -> None:
+    def set_models(
+        self,
+        entries: list[tuple[str, str, str]],
+        current: tuple[str, str],
+        groups: dict[str, str] | None = None,
+    ) -> None:
+        """``entries`` are ``(provider id, model id, label)``; ``groups`` maps provider ids to section titles,
+        shown as headers when the list spans more than one provider."""
         combo = self.header.model
         combo.blockSignals(True)
         combo.clear()
-        selected = 0
-        for index, (provider_id, model, label) in enumerate(entries):
+        show_headers = bool(groups) and len({provider_id for provider_id, _m, _l in entries}) > 1
+        selected, last_group = -1, None
+        for provider_id, model, label in entries:
+            group_title = groups.get(provider_id, provider_id) if groups else provider_id
+            if show_headers and provider_id != last_group:
+                last_group = provider_id
+                self._add_model_header(group_title)
             combo.addItem(label, f"{provider_id}::{model}")
+            combo.setItemData(combo.count() - 1, f"{model} · {group_title}", Qt.ItemDataRole.ToolTipRole)
             if (provider_id, model) == current:
-                selected = index
+                selected = combo.count() - 1
+        if selected < 0:
+            selected = next((i for i in range(combo.count()) if combo.itemData(i)), 0)
         combo.insertSeparator(combo.count())
         combo.addItem("Manage models…", MANAGE_MODELS_KEY)
         combo.setCurrentIndex(selected)
         self._model_index = selected
         combo.blockSignals(False)
+
+    def _add_model_header(self, title: str) -> None:
+        combo = self.header.model
+        combo.addItem(title.upper())
+        item = combo.model().item(combo.count() - 1)
+        item.setFlags(Qt.ItemFlag.NoItemFlags)
+        font = item.font()
+        font.setPointSizeF(max(7.0, font.pointSizeF() - 1.5))
+        font.setBold(True)
+        item.setFont(font)
+        item.setForeground(QColor(PALETTE.text_faint))
 
     def _on_model_activated(self, index: int) -> None:
         key = self.header.model.itemData(index)

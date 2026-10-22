@@ -23,7 +23,9 @@ text read from the screen through accessibility APIs.
 - Use the screenshot and the extracted text together; quote exact error messages or values when relevant.
 - Be concise and practical: lead with the answer or the fix, then short steps. Use Markdown and fenced code \
 blocks with a language tag.
-- If something is cut off, unreadable or ambiguous, say what you can see and ask one focused follow-up question."""
+- If something is cut off, unreadable or ambiguous, say what you can see and ask one focused follow-up question.
+- You cannot act on the computer: you can't run commands, open files or browse. You only see what the user \
+shares, so give them the commands or steps to run themselves."""
 
 DEFAULT_QUESTION = "Look at what I'm showing you and help me with it."
 
@@ -42,10 +44,11 @@ def settings_path() -> Path:
 
 @dataclass
 class ProviderSettings:
-    kind: str = "openai"  # openai (any OpenAI-compatible endpoint) | azure | anthropic | demo
+    kind: str = "openai"  # openai (any OpenAI-compatible endpoint) | azure | anthropic | copilot | demo
     label: str = ""
-    base_url: str = ""
+    base_url: str = ""  # copilot: optional path to the Copilot CLI
     models: list[str] = field(default_factory=list)
+    model_names: dict[str, str] = field(default_factory=dict)  # model id -> display name (Copilot)
     api_key_env: str = ""
     requires_key: bool = True
     use_entra_id: bool = False  # Azure: fall back to Microsoft Entra ID (az login, VS Code, ...) without a key
@@ -54,6 +57,7 @@ class ProviderSettings:
 
 def default_providers() -> dict[str, ProviderSettings]:
     return {
+        "copilot": ProviderSettings(kind="copilot", label="GitHub Copilot", requires_key=False),
         "demo": ProviderSettings(kind="demo", label="Offline demo", models=["demo"], requires_key=False),
         "azure": ProviderSettings(
             kind="azure",
@@ -120,7 +124,7 @@ class HotkeySettings:
 
 @dataclass
 class CaptureSettings:
-    auto_send: bool = True  # screenshots go to the agent right away (hold Shift while capturing to just attach)
+    auto_send: bool = False  # "Ask instantly": send screenshots right away instead of attaching them to the message
     snip_mode: str = "rect"  # last screenshot-bar mode: rect | freeform | window
     max_image_side: int = 1600
     include_ui_text: bool = True
@@ -212,6 +216,8 @@ def _merge(target: Any, data: Any) -> Any:
                 setattr(target, f.name, value)
         elif isinstance(current, list) and isinstance(value, list):
             setattr(target, f.name, [str(v) for v in value if isinstance(v, (str, int, float))])
+        elif isinstance(current, dict) and isinstance(value, dict):
+            setattr(target, f.name, {str(k): str(v) for k, v in value.items() if isinstance(v, (str, int, float))})
     return target
 
 

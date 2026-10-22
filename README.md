@@ -5,7 +5,8 @@
 GlanceAI is a translucent assistant panel that lives at the edge of your Windows desktop. When you need
 help, point at the thing that's bothering you, such as an error in a terminal, a dialog, or a chart. Glance
 captures a screenshot of that element **plus the text behind it** (through Windows UI Automation) and the
-app/window it belongs to, then sends it to the model with your question. When you go back to work, the
+app/window it belongs to, and adds it to your message, ready to send to the model with your question. It
+uses **your GitHub Copilot models**, the same ones you pick in VS Code. When you go back to work, the
 panel slides away into a slim handle on the screen edge. Click the handle to bring it back.
 
 ![Glance panel (light theme) next to a terminal](docs/preview.png)
@@ -14,29 +15,37 @@ panel slides away into a slim handle on the screen edge. Click the handle to bri
 
 ## Features
 
+- **GitHub Copilot models, like in VS Code.** Glance signs in through your GitHub CLI (`gh`) and lists every
+  model your Copilot subscription offers (Claude, GPT, Gemini, Grok, …) in the model menu. Answers stream in,
+  and follow-up questions continue the same Copilot session. See [Models](#models).
+- **Screenshot bar.** Press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>R</kbd>, or click a camera button (panel header, composer, or the
+  tucked-away handle). A Snipping Tool-style bar offers **Rectangle**, **Freeform**, **Window** and **Full screen**
+  modes, and works across multiple monitors with mixed DPI. The screenshot is **added to your message**
+  (shown as a thumbnail above the input), so you can take more screenshots, paste images or type a question
+  before pressing <kbd>Enter</kbd>. Prefer one-shot questions? Turn on **Ask instantly** in the bar, and the capture
+  is sent right away. Hold <kbd>Shift</kbd> while finishing a capture to do the opposite for that one capture.
+
+  ![Screenshot bar](docs/snip-bar.png)
 - **Point & ask.** Hover over anything and press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd>. Glance finds the UI
   element under the mouse, walks up to a meaningful container (an editor, a terminal pane, a dialog) and
   attaches a screenshot with the **line of text under the pointer** and the element's **visible text**.
-- **Screenshot bar.** Press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>R</kbd>, or click a camera button (panel header, composer, or the
-  tucked-away handle). A Snipping Tool-style bar offers **Rectangle**, **Freeform**, **Window** and **Full screen**
-  modes, and works across multiple monitors with mixed DPI. With **Ask instantly** on (the default), the capture
-  lands in the chat and goes to the agent right away. Hold <kbd>Shift</kbd> while finishing a capture to only attach it.
-
-  ![Screenshot bar](docs/snip-bar.png)
-- **Paste images.** Press <kbd>Ctrl</kbd>+<kbd>V</kbd> in the input to attach any image from the clipboard.
+- **Paste or drop images.** Press <kbd>Ctrl</kbd>+<kbd>V</kbd> in the input to attach an image from the clipboard, or drag
+  image files from File Explorer onto the input.
 - **Translucent, out of the way.** The panel stays on top, fades when you work elsewhere, slides to a slim handle
   after a short delay and comes back on click or <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd>. A dot on the handle pulses while
   an answer streams and stays lit when an unread reply arrives. Pin the panel to keep it open.
 - **Never captures itself.** The panel is hidden from its own screenshots, and optionally from all screen
   capture and sharing.
-- **Pluggable models.** Azure OpenAI / Microsoft Foundry (API key or Microsoft Entra ID via `az login`), OpenAI,
-  Anthropic, Ollama and any OpenAI-compatible endpoint. Responses stream with Markdown and highlighted code
+- **Other models too.** Azure OpenAI / Microsoft Foundry (API key or Microsoft Entra ID via `az login`), OpenAI,
+  Anthropic, Ollama and any OpenAI-compatible endpoint. Responses render Markdown and highlighted code
   blocks that have a **Copy** button. An **offline demo** model shows exactly what would be sent.
 - **Light and dark themes.** Light is the default; dark or "Match Windows" are one click away, and the switch is live.
 
 ## Getting started
 
-Requirements: Windows 10 2004+ or Windows 11, and Python 3.10+.
+Requirements: Windows 10 2004+ or Windows 11, and Python 3.11+ (3.10 works without GitHub Copilot).
+For Copilot models: a GitHub Copilot subscription and the [GitHub CLI](https://cli.github.com/) signed in
+with `gh auth login` (or the [Copilot CLI](https://github.com/github/copilot-cli) signed in with `copilot login`).
 
 ```powershell
 git clone https://github.com/mntalha/GlanceAI.git
@@ -71,14 +80,38 @@ The bar remembers your last mode and the Ask instantly choice.
 All global hotkeys can be changed in **Settings → Hotkeys**. Avoid <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+letter combinations that your
 keyboard layout uses for AltGr characters (for example <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Q</kbd> types `@` on Turkish Q and German layouts).
 
-## Connecting a model
+## Models
+
+### GitHub Copilot (default)
+
+On first start, Glance looks for GitHub Copilot. If it finds it, Glance switches from the offline demo to
+Copilot and fills the model menu with every model your subscription offers, the same list as VS Code's
+model picker. Pick any of them from the menu at the top of the panel; the list refreshes each time Glance starts.
+
+![Copilot models in the Glance model menu](docs/copilot-models.png)
+
+How it connects:
+
+- **Runtime.** Glance uses the [GitHub Copilot SDK](https://github.com/github/copilot-sdk) (`github-copilot-sdk`),
+  which drives the Copilot CLI runtime. It uses an installed `copilot` command if there is one, otherwise the SDK
+  downloads its runtime once. The runtime starts in the background and stays up while Glance runs.
+- **Sign-in.** Glance tries these in order: a GitHub token saved in **Settings → Model → GitHub Copilot**,
+  `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN`, your **GitHub CLI** sign-in (`gh auth token`), and
+  finally the Copilot CLI's own sign-in (`copilot login`).
+- **Isolation.** With a token, the runtime runs isolated under `%APPDATA%\GlanceAI\copilot`. Glance chats never
+  show up in your Copilot CLI history, and they don't load your MCP servers or custom instructions.
+- **No tools.** Sessions have no tools, so the model can only read what you send it.
+- **Usage.** Requests count against your Copilot plan like requests from VS Code do.
+
+### Other providers
 
 Open **Settings → Model**, pick a provider, fill in the fields, then use **Fetch models** or **Test connection**.
-API keys are stored in **Windows Credential Manager**, never in the settings file. Environment variables work
+API keys and tokens are stored in **Windows Credential Manager**, never in the settings file. Environment variables work
 too (`AZURE_OPENAI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`).
 
 | Provider | Endpoint | Auth |
 | --- | --- | --- |
+| GitHub Copilot | Copilot CLI runtime (optional path) | GitHub CLI sign-in, or an optional GitHub token |
 | Azure OpenAI / Foundry | `https://<resource>.openai.azure.com` (models = deployment names) or a `…/openai/v1` URL | API key, or Microsoft Entra ID (`az login`, VS Code, …) |
 | OpenAI | `https://api.openai.com/v1` | API key |
 | Anthropic | `https://api.anthropic.com` | API key |
@@ -89,12 +122,16 @@ Use a **vision-capable** model. Glance sends images as well as text.
 
 ## What gets sent
 
-Nothing leaves your machine until a message is sent: when you press **Send**, or right after a capture when
-**Ask instantly** is on (turn it off in the screenshot bar or in Settings → Capture). Each message contains your text and, for each attached
-capture, the PNG (downscaled to 1600 px on the long side by default), the app and window title, and, for
-pointed elements, the UI path, the text under the pointer and the element's visible text. Only the last
-three turns keep their images (configurable) to keep token use down. You can preview any capture by
-clicking its thumbnail, and remove attached captures before sending.
+Nothing leaves your machine until you send a message (press <kbd>Enter</kbd> or the send button). If you turn on
+**Ask instantly**, a capture is also sent as soon as you take it. Each message contains your text and, for
+each attached capture:
+
+- the PNG, downscaled to 1600 px on the long side by default;
+- the app and window title;
+- for pointed elements, the UI path, the text under the pointer and the element's visible text.
+
+Only the last three turns keep their images (configurable) to keep token use down. You can preview any capture
+by clicking its thumbnail, and remove attached captures before sending.
 
 Settings live in `%APPDATA%\GlanceAI\settings.json` and logs in `%APPDATA%\GlanceAI\logs`.
 
@@ -117,7 +154,7 @@ GlancePanel (translucent, always on top) ◄── streamed Markdown, captures, 
 | `glanceai/ui/chat_view.py`, `composer.py`, `markdown_render.py` | Conversation, input with capture chips, Markdown → Qt HTML |
 | `glanceai/capture/` | Screenshot bar and per-monitor overlays, point capture, screen geometry (physical ↔ Qt logical pixels), highlight flash |
 | `glanceai/platform/` | Win32 bindings, global hotkeys, UI Automation |
-| `glanceai/llm/` | OpenAI-compatible, Azure, Anthropic and demo providers (streaming SSE) |
+| `glanceai/llm/` | GitHub Copilot (Copilot SDK), OpenAI-compatible, Azure, Anthropic and demo providers (streaming) |
 | `glanceai/chat/` | Conversation history and the streaming worker |
 | `glanceai/config.py` | Settings and secret storage |
 
@@ -132,8 +169,8 @@ GlancePanel (translucent, always on top) ◄── streamed Markdown, captures, 
 
 ## Roadmap
 
-- **VS Code / GitHub Copilot bridge.** A small VS Code extension that exposes your Copilot models (`vscode.lm`) to
-  Glance over localhost, so no separate API key is needed.
+- **Copilot extras.** Reasoning-effort control for models that support it, and showing premium-request
+  multipliers in the model menu.
 - **Speak mode.** Push-to-talk questions and spoken answers, reusing the SpeakFreeAI speech pipeline.
 - **Live point mode.** A hover highlight that shows what will be captured, element-level snapping in the
   screenshot bar, and "expand to parent" on a capture.

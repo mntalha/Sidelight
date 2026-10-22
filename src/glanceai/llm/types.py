@@ -34,3 +34,4 @@ class Message:
     role: str  # system | user | assistant
     text: str
     images: list[ImageInput] = field(default_factory=list)
+    key: str = ""  # stable identity of the conversation turn (lets stateful providers reuse a session)
