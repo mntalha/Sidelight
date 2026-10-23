@@ -129,19 +129,29 @@ Requirements: Windows 10 2004+ or Windows 11, and Python 3.11+ (3.10 works witho
 For Copilot models: a GitHub Copilot subscription and the [GitHub CLI](https://cli.github.com/) signed in
 with `gh auth login` (or the [Copilot CLI](https://github.com/github/copilot-cli) signed in with `copilot login`).
 
-```powershell
-git clone https://github.com/mntalha/Sidelight.git
-cd Sidelight
-python -m venv .venv
-.venv\Scripts\python -m pip install -e ".[dev]"
+The repository is private: you need access to it, and git signs in to GitHub the first time you clone (Git Credential
+Manager opens a sign-in window, or run `gh auth login` and then `gh auth setup-git`).
 
-.venv\Scripts\sidelight            # start (no console window)
-.venv\Scripts\python -m sidelight --demo     # try it with the offline demo model
+```powershell
+git clone https://github.com/mntalhakilic_microsoft/Sidelight.git
+cd Sidelight
+python -m venv .venv                       # "Python was not found"? See the note below
+.venv\Scripts\python -m pip install -e .   # a few minutes: about 600 MB (Qt, the speech model's runtime)
+
+.venv\Scripts\sidelight                    # start (no console window)
+.venv\Scripts\python -m sidelight --demo   # or try it first with the offline demo model (nothing is saved)
 ```
 
-Options: `--demo` (offline model, nothing saved), `--collapsed` (start tucked away), `--no-hotkeys`.
+Sidelight finds your GitHub Copilot models by itself on the first start. Options: `--demo` (offline model, nothing
+saved), `--collapsed` (start tucked away), `--no-hotkeys`.
 
-> Anaconda/Miniconda Pythons work too. Sidelight loads the Windows system ICU before PySide6 so conda's
+> **"Python was not found" or the Microsoft Store opens?** Then `python` is only Windows' shortcut to the Store, and
+> no Python is on your PATH. Create the environment with a Python you have instead: `py -3.13 -m venv .venv` with
+> Python from [python.org](https://www.python.org/downloads/windows/), or Anaconda's
+> `& "$env:LOCALAPPDATA\anaconda3\python.exe" -m venv .venv`. Every other command uses `.venv\Scripts\python`, so
+> PATH doesn't matter after that.
+>
+> Anaconda/Miniconda Pythons work fine: Sidelight loads the Windows system ICU before PySide6 so conda's
 > `Library\bin\icuuc.dll` cannot break Qt ("DLL load failed … procedure could not be found").
 
 ### Hotkeys
@@ -295,6 +305,7 @@ SidelightPanel (translucent, always on top) ◄── streamed Markdown, capture
 ## Development
 
 ```powershell
+.venv\Scripts\python -m pip install -e ".[dev]"   # adds pytest, pytest-qt and ruff
 .venv\Scripts\python -m pytest            # headless Qt tests (offscreen platform)
 .venv\Scripts\ruff check src tests scripts
 .venv\Scripts\python scripts\render_preview.py docs\preview.png --theme light   # README screenshot
