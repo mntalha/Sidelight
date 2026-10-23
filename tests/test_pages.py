@@ -4,12 +4,12 @@ from concurrent.futures import Future
 
 import pytest
 
-from glanceai.capture.models import ScreenCapture, WebPage, is_browser
-from glanceai.chat.session import ChatSession
-from glanceai.config import MemorySecretStore, Settings
-from glanceai.platform.uia import PageText, tidy_text
-from glanceai.ui.chat_view import MessageWidget, PageBadge
-from glanceai.ui.composer import CaptureChip, Composer
+from sidelight.capture.models import ScreenCapture, WebPage, is_browser
+from sidelight.chat.session import ChatSession
+from sidelight.config import MemorySecretStore, Settings
+from sidelight.platform.uia import PageText, tidy_text
+from sidelight.ui.chat_view import MessageWidget, PageBadge
+from sidelight.ui.composer import CaptureChip, Composer
 
 PAGE = WebPage("Pricing · Contoso", "https://www.contoso.com/pricing", "Basic plan\n$10 per month", "msedge.exe")
 
@@ -53,7 +53,7 @@ def test_pages_are_sent_as_text_and_screenshots_as_images(make_capture):
 def test_page_chip_and_badge(qtbot):
     from PySide6.QtWidgets import QLabel
 
-    from glanceai.ui.chat_view import CaptureThumb
+    from sidelight.ui.chat_view import CaptureThumb
 
     chip = CaptureChip(PAGE)
     qtbot.addWidget(chip)
@@ -83,12 +83,12 @@ class FakeUIA:
 
 
 @pytest.fixture
-def glance(qtbot):
-    from glanceai.app import GlanceApp
+def sidelight(qtbot):
+    from sidelight.app import SidelightApp
 
     settings = Settings()
     settings.panel.auto_hide = False
-    app = GlanceApp(settings, MemorySecretStore(), enable_hotkeys=False, enable_tray=False, persist=False)
+    app = SidelightApp(settings, MemorySecretStore(), enable_hotkeys=False, enable_tray=False, persist=False)
     qtbot.addWidget(app.panel)
     app.start()
     yield app
@@ -100,79 +100,79 @@ def browser_capture(make_png, hwnd: int = 77, kind: str = "region") -> ScreenCap
     return ScreenCapture(make_png(), 64, 40, kind, app="msedge.exe", window_title="Pricing", hwnd=hwnd)
 
 
-def test_browser_capture_brings_the_page_text(glance, qtbot, make_png):
-    glance.uia = FakeUIA(PageText("Pricing · Contoso", "https://contoso.com/pricing", "Basic plan $10"))
-    glance.panel.begin_capture()
-    glance._on_region_captured(browser_capture(make_png), False)
-    qtbot.waitUntil(lambda: len(glance.panel.composer.captures()) == 2, timeout=3000)
-    shot, page = glance.panel.composer.captures()
+def test_browser_capture_brings_the_page_text(sidelight, qtbot, make_png):
+    sidelight.uia = FakeUIA(PageText("Pricing · Contoso", "https://contoso.com/pricing", "Basic plan $10"))
+    sidelight.panel.begin_capture()
+    sidelight._on_region_captured(browser_capture(make_png), False)
+    qtbot.waitUntil(lambda: len(sidelight.panel.composer.captures()) == 2, timeout=3000)
+    shot, page = sidelight.panel.composer.captures()
     assert isinstance(page, WebPage) and page.app == "msedge.exe" and page.text == "Basic plan $10"
-    assert glance.uia.reads == [(77, glance.settings.capture.max_page_chars)]
-    assert "Added the full text" in glance.panel.content.status.text()
-    glance.read_page(77, "msedge.exe")  # reading the same page again replaces the chip
+    assert sidelight.uia.reads == [(77, sidelight.settings.capture.max_page_chars)]
+    assert "Added the full text" in sidelight.panel.content.status.text()
+    sidelight.read_page(77, "msedge.exe")  # reading the same page again replaces the chip
     qtbot.wait(200)
-    assert len(glance.panel.composer.captures()) == 2
+    assert len(sidelight.panel.composer.captures()) == 2
 
 
-def test_ask_instantly_waits_for_the_page(glance, qtbot, make_png):
-    glance.uia = FakeUIA(PageText("Docs", "https://docs.example.com", "Install with pip"))
-    with qtbot.waitSignal(glance.streamer.finished, timeout=10000):
-        glance._on_region_captured(browser_capture(make_png), True)
-    (turn, _) = glance.session.turns
+def test_ask_instantly_waits_for_the_page(sidelight, qtbot, make_png):
+    sidelight.uia = FakeUIA(PageText("Docs", "https://docs.example.com", "Install with pip"))
+    with qtbot.waitSignal(sidelight.streamer.finished, timeout=10000):
+        sidelight._on_region_captured(browser_capture(make_png), True)
+    (turn, _) = sidelight.session.turns
     assert [type(c).__name__ for c in turn.captures] == ["ScreenCapture", "WebPage"]
 
 
-def test_ask_instantly_leaves_a_message_alone_once_the_user_edits_it(glance, qtbot, make_png):
+def test_ask_instantly_leaves_a_message_alone_once_the_user_edits_it(sidelight, qtbot, make_png):
     pending = Future()
-    glance.uia = FakeUIA(None)
-    glance.uia.read_page = lambda hwnd, max_chars: pending
-    glance._on_region_captured(browser_capture(make_png), True)
-    assert "Reading the web page" in glance.panel.content.status.text()
-    glance.panel.composer.input.setPlainText("Which plan is chea")  # still typing when the page arrives
+    sidelight.uia = FakeUIA(None)
+    sidelight.uia.read_page = lambda hwnd, max_chars: pending
+    sidelight._on_region_captured(browser_capture(make_png), True)
+    assert "Reading the web page" in sidelight.panel.content.status.text()
+    sidelight.panel.composer.input.setPlainText("Which plan is chea")  # still typing when the page arrives
     pending.set_result(PageText("Docs", "https://docs.example.com", "Install with pip"))
-    qtbot.waitUntil(lambda: len(glance.panel.composer.captures()) == 2, timeout=3000)
+    qtbot.waitUntil(lambda: len(sidelight.panel.composer.captures()) == 2, timeout=3000)
     qtbot.wait(100)
-    assert glance.session.turns == [] and "Press Enter" in glance.panel.content.status.text()
-    assert glance.panel.composer.input.toPlainText() == "Which plan is chea"
+    assert sidelight.session.turns == [] and "Press Enter" in sidelight.panel.content.status.text()
+    assert sidelight.panel.composer.input.toPlainText() == "Which plan is chea"
 
 
-def test_a_failed_page_read_keeps_its_error_message(glance, qtbot, make_png):
+def test_a_failed_page_read_keeps_its_error_message(sidelight, qtbot, make_png):
     pending = Future()
-    glance.uia = FakeUIA(None)
-    glance.uia.read_page = lambda hwnd, max_chars: pending
-    glance._on_region_captured(browser_capture(make_png), True)
-    glance.panel.composer.input.setPlainText("still typing")
+    sidelight.uia = FakeUIA(None)
+    sidelight.uia.read_page = lambda hwnd, max_chars: pending
+    sidelight._on_region_captured(browser_capture(make_png), True)
+    sidelight.panel.composer.input.setPlainText("still typing")
     pending.set_result(None)  # the browser didn't expose the page
-    qtbot.waitUntil(lambda: "Couldn't read" in glance.panel.content.status.text(), timeout=3000)
+    qtbot.waitUntil(lambda: "Couldn't read" in sidelight.panel.content.status.text(), timeout=3000)
     qtbot.wait(100)
-    assert "Couldn't read" in glance.panel.content.status.text() and glance.session.turns == []
+    assert "Couldn't read" in sidelight.panel.content.status.text() and sidelight.session.turns == []
 
 
-def test_pages_are_not_read_when_disabled_or_not_a_browser(glance, qtbot, make_png):
-    glance.uia = FakeUIA(PageText("x", "https://x", "y"))
-    glance.settings.capture.read_web_pages = False
-    glance._on_region_captured(browser_capture(make_png), False)
+def test_pages_are_not_read_when_disabled_or_not_a_browser(sidelight, qtbot, make_png):
+    sidelight.uia = FakeUIA(PageText("x", "https://x", "y"))
+    sidelight.settings.capture.read_web_pages = False
+    sidelight._on_region_captured(browser_capture(make_png), False)
     other = ScreenCapture(make_png(), 64, 40, "region", app="notepad.exe", hwnd=5)
-    glance.settings.capture.read_web_pages = True
-    glance._on_region_captured(other, False)
-    glance._on_region_captured(browser_capture(make_png, kind="screen"), False)
+    sidelight.settings.capture.read_web_pages = True
+    sidelight._on_region_captured(other, False)
+    sidelight._on_region_captured(browser_capture(make_png, kind="screen"), False)
     qtbot.wait(150)
-    assert glance.uia.reads == []
+    assert sidelight.uia.reads == []
 
 
-def test_read_page_button_messages(glance, qtbot, monkeypatch):
-    monkeypatch.setattr(type(glance), "_frontmost_browser", staticmethod(lambda: None))
-    glance.uia = FakeUIA(None)
-    glance.read_page()
-    assert "No browser window found" in glance.panel.content.status.text()
-    glance.read_page(9, "chrome.exe")
-    qtbot.waitUntil(lambda: "Couldn't read" in glance.panel.content.status.text(), timeout=3000)
+def test_read_page_button_messages(sidelight, qtbot, monkeypatch):
+    monkeypatch.setattr(type(sidelight), "_frontmost_browser", staticmethod(lambda: None))
+    sidelight.uia = FakeUIA(None)
+    sidelight.read_page()
+    assert "No browser window found" in sidelight.panel.content.status.text()
+    sidelight.read_page(9, "chrome.exe")
+    qtbot.waitUntil(lambda: "Couldn't read" in sidelight.panel.content.status.text(), timeout=3000)
 
 
 def test_frontmost_browser_prefers_visible_windows_then_minimized_ones(monkeypatch):
-    from glanceai.app import GlanceApp
-    from glanceai.geometry import Rect
-    from glanceai.platform import win32
+    from sidelight.app import SidelightApp
+    from sidelight.geometry import Rect
+    from sidelight.platform import win32
 
     def window(hwnd, pid, minimized=False, title="t"):
         return win32.WindowInfo(hwnd, Rect(0, 0, 100, 100), title, "C", pid, minimized)
@@ -187,8 +187,8 @@ def test_frontmost_browser_prefers_visible_windows_then_minimized_ones(monkeypat
         return [w for w in windows if include_minimized or not w.minimized]
 
     monkeypatch.setattr(win32, "top_level_windows", fake_windows)
-    assert GlanceApp._frontmost_browser().hwnd == 30 and calls == [True]  # a visible browser wins over a minimized one
+    assert SidelightApp._frontmost_browser().hwnd == 30 and calls == [True]  # a visible browser wins over a minimized one
     windows.pop()
-    assert GlanceApp._frontmost_browser().hwnd == 20  # otherwise the most recent minimized browser
+    assert SidelightApp._frontmost_browser().hwnd == 20  # otherwise the most recent minimized browser
     windows[:] = [window(10, 1)]
-    assert GlanceApp._frontmost_browser() is None
+    assert SidelightApp._frontmost_browser() is None

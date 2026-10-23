@@ -1,12 +1,12 @@
 """Steps in a reply that say to click something: finding them, matching the controls they name, and the
-"Show where" links Glance adds after them."""
+"Show where" links Sidelight adds after them."""
 
 import pytest
 from PySide6.QtCore import QUrl
 
-from glanceai.actions.steps import click_steps, control_score, looks_like_instruction
-from glanceai.ui.chat_view import MessageWidget
-from glanceai.ui.markdown_render import action_href, parse_action, render_markdown
+from sidelight.actions.steps import click_steps, control_score, looks_like_instruction
+from sidelight.ui.chat_view import MessageWidget
+from sidelight.ui.markdown_render import action_href, parse_action, render_markdown
 
 
 def test_steps_that_say_to_click_are_found():

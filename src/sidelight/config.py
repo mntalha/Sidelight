@@ -1,0 +1,354 @@
+"""User settings (JSON under %APPDATA%\\Sidelight) and secret storage (Windows Credential Manager)."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import os
+import shutil
+import tempfile
+from dataclasses import asdict, dataclass, field, fields, is_dataclass
+from pathlib import Path
+from typing import Any
+
+log = logging.getLogger(__name__)
+
+APP_DIR_NAME = "Sidelight"
+KEYRING_SERVICE = "Sidelight"
+HOME_ENV = "SIDELIGHT_HOME"  # another settings folder (tests, trying things out)
+# Sidelight was called GlanceAI before: its settings folder and saved keys are carried over on first start.
+LEGACY_APP_DIR_NAMES = ("GlanceAI",)
+LEGACY_KEYRING_SERVICES = ("GlanceAI",)
+
+DEFAULT_SYSTEM_PROMPT = """You are Sidelight, a helper that sits at the side of the user's screen and works on \
+their task with them.
+They don't copy and paste things to you: they talk to you, take screenshots, point at things on the screen and \
+share web pages, so you see what they see. With a screenshot you also get (when available) the application name, \
+the window title and the text read from the screen through accessibility APIs.
+- Use the screenshot and the extracted text together; quote exact error messages or values when relevant.
+- Be concise and practical: lead with the answer or the fix, then short steps. Use Markdown and fenced code \
+blocks with a language tag.
+- Name what to click the way it appears on the screen ("Click the blue Create collection button at the top"): \
+Sidelight can then point it out to the user.
+- If something is cut off, unreadable or ambiguous, say what you can see and ask one focused follow-up question.
+- You can't act on the computer yourself: you can't run commands, open files or browse. Give the user the \
+commands or steps; Sidelight can show them where each one goes."""
+
+# Earlier default prompts, exactly as they were saved: a saved prompt that is one of these becomes the current
+# default (one the user wrote stays as it is).
+_REPLACED_DEFAULT_PROMPTS = (
+    """You are Glance, an AI assistant that lives in a translucent panel on the user's desktop.
+Instead of copy-pasting, the user shows you things on their screen: they select a region or point at a UI \
+element, and you receive a screenshot plus (when available) the application name, the window title and the \
+text read from the screen through accessibility APIs.
+- Use the screenshot and the extracted text together; quote exact error messages or values when relevant.
+- Be concise and practical: lead with the answer or the fix, then short steps. Use Markdown and fenced code \
+blocks with a language tag.
+- If something is cut off, unreadable or ambiguous, say what you can see and ask one focused follow-up question.
+- You cannot act on the computer: you can't run commands, open files or browse. You only see what the user \
+shares, so give them the commands or steps to run themselves.""",
+)
+
+DEFAULT_QUESTION = "Look at what I'm showing you and help me with it."
+_OLD_OLLAMA_GUESSES = ["qwen2.5vl", "llama3.2-vision", "gemma3"]
+
+
+def app_home() -> Path:
+    override = os.environ.get(HOME_ENV)
+    if override:
+        return Path(override)
+    base = os.environ.get("APPDATA") or str(Path.home() / ".config")
+    return Path(base) / APP_DIR_NAME
+
+
+def migrate_legacy_home() -> Path | None:
+    """The first time Sidelight starts, it takes over the folder it had under its earlier name (settings, logs, the
+    Copilot runtime's data), so nothing is lost. Returns the folder it came from, or None."""
+    if os.environ.get(HOME_ENV):
+        return None
+    home = app_home()
+    if home.exists():
+        return None
+    for name in LEGACY_APP_DIR_NAMES:
+        old = home.parent / name
+        if not old.is_dir():
+            continue
+        try:
+            old.rename(home)  # the same folder under the new name: instant, and nothing is left behind
+        except OSError:
+            try:
+                shutil.copytree(old, home, dirs_exist_ok=True)  # a file in it is in use: copy instead
+            except OSError as exc:
+                log.warning("Could not bring the settings over from %s: %s", old, exc)
+                return None
+        return old
+    return None
+
+
+def settings_path() -> Path:
+    return app_home() / "settings.json"
+
+
+@dataclass
+class ProviderSettings:
+    kind: str = "openai"  # openai (any OpenAI-compatible endpoint) | azure | anthropic | copilot | demo
+    label: str = ""
+    base_url: str = ""  # copilot: optional path to the Copilot CLI
+    models: list[str] = field(default_factory=list)
+    model_names: dict[str, str] = field(default_factory=dict)  # model id -> display name (Copilot)
+    api_key_env: str = ""
+    requires_key: bool = True
+    use_entra_id: bool = False  # Azure: fall back to Microsoft Entra ID (az login, VS Code, ...) without a key
+    api_version: str = ""  # Azure "deployments" API only
+
+
+def default_providers() -> dict[str, ProviderSettings]:
+    return {
+        "copilot": ProviderSettings(kind="copilot", label="GitHub Copilot", requires_key=False),
+        "demo": ProviderSettings(kind="demo", label="Offline demo", models=["demo"], requires_key=False),
+        "azure": ProviderSettings(
+            kind="azure",
+            label="Azure OpenAI / Foundry",
+            api_key_env="AZURE_OPENAI_API_KEY",
+            use_entra_id=True,
+            api_version="2024-10-21",
+        ),
+        "openai": ProviderSettings(
+            kind="openai",
+            label="OpenAI",
+            base_url="https://api.openai.com/v1",
+            models=["gpt-5-mini", "gpt-5", "gpt-4.1", "gpt-4.1-mini", "gpt-4o"],
+            api_key_env="OPENAI_API_KEY",
+        ),
+        "anthropic": ProviderSettings(
+            kind="anthropic",
+            label="Anthropic",
+            base_url="https://api.anthropic.com",
+            models=["claude-sonnet-4-5", "claude-haiku-4-5", "claude-opus-4-1"],
+            api_key_env="ANTHROPIC_API_KEY",
+        ),
+        "ollama": ProviderSettings(
+            kind="openai",
+            label="Ollama (local)",
+            base_url="http://localhost:11434/v1",
+            requires_key=False,  # models come from "Fetch models" (your installed ones), so the menu only lists real ones
+        ),
+        "custom": ProviderSettings(
+            kind="openai",
+            label="OpenAI-compatible",
+            base_url="http://localhost:1234/v1",
+            requires_key=False,
+        ),
+    }
+
+
+@dataclass
+class PanelSettings:
+    theme: str = "light"  # light | dark | system
+    side: str = "right"  # screen edge the panel docks to: right | left
+    display: str = ""  # monitor Sidelight stays on when it doesn't follow the mouse (Qt screen name)
+    width: int = 440
+    peek: int = 22  # px of the handle that stays visible when the panel is tucked away
+    margin: int = 12
+    auto_hide: bool = True
+    auto_hide_delay_ms: int = 2500
+    active_opacity: float = 1.0
+    idle_opacity: float = 0.85
+    collapsed_opacity: float = 0.7
+    background_alpha: int = 240
+    follow_cursor_screen: bool = True
+    start_collapsed: bool = False
+
+
+@dataclass
+class HotkeySettings:
+    toggle: str = "Ctrl+Alt+Space"
+    region: str = "Ctrl+Alt+R"
+    point: str = "Ctrl+Alt+P"
+    fill: str = "Ctrl+Alt+F"
+    dictate: str = "Ctrl+Alt+D"
+
+    def bindings(self) -> dict[str, str]:
+        return {
+            "toggle": self.toggle,
+            "region": self.region,
+            "point": self.point,
+            "fill": self.fill,
+            "dictate": self.dictate,
+        }
+
+
+@dataclass
+class VoiceSettings:
+    model: str = "small"  # faster-whisper model: tiny | base | small | medium | large-v3-turbo
+    language: str = ""  # "" detects the language; otherwise an ISO code such as "en" or "tr"
+    device: str = ""  # microphone name (see voice.audio.microphones); "" is the Windows default
+    auto_stop: bool = True  # stop listening after a pause
+    pause_s: float = 1.6
+    max_seconds: int = 120
+    send_after: bool = False  # send the message as soon as the dictation is transcribed
+
+
+@dataclass
+class CaptureSettings:
+    auto_send: bool = False  # "Ask instantly": send screenshots right away instead of attaching them to the message
+    snip_mode: str = "rect"  # last screenshot-bar mode: rect | freeform | window
+    max_image_side: int = 1600
+    include_ui_text: bool = True
+    max_ui_text_chars: int = 4000
+    exclude_panel_from_capture: bool = False  # also hides the panel from screen sharing/recording
+    images_in_history: int = 3
+    read_web_pages: bool = True  # a capture of a browser also attaches the page's full text
+    max_page_chars: int = 60000
+    make_room: str = "ask"  # Show where in a window Sidelight's panel covers: ask | always (move it aside) | never
+
+
+@dataclass
+class Settings:
+    provider: str = "demo"
+    model: str = "demo"
+    system_prompt: str = DEFAULT_SYSTEM_PROMPT
+    providers: dict[str, ProviderSettings] = field(default_factory=default_providers)
+    panel: PanelSettings = field(default_factory=PanelSettings)
+    hotkeys: HotkeySettings = field(default_factory=HotkeySettings)
+    capture: CaptureSettings = field(default_factory=CaptureSettings)
+    voice: VoiceSettings = field(default_factory=VoiceSettings)
+
+    def active_provider(self) -> tuple[str, ProviderSettings]:
+        if self.provider in self.providers:
+            return self.provider, self.providers[self.provider]
+        return "demo", self.providers.get("demo") or default_providers()["demo"]
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Any) -> Settings:
+        settings = cls()
+        if not isinstance(data, dict):
+            return settings
+        _merge(settings, {k: v for k, v in data.items() if k != "providers"})
+        raw_providers = data.get("providers")
+        if isinstance(raw_providers, dict):
+            for pid, raw in raw_providers.items():
+                if isinstance(raw, dict):
+                    base = settings.providers.get(str(pid)) or ProviderSettings(label=str(pid))
+                    settings.providers[str(pid)] = _merge(base, raw)
+        ollama = settings.providers.get("ollama")
+        if ollama is not None and ollama.models == _OLD_OLLAMA_GUESSES:
+            ollama.models = []  # placeholder list saved by early versions; it made the menu offer models that weren't installed
+        if settings.system_prompt in _REPLACED_DEFAULT_PROMPTS:
+            settings.system_prompt = DEFAULT_SYSTEM_PROMPT  # an earlier default, never edited: today's default
+        return settings
+
+    @classmethod
+    def load(cls, path: Path | None = None) -> Settings:
+        path = path or settings_path()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return cls()
+        except (OSError, ValueError) as exc:
+            log.warning("Could not read settings %s (%s); using defaults", path, exc)
+            return cls()
+        return cls.from_dict(data)
+
+    def save(self, path: Path | None = None) -> None:
+        path = path or settings_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".settings-", suffix=".json")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(self.to_dict(), fh, indent=2)
+            os.replace(tmp, path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
+
+
+def _merge(target: Any, data: Any) -> Any:
+    """Copy type-compatible values from ``data`` onto the dataclass ``target``; ignore everything else."""
+    if not isinstance(data, dict):
+        return target
+    for f in fields(target):
+        if f.name not in data:
+            continue
+        current, value = getattr(target, f.name), data[f.name]
+        is_number = isinstance(value, (int, float)) and not isinstance(value, bool)
+        if is_dataclass(current):
+            _merge(current, value)
+        elif isinstance(current, bool):
+            if isinstance(value, bool):
+                setattr(target, f.name, value)
+        elif isinstance(current, int):
+            if is_number:
+                setattr(target, f.name, int(value))
+        elif isinstance(current, float):
+            if is_number:
+                setattr(target, f.name, float(value))
+        elif isinstance(current, str):
+            if isinstance(value, str):
+                setattr(target, f.name, value)
+        elif isinstance(current, list) and isinstance(value, list):
+            setattr(target, f.name, [str(v) for v in value if isinstance(v, (str, int, float))])
+        elif isinstance(current, dict) and isinstance(value, dict):
+            setattr(target, f.name, {str(k): str(v) for k, v in value.items() if isinstance(v, (str, int, float))})
+    return target
+
+
+class SecretStore:
+    """API keys live in the OS credential store (Windows Credential Manager), never in settings.json."""
+
+    def __init__(self, service: str = KEYRING_SERVICE) -> None:
+        self.service = service
+
+    def get(self, key: str) -> str | None:
+        try:
+            import keyring
+
+            value = keyring.get_password(self.service, key)
+            if not value and self.service == KEYRING_SERVICE:
+                value = self._carry_over(keyring, key)
+            return value or None
+        except Exception as exc:  # noqa: BLE001 - a broken keyring backend must not break the app
+            log.debug("keyring lookup failed: %s", exc)
+            return None
+
+    def _carry_over(self, keyring: Any, key: str) -> str | None:
+        """A key saved under Sidelight's earlier name moves to the current one."""
+        for service in LEGACY_KEYRING_SERVICES:
+            value = keyring.get_password(service, key)
+            if value:
+                keyring.set_password(self.service, key, value)
+                with contextlib.suppress(Exception):
+                    keyring.delete_password(service, key)
+                return value
+        return None
+
+    def set(self, key: str, value: str | None) -> None:
+        import keyring
+
+        if value:
+            keyring.set_password(self.service, key, value)
+        else:
+            with contextlib.suppress(Exception):
+                keyring.delete_password(self.service, key)
+
+
+class MemorySecretStore(SecretStore):
+    """In-memory secrets (tests, --demo runs)."""
+
+    def __init__(self, values: dict[str, str] | None = None) -> None:
+        super().__init__("memory")
+        self.values = dict(values or {})
+
+    def get(self, key: str) -> str | None:
+        return self.values.get(key) or None
+
+    def set(self, key: str, value: str | None) -> None:
+        if value:
+            self.values[key] = value
+        else:
+            self.values.pop(key, None)

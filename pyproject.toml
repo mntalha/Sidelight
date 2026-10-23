@@ -3,9 +3,9 @@ requires = ["setuptools>=69", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "glanceai"
+name = "sidelight"
 version = "0.1.0"
-description = "A translucent desktop overlay: point at anything on your screen and ask an LLM about it."
+description = "A helper at the side of your Windows screen: talk to it and show it things, so it sees what you see."
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "Talha Kilic" }]
@@ -27,7 +27,7 @@ dependencies = [
 dev = ["pytest>=8", "pytest-qt>=4.4", "ruff>=0.6"]
 
 [project.gui-scripts]
-glanceai = "glanceai.__main__:main"
+sidelight = "sidelight.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

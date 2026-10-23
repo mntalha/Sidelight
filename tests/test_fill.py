@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from glanceai.actions import fill as fill_module
-from glanceai.actions.fill import (
+from sidelight.actions import fill as fill_module
+from sidelight.actions.fill import (
     FILL_SYSTEM_PROMPT,
     FieldFiller,
     clean_suggestion,
@@ -16,12 +16,20 @@ from glanceai.actions.fill import (
     no_suggestion_reason,
     shows_fill,
 )
-from glanceai.capture.models import WebPage
-from glanceai.config import CaptureSettings, MemorySecretStore, ProviderSettings, Settings
-from glanceai.geometry import Rect
-from glanceai.llm.base import ChatProvider
-from glanceai.platform.input import INPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_V, chord_inputs
-from glanceai.platform.uia import COMBO_BOX, DOCUMENT, EDIT, SPINNER, FieldInfo, PageText, UIAutomationService
+from sidelight.capture.models import WebPage
+from sidelight.config import CaptureSettings, MemorySecretStore, ProviderSettings, Settings
+from sidelight.geometry import Rect
+from sidelight.llm.base import ChatProvider
+from sidelight.platform.input import INPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_V, chord_inputs
+from sidelight.platform.uia import (
+    COMBO_BOX,
+    DOCUMENT,
+    EDIT,
+    SPINNER,
+    FieldInfo,
+    PageText,
+    UIAutomationService,
+)
 
 HWND = 4242
 
@@ -390,13 +398,13 @@ def test_browser_fields_include_the_page(env, qtbot, monkeypatch):
     assert not any(call[0] == "read_page" for call in uia2.calls)
 
 
-def test_refuses_to_fill_glance_itself(env, qtbot, monkeypatch):
+def test_refuses_to_fill_sidelight_itself(env, qtbot, monkeypatch):
     monkeypatch.setattr(fill_module.win32, "window_pid", lambda hwnd: os.getpid())
     filler, _ = env(FakeUIA(field_info()))
     messages = []
     filler.failed.connect(messages.append)
     assert not filler.start(1, 1, provider=ScriptedProvider("x"), model="m")
-    assert messages and "not at Glance" in messages[0]
+    assert messages and "not at Sidelight" in messages[0]
 
 
 # ---- putting text the user chose a place for ---------------------------------------------------------------------
@@ -459,26 +467,26 @@ def test_put_refuses_locked_fields(env):
 
 
 @pytest.fixture
-def glance(qtbot):
-    from glanceai.app import GlanceApp
+def sidelight(qtbot):
+    from sidelight.app import SidelightApp
 
     settings = Settings()
     settings.panel.auto_hide = False
-    app = GlanceApp(settings, MemorySecretStore(), enable_hotkeys=False, enable_tray=False, persist=False)
+    app = SidelightApp(settings, MemorySecretStore(), enable_hotkeys=False, enable_tray=False, persist=False)
     qtbot.addWidget(app.panel)
     app.start()
     yield app
     app.pointer.shutdown()
 
 
-def test_fill_needs_a_real_model(glance):
-    glance.fill_at_cursor(at=(5, 5))
-    assert "needs a real model" in glance.panel.content.status.text() and not glance.filler.busy
+def test_fill_needs_a_real_model(sidelight):
+    sidelight.fill_at_cursor(at=(5, 5))
+    assert "needs a real model" in sidelight.panel.content.status.text() and not sidelight.filler.busy
 
 
-def test_fill_uses_the_typed_instructions_and_reports_the_result(glance, qtbot, monkeypatch):
-    glance.settings.providers["ollama"].models = ["llava"]
-    glance.settings.provider, glance.settings.model = "ollama", "llava"
+def test_fill_uses_the_typed_instructions_and_reports_the_result(sidelight, qtbot, monkeypatch):
+    sidelight.settings.providers["ollama"].models = ["llava"]
+    sidelight.settings.provider, sidelight.settings.model = "ollama", "llava"
     started = threading.Event()
     calls = {}
 
@@ -487,22 +495,22 @@ def test_fill_uses_the_typed_instructions_and_reports_the_result(glance, qtbot, 
         started.set()
         return True
 
-    monkeypatch.setattr(glance.filler, "start", fake_start)
-    glance.panel.composer.input.setPlainText("reply that I'm in")
-    glance.fill_at_cursor(at=(30, 40))
+    monkeypatch.setattr(sidelight.filler, "start", fake_start)
+    sidelight.panel.composer.input.setPlainText("reply that I'm in")
+    sidelight.fill_at_cursor(at=(30, 40))
     qtbot.waitUntil(started.is_set, timeout=3000)
     assert calls["at"] == (30, 40) and calls["instructions"] == "reply that I'm in" and calls["model"] == "llava"
-    from glanceai.actions.fill import FillResult
+    from sidelight.actions.fill import FillResult
 
-    glance._on_filled(FillResult(field_info(), "I'm in!", "outlook.exe", "paste", True, "reply that I'm in"))
-    assert glance.panel.composer.input.toPlainText() == ""
-    assert "Filled **Subject** in outlook" in glance.panel.chat.messages()[-1].text
-    assert "Ctrl+Z" in glance.panel.content.status.text()
-    glance._on_filled(FillResult(field_info(value="old ``` draft"), "new", "notepad.exe", "value", True))
-    text = glance.panel.chat.messages()[-1].text
+    sidelight._on_filled(FillResult(field_info(), "I'm in!", "outlook.exe", "paste", True, "reply that I'm in"))
+    assert sidelight.panel.composer.input.toPlainText() == ""
+    assert "Filled **Subject** in outlook" in sidelight.panel.chat.messages()[-1].text
+    assert "Ctrl+Z" in sidelight.panel.content.status.text()
+    sidelight._on_filled(FillResult(field_info(value="old ``` draft"), "new", "notepad.exe", "value", True))
+    text = sidelight.panel.chat.messages()[-1].text
     assert "It replaced this text" in text and "````text\nold ``` draft\n````" in text  # no undo: keep the old text
-    count = len(glance.panel.chat.messages())
-    glance._on_filled(FillResult(field_info(value="same"), "same", "notepad.exe", "unchanged", True))
-    assert "already says that" in glance.panel.content.status.text() and len(glance.panel.chat.messages()) == count
-    glance._on_fill_failed("No text field there.")
-    assert glance.panel.content.status.text() == "No text field there." and glance.panel._capture_guard == 0
+    count = len(sidelight.panel.chat.messages())
+    sidelight._on_filled(FillResult(field_info(value="same"), "same", "notepad.exe", "unchanged", True))
+    assert "already says that" in sidelight.panel.content.status.text() and len(sidelight.panel.chat.messages()) == count
+    sidelight._on_fill_failed("No text field there.")
+    assert sidelight.panel.content.status.text() == "No text field there." and sidelight.panel._capture_guard == 0

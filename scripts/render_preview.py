@@ -1,11 +1,11 @@
-"""Render a static preview of the Glance panel over a mock desktop (used for the README screenshot).
+"""Render a static preview of the Sidelight panel over a mock desktop (used for the README screenshot).
 
-    python scripts/render_preview.py docs/preview.png [--theme light|dark]
+    python scripts/render_preview.py docs/preview.png [--theme light|dark] [--snip | --guide | --displays]
 
 Nothing is shown on screen: widgets are laid out with WA_DontShowOnScreen and painted into an image.
 """
 
-# ruff: noqa: I001 - import order matters here: glanceai must be imported before PySide6
+# ruff: noqa: I001 - import order matters here: sidelight must be imported before PySide6
 
 from __future__ import annotations
 
@@ -13,21 +13,21 @@ import argparse
 import sys
 from pathlib import Path
 
-import glanceai  # noqa: F401 - Qt runtime fix before PySide6 loads
+import sidelight  # noqa: F401 - Qt runtime fix before PySide6 loads
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
-from glanceai.app import apply_theme
-from glanceai.capture.models import ScreenCapture
-from glanceai.capture.overlay import SelectionOverlay, SnipBar
-from glanceai.capture.screens import ScreenGeom, encode_png
-from glanceai.config import PanelSettings
-from glanceai.geometry import Rect
-from glanceai.platform.uia import PointedElement, UIElementInfo
-from glanceai.ui.chat_view import MessageWidget
-from glanceai.ui.guide import GuideBar, GuideCanvas, GuideScene, GuideSource, bar_origin, guide_path
-from glanceai.ui.panel import PanelContent
+from sidelight.app import apply_theme
+from sidelight.capture.models import ScreenCapture
+from sidelight.capture.overlay import SelectionOverlay, SnipBar
+from sidelight.capture.screens import ScreenGeom, encode_png
+from sidelight.config import PanelSettings
+from sidelight.geometry import Rect
+from sidelight.platform.uia import PointedElement, UIElementInfo
+from sidelight.ui.chat_view import MessageWidget
+from sidelight.ui.guide import GuideBar, GuideCanvas, GuideScene, GuideSource, bar_origin, guide_path
+from sidelight.ui.panel import PanelContent, SidelightPanel
 
 TERMINAL_LINES = [
     ("$ python app.py", "#c8c8c8"),
@@ -106,11 +106,13 @@ def render_panel(width: int, height: int) -> QImage:
     return image
 
 
-def main(out: Path, theme: str, *, snip: bool = False, guide: bool = False) -> None:
+def main(out: Path, theme: str, *, snip: bool = False, guide: bool = False, displays: bool = False) -> None:
     app = QApplication(sys.argv[:1])
     apply_theme(app, theme)
     width, height, panel_w, panel_h = 1280, 820, 440, 780
-    if snip:
+    if displays:
+        image = render_displays_menu()
+    elif snip:
         image = render_snip(desktop(width, height, 1.0))
     elif guide:
         image = render_guide(width, height, panel_w, panel_h)
@@ -259,11 +261,29 @@ def render_snip(snapshot: QImage) -> QImage:
     return image
 
 
+def render_displays_menu() -> QImage:
+    """The header's displays menu (it lists this computer's monitors)."""
+    panel = SidelightPanel(PanelSettings())
+    panel.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    menu = QMenu()
+    panel.build_display_menu(menu)
+    menu.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    menu.adjustSize()
+    menu.show()
+    for _ in range(10):
+        QApplication.processEvents()
+    image = menu.grab().toImage()
+    menu.close()
+    panel.close()
+    return image
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("out", nargs="?", default="docs/preview.png")
     parser.add_argument("--theme", choices=["light", "dark"], default="light")
     parser.add_argument("--snip", action="store_true", help="render the screenshot bar instead of the panel")
     parser.add_argument("--guide", action="store_true", help='render "Show where this goes" pointing at a text box')
+    parser.add_argument("--displays", action="store_true", help="render the displays menu (this computer's monitors)")
     args = parser.parse_args()
-    main(Path(args.out), args.theme, snip=args.snip, guide=args.guide)
+    main(Path(args.out), args.theme, snip=args.snip, guide=args.guide, displays=args.displays)

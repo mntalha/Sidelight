@@ -8,12 +8,12 @@ import pytest
 from PySide6.QtCore import QPoint
 from PySide6.QtWidgets import QToolButton, QWidget
 
-from glanceai.ui import composer as composer_module
-from glanceai.ui.composer import Composer
-from glanceai.ui.mic_picker import MicMonitor, MicPicker
-from glanceai.ui.popup_list import GAP, SHADOW
-from glanceai.voice import audio
-from glanceai.voice.audio import Microphone, Recorder, refresh_devices
+from sidelight.ui import composer as composer_module
+from sidelight.ui.composer import Composer
+from sidelight.ui.mic_picker import MicMonitor, MicPicker
+from sidelight.ui.popup_list import GAP, SHADOW
+from sidelight.voice import audio
+from sidelight.voice.audio import Microphone, Recorder, refresh_devices
 
 MICS = [Microphone("Mic A", "Mic A (USB headset)"), Microphone("Mic B", "Mic B")]
 
@@ -264,13 +264,13 @@ def test_composer_arrow_opens_the_picker_and_reports_the_choice(qtbot, monkeypat
 
 
 @pytest.fixture
-def glance(qtbot):
-    from glanceai.app import GlanceApp
-    from glanceai.config import MemorySecretStore, Settings
+def sidelight(qtbot):
+    from sidelight.app import SidelightApp
+    from sidelight.config import MemorySecretStore, Settings
 
     settings = Settings()
     settings.panel.auto_hide = False
-    app = GlanceApp(settings, MemorySecretStore(), enable_hotkeys=False, enable_tray=False, persist=False)
+    app = SidelightApp(settings, MemorySecretStore(), enable_hotkeys=False, enable_tray=False, persist=False)
     qtbot.addWidget(app.panel)
     app.start()
     yield app
@@ -279,27 +279,27 @@ def glance(qtbot):
     app.pointer.shutdown()
 
 
-def test_choosing_a_microphone_is_saved_and_switches_a_running_dictation(glance, monkeypatch):
-    glance._on_microphone_chosen("Mic B")
-    assert glance.settings.voice.device == "Mic B" and "Dictation will use “Mic B”" in glance.panel.content.status.text()
+def test_choosing_a_microphone_is_saved_and_switches_a_running_dictation(sidelight, monkeypatch):
+    sidelight._on_microphone_chosen("Mic B")
+    assert sidelight.settings.voice.device == "Mic B" and "Dictation will use “Mic B”" in sidelight.panel.content.status.text()
     calls = []
-    monkeypatch.setattr(glance.dictation, "state", "listening")
-    monkeypatch.setattr(glance.dictation, "cancel", lambda: calls.append("cancel"))
-    monkeypatch.setattr(glance.dictation, "start", lambda: calls.append("start"))
-    glance._on_microphone_chosen("")
-    assert calls == ["cancel", "start"] and glance.settings.voice.device == ""
-    assert "Listening on the Windows default microphone now" in glance.panel.content.status.text()
-    glance.settings.voice.device = "Mic A"
-    glance._apply_settings()
-    assert glance.panel.composer.microphone == "Mic A"
+    monkeypatch.setattr(sidelight.dictation, "state", "listening")
+    monkeypatch.setattr(sidelight.dictation, "cancel", lambda: calls.append("cancel"))
+    monkeypatch.setattr(sidelight.dictation, "start", lambda: calls.append("start"))
+    sidelight._on_microphone_chosen("")
+    assert calls == ["cancel", "start"] and sidelight.settings.voice.device == ""
+    assert "Listening on the Windows default microphone now" in sidelight.panel.content.status.text()
+    sidelight.settings.voice.device = "Mic A"
+    sidelight._apply_settings()
+    assert sidelight.panel.composer.microphone == "Mic A"
 
 
-def test_voice_settings_link_opens_the_voice_tab(glance, monkeypatch):
-    monkeypatch.setattr("glanceai.ui.settings_dialog.microphones", lambda: MICS)
-    monkeypatch.setattr("glanceai.ui.settings_dialog.default_microphone", lambda: "Mic A")
-    glance.panel.composer.voice_settings_requested.emit()
-    dialog = glance._settings_dialog
+def test_voice_settings_link_opens_the_voice_tab(sidelight, monkeypatch):
+    monkeypatch.setattr("sidelight.ui.settings_dialog.microphones", lambda: MICS)
+    monkeypatch.setattr("sidelight.ui.settings_dialog.default_microphone", lambda: "Mic A")
+    sidelight.panel.composer.voice_settings_requested.emit()
+    dialog = sidelight._settings_dialog
     assert dialog is not None and dialog.tabs.tabText(dialog.tabs.currentIndex()) == "Voice"
     dialog.show_tab("Model")
-    glance.open_settings(tab="Voice")  # already open: just switches the tab
-    assert glance._settings_dialog is dialog and dialog.tabs.tabText(dialog.tabs.currentIndex()) == "Voice"
+    sidelight.open_settings(tab="Voice")  # already open: just switches the tab
+    assert sidelight._settings_dialog is dialog and dialog.tabs.tabText(dialog.tabs.currentIndex()) == "Voice"

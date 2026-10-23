@@ -1,24 +1,25 @@
-# GlanceAI
+# Sidelight
 
-**Point at anything on your screen and ask an LLM about it, without copy-pasting.**
+**A helper at the side of your screen that sees what you see.**
 
-GlanceAI is a translucent assistant panel that lives at the edge of your Windows desktop. When you need
-help, point at the thing that's bothering you, such as an error in a terminal, a dialog, or a chart. Glance
-captures a screenshot of that element **plus the text behind it** (through Windows UI Automation) and the
-app/window it belongs to, and adds it to your message, ready to send to the model with your question. It
-uses **your GitHub Copilot models**, the same ones you pick in VS Code. You can **speak instead of typing**,
-have Glance **fill in a form field** you point at, let the model **read the whole web page** you're on, and have it
-**show you where a suggestion goes** on your screen, with a line to the spot.
-When you go back to work, the panel slides away into a slim handle on the screen edge. Click the handle to
-bring it back.
+Sidelight sits at the edge of your Windows desktop while you work, like a colleague next to you. You don't copy
+and paste things into a chat to explain them: you **talk to it** or type, **take a screenshot** of what you're
+looking at, **point at** an error, a dialog or a form, or let it **read the web page** you're on. It sees what you
+see (the screenshot, plus the text behind it read through Windows UI Automation, and the app and window it came
+from), so you work on the task together.
 
-![Glance panel (light theme) next to a terminal](docs/preview.png)
+It helps back the same way. It **shows you where a suggestion goes** on your screen, with a line to the spot. It
+**points at the button to click** next, and **fills in** a field when you ask. It uses **your GitHub Copilot
+models**, the same ones you pick in VS Code. When you go back to work, the panel slides away into a slim handle on
+the screen edge; click the handle to bring it back.
+
+![Sidelight panel (light theme) next to a terminal](docs/preview.png)
 
 <sub>Light theme (default). A dark theme is available in Settings → Panel → Theme ([preview](docs/preview-dark.png)).</sub>
 
 ## Features
 
-- **GitHub Copilot models, like in VS Code.** Glance signs in through your GitHub CLI (`gh`) and lists every
+- **GitHub Copilot models, like in VS Code.** Sidelight signs in through your GitHub CLI (`gh`) and lists every
   model your Copilot subscription offers (Claude, GPT, Gemini, Grok, …) in the model menu. Answers stream in,
   and follow-up questions continue the same Copilot session. See [Models](#models).
 - **Screenshot bar.** Press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>R</kbd>, or click the camera button in the panel header. A
@@ -29,28 +30,28 @@ bring it back.
   is sent right away. Hold <kbd>Shift</kbd> while finishing a capture to do the opposite for that one capture.
 
   ![Screenshot bar](docs/snip-bar.png)
-- **Point & ask.** Hover over anything and press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd>. Glance finds the UI
+- **Point & ask.** Hover over anything and press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd>. Sidelight finds the UI
   element under the mouse, walks up to a meaningful container (an editor, a terminal pane, a dialog) and
   attaches a screenshot with the **line of text under the pointer** and the element's **visible text**.
 - **Speak instead of typing.** Click the microphone in the input (or press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>D</kbd> from
-  anywhere), talk, and pause. Glance stops listening after the pause, transcribes your speech **locally** with
+  anywhere), talk, and pause. Sidelight stops listening after the pause, transcribes your speech **locally** with
   Whisper ([faster-whisper](https://github.com/SYSTRAN/faster-whisper), so the audio never leaves your PC) and puts
   the text in the input at the cursor, so you can edit it, add screenshots and send. A level meter and a red dot
-  on the handle show that Glance is listening; click the mic again to stop early. To switch microphones, click the
+  on the handle show that Sidelight is listening; click the mic again to stop early. To switch microphones, click the
   arrow next to the mic (or right-click the mic): every microphone is listed with a **live level meter**, so you can
   see which one hears you, and microphones plugged in later show up too. The language is detected
   automatically, or pick one in **Settings → Voice**, where you can also choose the **microphone** (**Test** shows
   which one hears you), the model size, the pause length and "send right after dictating". If the microphone only
-  delivers silence (muted, switched off, or held by another app), Glance says so and names it. The first use
+  delivers silence (muted, switched off, or held by another app), Sidelight says so and names it. The first use
   downloads the speech model (about 460 MB for *Small*).
 - **Fill a field for me.** Point at a text box (or its label) in any app or web page and press
   <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd>, or click the **Fill** button in the input and then click the box (text boxes
-  are outlined as you move over them). Glance reads the field (its label, placeholder, current text and the form
+  are outlined as you move over them). Sidelight reads the field (its label, placeholder, current text and the form
   around it), takes a screenshot with the field outlined, reads the page when it's a browser, and asks the model
   what belongs there. Then it pastes the suggestion into the field and posts what it filled in the chat; press
   <kbd>Ctrl</kbd>+<kbd>Z</kbd> in the field to undo. To steer it, type instructions in the panel first ("formal, mention
   the 3 pm slot", "use what we discussed"). The conversation so far is only included when you type instructions,
-  so a field can't trick the model into copying your chat into it. Glance never fills password, read-only or
+  so a field can't trick the model into copying your chat into it. Sidelight never fills password, read-only or
   disabled fields, and never sends keys to a window that isn't in front. It only borrows your clipboard when it can
   put it back exactly; with files or Office content on the clipboard, or when the window isn't in front, it sets the
   field's text through UI Automation instead and shows any text it replaced in the chat.
@@ -61,13 +62,13 @@ bring it back.
 - **Show where this goes.** Not sure where a suggestion belongs? Click **Show where** on a code block in a reply or
   in the bar over text you selected, or click the target button at the top of a reply (then the model picks out the
   part to paste). Here's what happens, step by step:
-  1. Glance asks **which window** to look at (or **All my screens**). Picking one is your go-ahead; that window
+  1. Sidelight asks **which window** to look at (or **All my screens**). Picking one is your go-ahead; that window
      comes to the front, and only it is captured.
-  2. If Glance's panel covers part of it (a maximized browser, say), Glance asks **"Make Edge smaller?"** (see
+  2. If Sidelight's panel covers part of it (a maximized browser, say), Sidelight asks **"Make Edge smaller?"** (see
      below).
-  3. A small note at the top of that window says what Glance is doing and for how long: "Looking at Edge…",
+  3. A small note at the top of that window says what Sidelight is doing and for how long: "Looking at Edge…",
      "Asking Claude Sonnet 5 where this goes… 4 s". If nothing fits, the note says why.
-  4. Glance numbers the text boxes, code editors and windows there (in a browser, only the boxes on the page,
+  4. Sidelight numbers the text boxes, code editors and windows there (in a browser, only the boxes on the page,
      never the address bar), asks the model which one the text belongs in, and draws a line from the reply to that
      place, with a pulsing highlight around it.
   5. The bar next to the place shows the text it will paste and offers **Put it here**, **Other place**, **Copy**
@@ -76,27 +77,27 @@ bring it back.
   For whole replies only text that's actually in the reply is ever offered. It uses the same safety rules as
   filling a field. The model says whether the text replaces what's in the place (a form field, or a template in a
   web page's code editor, such as the JSON box of a "Create collection" form) or is added to it; added text goes at
-  the end, or where you click first (the line and the bar never take the focus). Glance never replaces a whole
-  document. VS Code's editors keep their text from other apps, so there Glance only adds text (unless you
+  the end, or where you click first (the line and the bar never take the focus). Sidelight never replaces a whole
+  document. VS Code's editors keep their text from other apps, so there Sidelight only adds text (unless you
   Shift+click with **Fill**) and tells you it couldn't double-check the result. If the page rebuilds a box while
-  it's highlighted (many web apps do), Glance finds it again when you click **Put it here**.
+  it's highlighted (many web apps do), Sidelight finds it again when you click **Put it here**.
 
   ![Show where this goes: a line from the reply's code block to the Timeout box, with the Put it here bar](docs/guide.png)
-- **Make the window smaller, with your permission.** When the window you pick is under Glance's panel (a maximized
-  or full-screen browser, say), Glance can't point at what the panel covers, so it asks **"Make Edge smaller?"**:
+- **Make the window smaller, with your permission.** When the window you pick is under Sidelight's panel (a maximized
+  or full-screen browser, say), Sidelight can't point at what the panel covers, so it asks **"Make Edge smaller?"**:
   **Yes, make it smaller** puts the window beside the panel; **Yes, and don't ask again** stops the question;
   **No, leave it as it is** looks at the window as it is; closing the question cancels. The window stays smaller
-  while you work through the steps (nothing jumps back and forth between them), and a banner in Glance says so.
+  while you work through the steps (nothing jumps back and forth between them), and a banner in Sidelight says so.
   Click **Done, put it back** in that banner when you've finished, and the window goes back the way it was
-  (maximized again, if it was). Quitting Glance puts it back too, and a window you resize yourself in the meantime
+  (maximized again, if it was). Quitting Sidelight puts it back too, and a window you resize yourself in the meantime
   is left as you made it. Change the choice later in **Settings → Capture**.
-- **Show me what to click.** For a step such as "Click the blue **Create collection** button at the top", Glance
+- **Show me what to click.** For a step such as "Click the blue **Create collection** button at the top", Sidelight
   points at that button (or link, tab, menu item) so you don't have to look for it: click **Show where** after the
-  step in the reply (Glance adds the link to every step that says to click something), or select the step and click
+  step in the reply (Sidelight adds the link to every step that says to click something), or select the step and click
   **Show where** in the bar that appears. The bar says **Click here** and there's nothing to paste; once you click the
   highlighted control, the guide goes away.
 - **Read the web page.** Click the globe button in the input to attach the **full text of a page** open in your
-  browser (Edge, Chrome, Firefox, Brave, Opera, Vivaldi, Arc). With more than one page open, Glance asks **which
+  browser (Edge, Chrome, Firefox, Brave, Opera, Vivaldi, Arc). With more than one page open, Sidelight asks **which
   one** to read, listing the tabs of all your browser windows with the page you're looking at preselected. A tab
   in the background is brought up for a moment while it's read, then your tab is put back. Screenshots of a
   browser window bring the page text along automatically, so the model can check the whole page, not just what's
@@ -107,7 +108,7 @@ bring it back.
 - **Translucent, out of the way.** The panel stays on top, fades when you work elsewhere, slides to a slim handle
   after a short delay and comes back on click or <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd>. A dot on the handle pulses while
   an answer streams and stays lit when an unread reply arrives. Pin the panel to keep it open. Click the handle (the
-  three dots) or press <kbd>Esc</kbd> to tuck it away; the ✕ at the top right quits Glance (so does **Quit Glance** in
+  three dots) or press <kbd>Esc</kbd> to tuck it away; the ✕ at the top right quits Sidelight (so does **Quit Sidelight** in
   the tray menu).
 - **Any monitor, either edge.** Drag the panel by its header (or its tucked-away handle) to another monitor and
   drop it on the left or right half to dock it to that edge, or pick a screen from the two-monitor button in the
@@ -126,18 +127,18 @@ For Copilot models: a GitHub Copilot subscription and the [GitHub CLI](https://c
 with `gh auth login` (or the [Copilot CLI](https://github.com/github/copilot-cli) signed in with `copilot login`).
 
 ```powershell
-git clone https://github.com/mntalha/GlanceAI.git
-cd GlanceAI
+git clone https://github.com/mntalha/Sidelight.git
+cd Sidelight
 python -m venv .venv
 .venv\Scripts\python -m pip install -e ".[dev]"
 
-.venv\Scripts\glanceai            # start (no console window)
-.venv\Scripts\python -m glanceai --demo     # try it with the offline demo model
+.venv\Scripts\sidelight            # start (no console window)
+.venv\Scripts\python -m sidelight --demo     # try it with the offline demo model
 ```
 
 Options: `--demo` (offline model, nothing saved), `--collapsed` (start tucked away), `--no-hotkeys`.
 
-> Anaconda/Miniconda Pythons work too. GlanceAI loads the Windows system ICU before PySide6 so conda's
+> Anaconda/Miniconda Pythons work too. Sidelight loads the Windows system ICU before PySide6 so conda's
 > `Library\bin\icuuc.dll` cannot break Qt ("DLL load failed … procedure could not be found").
 
 ### Hotkeys
@@ -155,7 +156,7 @@ Options: `--demo` (offline model, nothing saved), `--collapsed` (start tucked aw
 
 In the screenshot bar: <kbd>R</kbd> Rectangle, <kbd>F</kbd> Freeform, <kbd>W</kbd> Window, <kbd>Enter</kbd> Full screen,
 <kbd>Esc</kbd> or right-click to cancel. Hold <kbd>Shift</kbd> while finishing a capture to do the opposite of **Ask instantly**.
-The bar remembers your last mode and the Ask instantly choice. When Glance asks you to click a text box (**Fill**),
+The bar remembers your last mode and the Ask instantly choice. When Sidelight asks you to click a text box (**Fill**),
 <kbd>Shift</kbd>+click replaces what's in the box, and <kbd>Esc</kbd> or right-click cancels.
 
 All global hotkeys can be changed in **Settings → Hotkeys**. Avoid <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+letter combinations that your
@@ -163,9 +164,9 @@ keyboard layout uses for AltGr characters (for example <kbd>Ctrl</kbd>+<kbd>Alt<
 
 ### Multiple monitors
 
-There are three ways to put Glance on another screen:
+There are three ways to put Sidelight on another screen:
 
-- **Drag it.** Grab the header (the "Glance" title or any empty space next to it) or the tucked-away handle and
+- **Drag it.** Grab the header (the "Sidelight" title or any empty space next to it) or the tucked-away handle and
   drag. An outline shows where it will dock: on the monitor under the mouse, at the edge of the half you're
   over. Release to dock it there.
 - **Pick a screen.** Click the two-monitor button in the header (also in the tray menu under *Move to screen*)
@@ -173,10 +174,10 @@ There are three ways to put Glance on another screen:
 
   ![Displays menu](docs/displays-menu.png)
 - **Let it follow you.** With **Follow the mouse** (the default), <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd> and new screenshots
-  bring Glance to the monitor your mouse is on.
+  bring Sidelight to the monitor your mouse is on.
 
-Dragging the panel or picking a screen keeps Glance on that monitor (it stops following the mouse) until you
-choose **Follow the mouse** again. Glance remembers the screen and edge, returns to that monitor when it's
+Dragging the panel or picking a screen keeps Sidelight on that monitor (it stops following the mouse) until you
+choose **Follow the mouse** again. Sidelight remembers the screen and edge, returns to that monitor when it's
 plugged back in, and falls back to the main monitor while it's disconnected. The same choices are in
 **Settings → Panel**.
 
@@ -184,21 +185,21 @@ plugged back in, and falls back to the main monitor while it's disconnected. The
 
 ### GitHub Copilot (default)
 
-On first start, Glance looks for GitHub Copilot. If it finds it, Glance switches from the offline demo to
+On first start, Sidelight looks for GitHub Copilot. If it finds it, Sidelight switches from the offline demo to
 Copilot and fills the model menu with every model your subscription offers, the same list as VS Code's
-model picker. Pick any of them from the menu at the top of the panel; the list refreshes each time Glance starts.
+model picker. Pick any of them from the menu at the top of the panel; the list refreshes each time Sidelight starts.
 
-![Copilot models in the Glance model menu](docs/copilot-models.png)
+![Copilot models in the Sidelight model menu](docs/copilot-models.png)
 
 How it connects:
 
-- **Runtime.** Glance uses the [GitHub Copilot SDK](https://github.com/github/copilot-sdk) (`github-copilot-sdk`),
+- **Runtime.** Sidelight uses the [GitHub Copilot SDK](https://github.com/github/copilot-sdk) (`github-copilot-sdk`),
   which drives the Copilot CLI runtime. It uses an installed `copilot` command if there is one, otherwise the SDK
-  downloads its runtime once. The runtime starts in the background and stays up while Glance runs.
-- **Sign-in.** Glance tries these in order: a GitHub token saved in **Settings → Model → GitHub Copilot**,
+  downloads its runtime once. The runtime starts in the background and stays up while Sidelight runs.
+- **Sign-in.** Sidelight tries these in order: a GitHub token saved in **Settings → Model → GitHub Copilot**,
   `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN`, your **GitHub CLI** sign-in (`gh auth token`), and
   finally the Copilot CLI's own sign-in (`copilot login`).
-- **Isolation.** With a token, the runtime runs isolated under `%APPDATA%\GlanceAI\copilot`. Glance chats never
+- **Isolation.** With a token, the runtime runs isolated under `%APPDATA%\Sidelight\copilot`. Sidelight chats never
   show up in your Copilot CLI history, and they don't load your MCP servers or custom instructions.
 - **No tools.** Sessions have no tools, so the model can only read what you send it.
 - **Usage.** Requests count against your Copilot plan like requests from VS Code do.
@@ -218,7 +219,7 @@ too (`AZURE_OPENAI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`).
 | Ollama | `http://localhost:11434/v1` | none; click **Fetch models** to list your installed models (use a vision model such as `qwen2.5vl`) |
 | OpenAI-compatible | LM Studio, vLLM, … | optional key |
 
-Use a **vision-capable** model. Glance sends images as well as text.
+Use a **vision-capable** model. Sidelight sends images as well as text.
 
 ## What gets sent
 
@@ -252,12 +253,13 @@ Copilot session.
 **Dictation** runs entirely on your PC. Audio is recorded only while the mic is on, transcribed locally and
 then discarded; only the text you send is sent.
 
-Settings live in `%APPDATA%\GlanceAI\settings.json` and logs in `%APPDATA%\GlanceAI\logs`.
+Settings live in `%APPDATA%\Sidelight\settings.json` and logs in `%APPDATA%\Sidelight\logs`. Sidelight used to be
+called GlanceAI; the first time it starts, it takes over the `%APPDATA%\GlanceAI` folder, so your settings carry over.
 
 ## How it works
 
 ```
-hotkey ─► HotkeyManager (RegisterHotKey thread) ─► GlanceApp
+hotkey ─► HotkeyManager (RegisterHotKey thread) ─► SidelightApp
                                                   ├─ PointCapturer ─► UIAutomationService (COM MTA thread)
                                                   │                    element under cursor → container,
                                                   │                    text at pointer, visible text, page text
@@ -270,22 +272,22 @@ hotkey ─► HotkeyManager (RegisterHotKey thread) ─► GlanceApp
                                                   ├─ Dictation ─────► microphone (sounddevice) → pause detection → Whisper (worker thread)
                                                   ├─ ChatSession ──► provider-neutral messages (+ screen context, page text)
                                                   └─ ChatStreamer ─► provider.stream_chat() on a worker thread
-GlancePanel (translucent, always on top) ◄── streamed Markdown, captures, status
+SidelightPanel (translucent, always on top) ◄── streamed Markdown, captures, status
 ```
 
 | Module | Responsibility |
 | --- | --- |
-| `glanceai/ui/panel.py` | Sliding translucent panel, docking (screen/edge, drag to move), auto-hide, handle strip, model picker |
-| `glanceai/ui/chat_view.py`, `composer.py`, `markdown_render.py` | Conversation (Fill / Show where / Copy links, Show where after steps that say to click something, the bar over selected text), input with capture/page chips, Fill button, mic, microphone arrow and level meter, Markdown → Qt HTML |
-| `glanceai/ui/popup_list.py`, `pickers.py`, `mic_picker.py` | The "which one?" popups: the page to read, the window Show where looks at and whether to make it smaller, the microphone (with live level meters) |
-| `glanceai/capture/` | Screenshot bar and per-monitor overlays, point capture, the click-a-text-box overlay, screen geometry (physical ↔ Qt logical pixels), highlight flash |
-| `glanceai/actions/fill.py` | Filling the field under the mouse: request building, paste or UIA SetValue, read-back check |
-| `glanceai/actions/locate.py`, `steps.py`, `glanceai/ui/guide.py` | Show where this goes: places in the chosen window, numbered screenshots, the model's pick; steps that say to click something and the controls they name; the click-through line and highlight, the action bar |
-| `glanceai/voice/` | Microphone listing and recording, silence detection, pause detection, local Whisper transcription, the dictation controller |
-| `glanceai/platform/` | Win32 bindings (incl. making a window smaller beside Glance and putting it back), global hotkeys, keyboard and mouse input (`SendInput`), UI Automation (elements, fields, controls, code editors, browser tabs, page text), app names |
-| `glanceai/llm/` | GitHub Copilot (Copilot SDK), OpenAI-compatible, Azure, Anthropic and demo providers (streaming) |
-| `glanceai/chat/` | Conversation history and the streaming worker |
-| `glanceai/config.py` | Settings and secret storage |
+| `sidelight/ui/panel.py` | Sliding translucent panel, docking (screen/edge, drag to move), auto-hide, handle strip, model picker |
+| `sidelight/ui/chat_view.py`, `composer.py`, `markdown_render.py` | Conversation (Fill / Show where / Copy links, Show where after steps that say to click something, the bar over selected text), input with capture/page chips, Fill button, mic, microphone arrow and level meter, Markdown → Qt HTML |
+| `sidelight/ui/popup_list.py`, `pickers.py`, `mic_picker.py` | The "which one?" popups: the page to read, the window Show where looks at and whether to make it smaller, the microphone (with live level meters) |
+| `sidelight/capture/` | Screenshot bar and per-monitor overlays, point capture, the click-a-text-box overlay, screen geometry (physical ↔ Qt logical pixels), highlight flash |
+| `sidelight/actions/fill.py` | Filling the field under the mouse: request building, paste or UIA SetValue, read-back check |
+| `sidelight/actions/locate.py`, `steps.py`, `sidelight/ui/guide.py` | Show where this goes: places in the chosen window, numbered screenshots, the model's pick; steps that say to click something and the controls they name; the click-through line and highlight, the action bar |
+| `sidelight/voice/` | Microphone listing and recording, silence detection, pause detection, local Whisper transcription, the dictation controller |
+| `sidelight/platform/` | Win32 bindings (incl. making a window smaller beside Sidelight and putting it back), global hotkeys, keyboard and mouse input (`SendInput`), UI Automation (elements, fields, controls, code editors, browser tabs, page text), app names |
+| `sidelight/llm/` | GitHub Copilot (Copilot SDK), OpenAI-compatible, Azure, Anthropic and demo providers (streaming) |
+| `sidelight/chat/` | Conversation history and the streaming worker |
+| `sidelight/config.py` | Settings and secret storage |
 
 ## Development
 
@@ -295,6 +297,7 @@ GlancePanel (translucent, always on top) ◄── streamed Markdown, captures, 
 .venv\Scripts\python scripts\render_preview.py docs\preview.png --theme light   # README screenshot
 .venv\Scripts\python scripts\render_preview.py docs\snip-bar.png --snip          # screenshot bar image
 .venv\Scripts\python scripts\render_preview.py docs\guide.png --guide            # "Show where this goes" image
+.venv\Scripts\python scripts\render_preview.py docs\displays-menu.png --displays # displays menu (your monitors)
 ```
 
 ## Roadmap

@@ -9,13 +9,13 @@ from PySide6.QtCore import QPoint, QUrl
 from PySide6.QtGui import QTextCursor
 from shiboken6 import isValid
 
-from glanceai.actions import fill as fill_module
-from glanceai.actions.fill import FieldFiller, FillResult, fill_request, shows_in_editor
-from glanceai.capture.field_pick import FieldPicker, PickTarget
-from glanceai.config import CaptureSettings, MemorySecretStore, Settings
-from glanceai.geometry import Rect
-from glanceai.platform.apps import app_label, is_browser
-from glanceai.platform.uia import (
+from sidelight.actions import fill as fill_module
+from sidelight.actions.fill import FieldFiller, FillResult, fill_request, shows_in_editor
+from sidelight.capture.field_pick import FieldPicker, PickTarget
+from sidelight.config import CaptureSettings, MemorySecretStore, Settings
+from sidelight.geometry import Rect
+from sidelight.platform.apps import app_label, is_browser
+from sidelight.platform.uia import (
     BrowserTab,
     FieldInfo,
     PageText,
@@ -25,10 +25,10 @@ from glanceai.platform.uia import (
     hides_its_text,
     tab_title,
 )
-from glanceai.ui.chat_view import MessageWidget
-from glanceai.ui.composer import Composer
-from glanceai.ui.markdown_render import action_href
-from glanceai.ui.pickers import PagePicker, front_page, page_rows
+from sidelight.ui.chat_view import MessageWidget
+from sidelight.ui.composer import Composer
+from sidelight.ui.markdown_render import action_href
+from sidelight.ui.pickers import PagePicker, front_page, page_rows
 
 
 def done(value) -> Future:
@@ -109,12 +109,12 @@ class TabsUIA:
 
 
 @pytest.fixture
-def glance(qtbot):
-    from glanceai.app import GlanceApp
+def sidelight(qtbot):
+    from sidelight.app import SidelightApp
 
     settings = Settings()
     settings.panel.auto_hide = False
-    app = GlanceApp(settings, MemorySecretStore(), enable_hotkeys=False, enable_tray=False, persist=False)
+    app = SidelightApp(settings, MemorySecretStore(), enable_hotkeys=False, enable_tray=False, persist=False)
     qtbot.addWidget(app.panel)
     app.start()
     yield app
@@ -123,48 +123,48 @@ def glance(qtbot):
     app.pointer.shutdown()
 
 
-def browsers(monkeypatch, glance, count=2):
+def browsers(monkeypatch, sidelight, count=2):
     windows = [SimpleNamespace(hwnd=100 + i, pid=7, minimized=False, title="w") for i in range(count)]
-    monkeypatch.setattr(type(glance), "_browser_windows", staticmethod(lambda: windows))
-    monkeypatch.setattr("glanceai.app.win32.process_name", lambda pid: "msedge.exe")
+    monkeypatch.setattr(type(sidelight), "_browser_windows", staticmethod(lambda: windows))
+    monkeypatch.setattr("sidelight.app.win32.process_name", lambda pid: "msedge.exe")
 
 
-def test_globe_asks_which_page_then_reads_only_that_one(glance, qtbot, monkeypatch):
-    browsers(monkeypatch, glance)
-    glance.uia = TabsUIA(TABS)
-    glance.panel.composer.page_button.click()
-    picker = glance._page_picker
+def test_globe_asks_which_page_then_reads_only_that_one(sidelight, qtbot, monkeypatch):
+    browsers(monkeypatch, sidelight)
+    sidelight.uia = TabsUIA(TABS)
+    sidelight.panel.composer.page_button.click()
+    picker = sidelight._page_picker
     qtbot.waitUntil(lambda: len(picker.rows) == 3, timeout=3000)
-    assert glance.uia.windows == [(100, "msedge.exe", False), (101, "msedge.exe", False)] and glance.uia.reads == []
+    assert sidelight.uia.windows == [(100, "msedge.exe", False), (101, "msedge.exe", False)] and sidelight.uia.reads == []
     picker.rows[1].click()
-    qtbot.waitUntil(lambda: len(glance.panel.composer.captures()) == 1, timeout=3000)
-    (page,) = glance.panel.composer.captures()
-    assert glance.uia.reads == [2] and page.url == "https://contoso.com/pricing" and page.app == "msedge.exe"
+    qtbot.waitUntil(lambda: len(sidelight.panel.composer.captures()) == 1, timeout=3000)
+    (page,) = sidelight.panel.composer.captures()
+    assert sidelight.uia.reads == [2] and page.url == "https://contoso.com/pricing" and page.app == "msedge.exe"
 
 
-def test_a_single_page_is_read_without_asking(glance, qtbot, monkeypatch):
-    browsers(monkeypatch, glance, count=1)
-    glance.uia = TabsUIA(TABS[:1])
-    glance.choose_page()
-    qtbot.waitUntil(lambda: glance.uia.reads == [1], timeout=3000)
-    assert not isValid(glance._page_picker) or not glance._page_picker.isVisible()
+def test_a_single_page_is_read_without_asking(sidelight, qtbot, monkeypatch):
+    browsers(monkeypatch, sidelight, count=1)
+    sidelight.uia = TabsUIA(TABS[:1])
+    sidelight.choose_page()
+    qtbot.waitUntil(lambda: sidelight.uia.reads == [1], timeout=3000)
+    assert not isValid(sidelight._page_picker) or not sidelight._page_picker.isVisible()
 
 
-def test_page_reading_problems_are_reported(glance, qtbot, monkeypatch):
-    monkeypatch.setattr(type(glance), "_browser_windows", staticmethod(lambda: []))
-    glance.choose_page()
-    assert "No browser window found" in glance.panel.content.status.text()
-    browsers(monkeypatch, glance)
-    glance.uia = TabsUIA(TABS, page=None)
-    glance._read_chosen_tab(TABS[1])
-    qtbot.waitUntil(lambda: "Couldn't read “Pricing · Contoso”" in glance.panel.content.status.text(), timeout=3000)
+def test_page_reading_problems_are_reported(sidelight, qtbot, monkeypatch):
+    monkeypatch.setattr(type(sidelight), "_browser_windows", staticmethod(lambda: []))
+    sidelight.choose_page()
+    assert "No browser window found" in sidelight.panel.content.status.text()
+    browsers(monkeypatch, sidelight)
+    sidelight.uia = TabsUIA(TABS, page=None)
+    sidelight._read_chosen_tab(TABS[1])
+    qtbot.waitUntil(lambda: "Couldn't read “Pricing · Contoso”" in sidelight.panel.content.status.text(), timeout=3000)
 
 
 # ---- picking a text box ---------------------------------------------------------------------------------------------
 
 
 def test_field_picker_outlines_the_box_under_the_mouse_and_reports_the_click(qtbot, monkeypatch):
-    monkeypatch.setattr("glanceai.capture.field_pick.win32.cursor_pos", lambda: (50, 50))
+    monkeypatch.setattr("sidelight.capture.field_pick.win32.cursor_pos", lambda: (50, 50))
     picker = FieldPicker()
     picker.start("Click the box")
     assert picker.active and picker.hint == "Click the box"
@@ -201,74 +201,74 @@ class FieldUIA:
 
 
 @pytest.fixture
-def put_calls(glance, monkeypatch):
+def put_calls(sidelight, monkeypatch):
     calls = []
 
     def fake_put(info, text, **kwargs):
         calls.append((info, text, kwargs))
-        glance._end_fill()  # as when the real fill finishes
+        sidelight._end_fill()  # as when the real fill finishes
         return True
 
-    monkeypatch.setattr(glance.filler, "put", fake_put)
-    monkeypatch.setattr("glanceai.app.win32.root_window_at", lambda x, y: 4242)
-    monkeypatch.setattr("glanceai.app.win32.window_pid", lambda hwnd: -1)
-    monkeypatch.setattr("glanceai.app.win32.describe_window", lambda hwnd: ("notepad.exe", "Untitled"))
+    monkeypatch.setattr(sidelight.filler, "put", fake_put)
+    monkeypatch.setattr("sidelight.app.win32.root_window_at", lambda x, y: 4242)
+    monkeypatch.setattr("sidelight.app.win32.window_pid", lambda hwnd: -1)
+    monkeypatch.setattr("sidelight.app.win32.describe_window", lambda hwnd: ("notepad.exe", "Untitled"))
     clicks = []
-    monkeypatch.setattr("glanceai.app.click_at", lambda x, y: clicks.append((x, y)) or True)
+    monkeypatch.setattr("sidelight.app.click_at", lambda x, y: clicks.append((x, y)) or True)
     return calls, clicks
 
 
-def test_fill_on_a_suggestion_puts_it_where_the_user_clicks(glance, qtbot, put_calls):
+def test_fill_on_a_suggestion_puts_it_where_the_user_clicks(sidelight, qtbot, put_calls):
     calls, clicks = put_calls
     box = FieldInfo(point=(0, 0), name="Message", rect=Rect(100, 100, 400, 200), multiline=True, token=3)
     outline = PlaceTarget("field", "Edit", "Message", Rect(100, 100, 400, 200), 4242, "notepad.exe", "Untitled")
-    glance.uia = FieldUIA(box, [outline])  # no list_places: picking must leave a "Show where" guide's places alone
-    glance.fill_with("Thanks,\nTalha")
-    assert glance.field_picker.active and "Shift+click replaces" in glance.field_picker.hint
-    qtbot.waitUntil(lambda: bool(glance.field_picker.targets), timeout=3000)
-    assert glance.field_picker.targets[0].rect == outline.rect
-    assert glance.uia.see_through == glance.field_picker.window_ids() != []  # the pick layers don't hide the boxes
-    glance.field_picker.pick(150, 160, False)
+    sidelight.uia = FieldUIA(box, [outline])  # no list_places: picking must leave a "Show where" guide's places alone
+    sidelight.fill_with("Thanks,\nTalha")
+    assert sidelight.field_picker.active and "Shift+click replaces" in sidelight.field_picker.hint
+    qtbot.waitUntil(lambda: bool(sidelight.field_picker.targets), timeout=3000)
+    assert sidelight.field_picker.targets[0].rect == outline.rect
+    assert sidelight.uia.see_through == sidelight.field_picker.window_ids() != []  # the pick layers don't hide the boxes
+    sidelight.field_picker.pick(150, 160, False)
     qtbot.waitUntil(lambda: bool(calls), timeout=3000)
     info, text, options = calls[0]
-    assert glance.uia.at == (150, 160) and text == "Thanks,\nTalha" and options["insert"] and options["hwnd"] == 4242
+    assert sidelight.uia.at == (150, 160) and text == "Thanks,\nTalha" and options["insert"] and options["hwnd"] == 4242
     assert clicks == [(150, 160)]  # the click goes on to the box, so the text lands at that spot
-    glance.fill_with("Hello")
-    glance.field_picker.pick(150, 160, True)  # Shift+click: replace what's in the box
+    sidelight.fill_with("Hello")
+    sidelight.field_picker.pick(150, 160, True)  # Shift+click: replace what's in the box
     qtbot.waitUntil(lambda: len(calls) == 2, timeout=3000)
     assert calls[1][2]["insert"] is False and clicks == [(150, 160)]
 
 
-def test_single_line_boxes_get_replaced_and_misses_are_reported(glance, qtbot, put_calls):
+def test_single_line_boxes_get_replaced_and_misses_are_reported(sidelight, qtbot, put_calls):
     calls, clicks = put_calls
-    glance.uia = FieldUIA(FieldInfo(point=(0, 0), name="Subject", rect=Rect(10, 10, 300, 24), token=4))
-    glance.fill_with("Q3 sync")
-    glance.field_picker.pick(20, 20, False)
+    sidelight.uia = FieldUIA(FieldInfo(point=(0, 0), name="Subject", rect=Rect(10, 10, 300, 24), token=4))
+    sidelight.fill_with("Q3 sync")
+    sidelight.field_picker.pick(20, 20, False)
     qtbot.waitUntil(lambda: bool(calls), timeout=3000)
     assert calls[0][2]["insert"] is False and clicks == []
-    glance.uia = FieldUIA(None)
-    glance.fill_with("x")
-    glance.field_picker.pick(5, 5, False)
-    qtbot.waitUntil(lambda: "No text box there" in glance.panel.content.status.text(), timeout=3000)
-    assert glance.panel._capture_guard == 0
+    sidelight.uia = FieldUIA(None)
+    sidelight.fill_with("x")
+    sidelight.field_picker.pick(5, 5, False)
+    qtbot.waitUntil(lambda: "No text box there" in sidelight.panel.content.status.text(), timeout=3000)
+    assert sidelight.panel._capture_guard == 0
 
 
-def test_fill_button_picks_a_box_for_the_model(glance, qtbot, monkeypatch):
-    glance.panel.composer.fill_button.click()
-    assert "needs a real model" in glance.panel.content.status.text() and not glance.field_picker.active
-    glance.settings.providers["ollama"].models = ["llava"]
-    glance.settings.provider, glance.settings.model = "ollama", "llava"
-    glance.uia = FieldUIA(None)
+def test_fill_button_picks_a_box_for_the_model(sidelight, qtbot, monkeypatch):
+    sidelight.panel.composer.fill_button.click()
+    assert "needs a real model" in sidelight.panel.content.status.text() and not sidelight.field_picker.active
+    sidelight.settings.providers["ollama"].models = ["llava"]
+    sidelight.settings.provider, sidelight.settings.model = "ollama", "llava"
+    sidelight.uia = FieldUIA(None)
     fills = []
-    monkeypatch.setattr(glance, "fill_at_cursor", lambda at=None: fills.append(at))
-    glance.panel.composer.fill_button.click()
-    assert glance.field_picker.active and glance.panel._capture_guard == 1
-    glance.field_picker.pick(70, 80, False)
+    monkeypatch.setattr(sidelight, "fill_at_cursor", lambda at=None: fills.append(at))
+    sidelight.panel.composer.fill_button.click()
+    assert sidelight.field_picker.active and sidelight.panel._capture_guard == 1
+    sidelight.field_picker.pick(70, 80, False)
     qtbot.waitUntil(lambda: fills == [(70, 80)], timeout=3000)
-    assert glance.panel._capture_guard == 0
-    glance.panel.composer.fill_button.click()
-    glance.field_picker.cancel()
-    assert glance.panel._capture_guard == 0 and glance._pick_text is None
+    assert sidelight.panel._capture_guard == 0
+    sidelight.panel.composer.fill_button.click()
+    sidelight.field_picker.cancel()
+    assert sidelight.panel._capture_guard == 0 and sidelight._pick_text is None
 
 
 def test_code_blocks_and_selected_text_offer_fill(qtbot):
@@ -293,7 +293,7 @@ def test_code_blocks_and_selected_text_offer_fill(qtbot):
     with qtbot.waitSignal(message.place_requested) as place:
         message.selection_bar.findChildren(type(message.place_button))[1].click()
     assert place.args == ["Use this", True]
-    note = MessageWidget("assistant", "Glance · filled a field")
+    note = MessageWidget("assistant", "Sidelight · filled a field")
     qtbot.addWidget(note)
     note.set_markdown("```\nx\n```", done=True)
     with qtbot.assertNotEmitted(note.fill_requested):
@@ -367,10 +367,10 @@ def test_a_code_editor_is_only_focused_and_its_own_keys_do_the_rest(monkeypatch)
     service = UIAutomationService()
     service._fields[7] = SimpleNamespace(SetFocus=lambda: None)
     service._field_editors[7] = object()
-    focus = iter([False, True])  # the user hadn't clicked into the editor; focused once Glance focuses it
+    focus = iter([False, True])  # the user hadn't clicked into the editor; focused once Sidelight focuses it
     monkeypatch.setattr(service, "_has_focus", lambda element: next(focus))
     monkeypatch.setattr(service, "_text_pattern", lambda element: pytest.fail("the hidden input must not be selected"))
-    monkeypatch.setattr("glanceai.platform.uia.time.sleep", lambda seconds: None)
+    monkeypatch.setattr("sidelight.platform.uia.time.sleep", lambda seconds: None)
     assert service._prepare_fill(7, False, insert=True) == {"focused": True, "selected": False, "to_end": True}
     focus = iter([True, True])  # clicked into it first: the text goes in at that spot
     assert service._prepare_fill(7, False, insert=True)["to_end"] is False
@@ -472,8 +472,8 @@ def test_an_editor_that_hides_its_text_is_checked_once_and_cleared_on_shift_clic
     assert result["filled"].verified is False and uia.set_values == []
 
 
-def test_a_put_into_an_editor_that_hides_its_text_says_why_it_was_not_checked(glance):
+def test_a_put_into_an_editor_that_hides_its_text_says_why_it_was_not_checked(sidelight):
     target = FieldInfo(point=(0, 0), control_type="Code editor", multiline=True, editor=True, readable=False)
-    glance._on_filled(FillResult(target, "print('hi')", "Code.exe", "paste", False, kind="put"))
-    note = glance.panel.chat.messages()[-1].text
+    sidelight._on_filled(FillResult(target, "print('hi')", "Code.exe", "paste", False, kind="put"))
+    note = sidelight.panel.chat.messages()[-1].text
     assert "doesn't show its text to other apps" in note and "couldn't confirm" not in note

@@ -4,10 +4,10 @@ import numpy as np
 import pytest
 from PySide6.QtGui import QTextCursor
 
-from glanceai.config import VoiceSettings
-from glanceai.ui.composer import PLACEHOLDER, Composer
-from glanceai.voice import dictation as dictation_module
-from glanceai.voice.audio import (
+from sidelight.config import VoiceSettings
+from sidelight.ui.composer import PLACEHOLDER, Composer
+from sidelight.voice import dictation as dictation_module
+from sidelight.voice.audio import (
     SAMPLE_RATE,
     Microphone,
     SpeechGate,
@@ -18,7 +18,7 @@ from glanceai.voice.audio import (
     resample,
     rms,
 )
-from glanceai.voice.dictation import IDLE, LISTENING, TRANSCRIBING, Dictation
+from sidelight.voice.dictation import IDLE, LISTENING, TRANSCRIBING, Dictation
 
 
 def test_resample_and_rms():
@@ -235,8 +235,8 @@ def test_a_microphone_that_delivers_nothing_is_reported(make_dictation, qtbot, m
 
 
 def test_settings_pick_and_test_a_microphone(qtbot, monkeypatch):
-    from glanceai.config import MemorySecretStore, Settings
-    from glanceai.ui import settings_dialog as module
+    from sidelight.config import MemorySecretStore, Settings
+    from sidelight.ui import settings_dialog as module
 
     mics = [Microphone("Mic A", "Mic A (full name)"), Microphone("Mic B", "Mic B")]
     monkeypatch.setattr(module, "microphones", lambda: mics)
@@ -282,7 +282,7 @@ def test_composer_dictation_states_and_text_insertion(qtbot):
     assert "Ctrl+Alt+D" in composer.mic_button.toolTip() and not composer.level_meter.isVisibleTo(composer)
     composer.set_dictation_state(LISTENING)
     assert composer.input.placeholderText() == "Speak now…" and composer.level_meter.isVisibleTo(composer)
-    assert composer.mic_button.property("glanceGlyph").startswith("mic_on|danger")
+    assert composer.mic_button.property("sidelightGlyph").startswith("mic_on|danger")
     composer.set_level(0.8)
     assert composer.level_meter.level == pytest.approx(0.8)
     composer.set_dictation_state(TRANSCRIBING)
@@ -331,7 +331,7 @@ def test_engine_check_does_not_import_the_engine(monkeypatch):
     import builtins
     import sys
 
-    from glanceai.voice import whisper
+    from sidelight.voice import whisper
 
     imported = []
     real_import = builtins.__import__

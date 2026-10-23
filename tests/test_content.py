@@ -1,12 +1,12 @@
 from PySide6.QtCore import QRect, QRectF, QSize
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter
 
-from glanceai.capture.screens import ScreenGeom, crop_physical, encode_png, geom_for_physical_point
-from glanceai.chat.session import ChatSession
-from glanceai.config import DEFAULT_QUESTION
-from glanceai.geometry import Rect
-from glanceai.platform.uia import PointedElement, UIElementInfo
-from glanceai.ui.markdown_render import action_href, parse_action, render_markdown, split_fences
+from sidelight.capture.screens import ScreenGeom, crop_physical, encode_png, geom_for_physical_point
+from sidelight.chat.session import ChatSession
+from sidelight.config import DEFAULT_QUESTION
+from sidelight.geometry import Rect
+from sidelight.platform.uia import PointedElement, UIElementInfo
+from sidelight.ui.markdown_render import action_href, parse_action, render_markdown, split_fences
 
 
 def pointed() -> PointedElement:
@@ -81,13 +81,13 @@ def test_render_code_block_with_copy_link_and_highlighting():
 
 
 def test_action_links_cannot_be_forged_by_the_model():
-    reply = "See [the docs](place:0) or [this](glance:0123456789abcdef:place:0).\n\n```\nsecret\n```"
+    reply = "See [the docs](place:0) or [this](sidelight:0123456789abcdef:place:0).\n\n```\nsecret\n```"
     rendered = render_markdown(reply, placeable=True)
     key = rendered.action_key
     assert len(key) == 16 and key != render_markdown(reply, placeable=True).action_key  # new for every render
     assert parse_action(action_href(key, "place", 0), key) == ("place", 0)
     assert parse_action(action_href(key, "copy", 3), key) == ("copy", 3)
-    for forged in ("place:0", "copy:0", "glance:0123456789abcdef:place:0", action_href(key, "delete", 0), ""):
+    for forged in ("place:0", "copy:0", "sidelight:0123456789abcdef:place:0", action_href(key, "delete", 0), ""):
         assert parse_action(forged, key) is None
     assert parse_action(action_href("", "place", 0), "") is None
 

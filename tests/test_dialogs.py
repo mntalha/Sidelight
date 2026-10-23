@@ -5,9 +5,9 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QWidget
 
-from glanceai.config import MemorySecretStore, Settings
-from glanceai.ui.chat_view import CaptureThumb, ImagePreview
-from glanceai.ui.dialogs import FRAME_ALLOWANCE, GAP, attach_to, place_beside
+from sidelight.config import MemorySecretStore, Settings
+from sidelight.ui.chat_view import CaptureThumb, ImagePreview
+from sidelight.ui.dialogs import FRAME_ALLOWANCE, GAP, attach_to, place_beside
 
 TOOL_ON_TOP = Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
 
@@ -68,11 +68,11 @@ def test_place_beside_centres_when_there_is_no_room(qtbot):
 
 
 def test_settings_and_image_preview_open_in_front_of_the_panel(qtbot, make_capture):
-    from glanceai.app import GlanceApp
+    from sidelight.app import SidelightApp
 
     settings = Settings()
     settings.panel.auto_hide = False
-    app = GlanceApp(settings, MemorySecretStore(), enable_hotkeys=False, enable_tray=False, persist=False)
+    app = SidelightApp(settings, MemorySecretStore(), enable_hotkeys=False, enable_tray=False, persist=False)
     qtbot.addWidget(app.panel)
     app.start()
     try:

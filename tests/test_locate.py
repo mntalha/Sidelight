@@ -10,8 +10,8 @@ import pytest
 from PySide6.QtCore import QPoint, QRect, QRectF, QSize, QUrl
 from PySide6.QtGui import QColor, QGuiApplication, QImage
 
-from glanceai.actions.fill import FillResult
-from glanceai.actions.locate import (
+from sidelight.actions.fill import FillResult
+from sidelight.actions.locate import (
     LOCATE_SYSTEM_PROMPT,
     LocateResult,
     Locator,
@@ -21,17 +21,17 @@ from glanceai.actions.locate import (
     mark_image,
     parse_placement,
 )
-from glanceai.app import room_beside
-from glanceai.capture.screens import ScreenGeom
-from glanceai.config import CaptureSettings, MemorySecretStore, ProviderSettings, Settings
-from glanceai.geometry import Rect
-from glanceai.llm.base import ChatProvider
-from glanceai.platform.uia import FieldInfo, PlaceSpec, PlaceTarget, UIAutomationService
-from glanceai.platform.win32 import SavedWindow, WindowInfo
-from glanceai.ui.chat_view import MessageWidget
-from glanceai.ui.guide import Guide, GuideSource, bar_origin, curve, edge_point, guide_path, preview_text
-from glanceai.ui.markdown_render import action_href
-from glanceai.ui.pickers import ALL_WINDOWS, ROOM_ALWAYS, ROOM_NO, ROOM_ONCE
+from sidelight.app import room_beside
+from sidelight.capture.screens import ScreenGeom
+from sidelight.config import CaptureSettings, MemorySecretStore, ProviderSettings, Settings
+from sidelight.geometry import Rect
+from sidelight.llm.base import ChatProvider
+from sidelight.platform.uia import FieldInfo, PlaceSpec, PlaceTarget, UIAutomationService
+from sidelight.platform.win32 import SavedWindow, WindowInfo
+from sidelight.ui.chat_view import MessageWidget
+from sidelight.ui.guide import Guide, GuideSource, bar_origin, curve, edge_point, guide_path, preview_text
+from sidelight.ui.markdown_render import action_href
+from sidelight.ui.pickers import ALL_WINDOWS, ROOM_ALWAYS, ROOM_NO, ROOM_ONCE
 
 
 def done(value) -> Future:
@@ -310,7 +310,7 @@ def test_finished_replies_offer_show_where(qtbot):
     with qtbot.waitSignal(message.place_requested) as blocker:
         message.place_button.click()
     assert blocker.args == [text, False]
-    note = MessageWidget("assistant", "Glance · filled a field")
+    note = MessageWidget("assistant", "Sidelight · filled a field")
     qtbot.addWidget(note)
     note.set_markdown("```\nx\n```", done=True)
     assert "Show where" not in note.body.toPlainText() and not note.place_button.isVisibleTo(note)
@@ -323,7 +323,7 @@ def test_links_in_the_models_text_never_start_show_where(qtbot):
     qtbot.addWidget(message)
     message.set_markdown("Read [the docs](place:0).\n\n```\nsecret\n```", done=True)
     with qtbot.assertNotEmitted(message.place_requested):
-        for forged in ("place:0", "copy:0", "glance:0000000000000000:place:0"):
+        for forged in ("place:0", "copy:0", "sidelight:0000000000000000:place:0"):
             message.body._on_anchor(QUrl(forged))
     old_key = message.body.action_key
     message.set_markdown("Read [the docs](place:0).\n\n```\nsecret\n```", done=True)  # e.g. re-rendered on a theme change
@@ -335,14 +335,14 @@ def test_links_in_the_models_text_never_start_show_where(qtbot):
 
 
 @pytest.fixture
-def glance(qtbot):
-    from glanceai.app import GlanceApp
+def sidelight(qtbot):
+    from sidelight.app import SidelightApp
 
     settings = Settings()
     settings.panel.auto_hide = False
     settings.providers["ollama"].models = ["llava"]
     settings.provider, settings.model = "ollama", "llava"
-    app = GlanceApp(settings, MemorySecretStore(), enable_hotkeys=False, enable_tray=False, persist=False)
+    app = SidelightApp(settings, MemorySecretStore(), enable_hotkeys=False, enable_tray=False, persist=False)
     qtbot.addWidget(app.panel)
     app.start()
     yield app
@@ -355,141 +355,141 @@ def located(places: list[PlaceTarget], placement: Placement, text: str = "30") -
     return LocateResult(text, placement, {place.mark: place for place in places})
 
 
-def test_show_where_needs_a_real_model(glance):
-    glance.settings.provider, glance.settings.model = "demo", "demo"
-    glance.show_where("30", exact=True)
-    assert "needs a real model" in glance.panel.content.status.text() and not glance.locator.busy
+def test_show_where_needs_a_real_model(sidelight):
+    sidelight.settings.provider, sidelight.settings.model = "demo", "demo"
+    sidelight.show_where("30", exact=True)
+    assert "needs a real model" in sidelight.panel.content.status.text() and not sidelight.locator.busy
 
 
-def test_show_where_asks_which_window_and_only_looks_there(glance, qtbot, monkeypatch):
+def test_show_where_asks_which_window_and_only_looks_there(sidelight, qtbot, monkeypatch):
     windows = [WindowInfo(11, Rect(0, 0, 800, 600), "Settings", "C", 101), WindowInfo(22, Rect(0, 0, 9, 9), "Shell", "C", 102)]
-    monkeypatch.setattr("glanceai.app.win32.top_level_windows", lambda exclude_pid=None, include_minimized=False: windows)
-    monkeypatch.setattr("glanceai.app.win32.process_name", lambda pid: {101: "settings.exe", 102: "WindowsTerminal.exe"}.get(pid, ""))
+    monkeypatch.setattr("sidelight.app.win32.top_level_windows", lambda exclude_pid=None, include_minimized=False: windows)
+    monkeypatch.setattr("sidelight.app.win32.process_name", lambda pid: {101: "settings.exe", 102: "WindowsTerminal.exe"}.get(pid, ""))
     starts = []
-    monkeypatch.setattr(glance.locator, "start", lambda text, **kwargs: starts.append((text, kwargs)) or True)
+    monkeypatch.setattr(sidelight.locator, "start", lambda text, **kwargs: starts.append((text, kwargs)) or True)
     fronted = []
-    monkeypatch.setattr("glanceai.app.win32.bring_to_front", lambda hwnd: fronted.append(hwnd) or True)
-    glance.show_where("30", exact=True)
-    picker = glance._window_picker
+    monkeypatch.setattr("sidelight.app.win32.bring_to_front", lambda hwnd: fronted.append(hwnd) or True)
+    sidelight.show_where("30", exact=True)
+    picker = sidelight._window_picker
     assert [row.value for row in picker.rows] == [11, 22, ALL_WINDOWS] and not starts
     assert (picker.rows[1].title, picker.rows[1].detail) == ("Shell", "Terminal")
     assert "takes a screenshot of the window you pick" in picker.footer.text()
     picker.rows[0].click()  # picking a window is the go-ahead
-    assert fronted == [11] and not starts  # it comes to the front first (it may be behind others), then Glance looks
+    assert fronted == [11] and not starts  # it comes to the front first (it may be behind others), then Sidelight looks
     qtbot.waitUntil(lambda: bool(starts), timeout=3000)
     assert starts[0][0] == "30" and starts[0][1]["windows"] == [11] and starts[0][1]["exact"]
-    glance._close_place()
-    glance.show_where("Set it to 31.", exact=False)
-    glance._window_picker.rows[-1].click()  # "All my screens"
+    sidelight._close_place()
+    sidelight.show_where("Set it to 31.", exact=False)
+    sidelight._window_picker.rows[-1].click()  # "All my screens"
     qtbot.waitUntil(lambda: len(starts) == 2, timeout=3000)
     assert starts[1][1]["windows"] is None and starts[1][1]["exact"] is False and fronted == [11]
-    glance._close_place()
-    glance.show_where("32", exact=True)
-    glance._window_picker.close()  # closing it is a no
+    sidelight._close_place()
+    sidelight.show_where("32", exact=True)
+    sidelight._window_picker.close()  # closing it is a no
     qtbot.wait(50)
     assert len(starts) == 2
 
 
-def test_the_place_is_shown_and_can_be_cycled_copied_and_closed(glance, monkeypatch):
+def test_the_place_is_shown_and_can_be_cycled_copied_and_closed(sidelight, monkeypatch):
     shown = []
-    monkeypatch.setattr(glance.guide, "show", lambda rect, **kwargs: shown.append((rect, kwargs)))
+    monkeypatch.setattr(sidelight.guide, "show", lambda rect, **kwargs: shown.append((rect, kwargs)))
     places = [field_place(1), field_place(2, name="Retries", rect=Rect(100, 160, 200, 24), token=6), window_place(3)]
-    glance._hold_panel(True)
-    glance._on_located(located(places, Placement([2, 1], where="the Retries box", why="It counts retries.")))
+    sidelight._hold_panel(True)
+    sidelight._on_located(located(places, Placement([2, 1], where="the Retries box", why="It counts retries.")))
     rect, options = shown[-1]
     assert rect == places[1].rect and options["where"] == "The Retries box" and options["why"] == "It counts retries."
     assert options["can_put"] and options["has_next"]
-    glance._next_place()
+    sidelight._next_place()
     rect, options = shown[-1]
     assert rect == places[0].rect and options["where"] == "Timeout (seconds) in settings" and options["why"] == ""
-    glance._copy_place()
+    sidelight._copy_place()
     assert QGuiApplication.clipboard().text() == "30"
-    glance._close_place()
-    assert glance._place is None and not glance._place_guard
+    sidelight._close_place()
+    assert sidelight._place is None and not sidelight._place_guard
 
 
-def test_unclear_text_is_copy_only(glance, monkeypatch):
+def test_unclear_text_is_copy_only(sidelight, monkeypatch):
     shown = []
-    monkeypatch.setattr(glance.guide, "show", lambda rect, **kwargs: shown.append(kwargs))
+    monkeypatch.setattr(sidelight.guide, "show", lambda rect, **kwargs: shown.append(kwargs))
     puts = []
-    monkeypatch.setattr(glance.filler, "put", lambda *args, **kwargs: puts.append(args))
-    glance._on_located(LocateResult("", Placement([1]), {1: field_place(1)}, "Either 30 or 60."))
+    monkeypatch.setattr(sidelight.filler, "put", lambda *args, **kwargs: puts.append(args))
+    sidelight._on_located(LocateResult("", Placement([1]), {1: field_place(1)}, "Either 30 or 60."))
     assert not shown[-1]["can_put"] and "Copy the reply" in shown[-1]["hint"]
-    glance._put_place()
-    glance._copy_place()
+    sidelight._put_place()
+    sidelight._copy_place()
     assert not puts and QGuiApplication.clipboard().text() == "Either 30 or 60."
-    glance._close_place()
+    sidelight._close_place()
 
 
-def test_no_place_found_explains_why(glance):
-    glance._hold_panel(True)
-    glance._on_located(located([field_place(1)], Placement([], why="Open the Settings dialog first.")))
-    assert "Open the Settings dialog first." in glance.panel.chat.messages()[-1].text and not glance._place_guard
+def test_no_place_found_explains_why(sidelight):
+    sidelight._hold_panel(True)
+    sidelight._on_located(located([field_place(1)], Placement([], why="Open the Settings dialog first.")))
+    assert "Open the Settings dialog first." in sidelight.panel.chat.messages()[-1].text and not sidelight._place_guard
 
 
-def test_put_it_here_fills_the_place(glance, qtbot, monkeypatch):
+def test_put_it_here_fills_the_place(sidelight, qtbot, monkeypatch):
     shown = []
-    monkeypatch.setattr(glance.guide, "show", lambda rect, **kwargs: shown.append(kwargs))
+    monkeypatch.setattr(sidelight.guide, "show", lambda rect, **kwargs: shown.append(kwargs))
 
     class AdoptingUIA:
         def adopt_place(self, token):
             return done(FieldInfo(point=(10, 10), name="Editor", control_type="Document", token=9))
 
-    glance.uia = AdoptingUIA()
+    sidelight.uia = AdoptingUIA()
     puts = []
-    monkeypatch.setattr(glance.filler, "put", lambda info, text, **kwargs: puts.append((info, text, kwargs)) or True)
+    monkeypatch.setattr(sidelight.filler, "put", lambda info, text, **kwargs: puts.append((info, text, kwargs)) or True)
     editor = field_place(1, control_type="Document", multiline=True, value="def main(): pass")
-    glance._on_located(located([editor], Placement([1], action="replace")))
+    sidelight._on_located(located([editor], Placement([1], action="replace")))
     assert shown[-1]["preview"] == "30"  # the user sees what will be pasted before clicking Put it here
-    glance._put_place()
+    sidelight._put_place()
     qtbot.waitUntil(lambda: bool(puts), timeout=3000)
     info, text, options = puts[0]
     assert info.token == 9 and text == "30" and options["insert"] is True and options["hwnd"] == 11  # editors: insert
 
 
-def test_a_finished_put_only_closes_its_own_guide(glance, monkeypatch):
-    monkeypatch.setattr(glance.guide, "show", lambda rect, **kwargs: None)
+def test_a_finished_put_only_closes_its_own_guide(sidelight, monkeypatch):
+    monkeypatch.setattr(sidelight.guide, "show", lambda rect, **kwargs: None)
     first = located([field_place(1)], Placement([1]))
-    glance._on_located(first)
-    glance._putting = first  # "Put it here" on the first guide…
+    sidelight._on_located(first)
+    sidelight._putting = first  # "Put it here" on the first guide…
     second = located([field_place(1, name="Retries")], Placement([1]), "3")
-    glance._hold_panel(True)
-    glance._on_located(second)  # …then the user asked about another reply before it finished
-    glance._on_filled(FillResult(FieldInfo(point=(0, 0), name="Timeout"), "30", "settings.exe", "paste", True, kind="put"))
-    assert glance._place is second and glance._place_guard and glance._putting is None
-    glance._putting = second
-    glance._on_filled(FillResult(FieldInfo(point=(0, 0), name="Retries"), "3", "settings.exe", "paste", True, kind="put"))
-    assert glance._place is None and not glance._place_guard
+    sidelight._hold_panel(True)
+    sidelight._on_located(second)  # …then the user asked about another reply before it finished
+    sidelight._on_filled(FillResult(FieldInfo(point=(0, 0), name="Timeout"), "30", "settings.exe", "paste", True, kind="put"))
+    assert sidelight._place is second and sidelight._place_guard and sidelight._putting is None
+    sidelight._putting = second
+    sidelight._on_filled(FillResult(FieldInfo(point=(0, 0), name="Retries"), "3", "settings.exe", "paste", True, kind="put"))
+    assert sidelight._place is None and not sidelight._place_guard
 
 
-def test_show_where_waits_for_a_running_fill(glance, monkeypatch):
-    monkeypatch.setattr(type(glance.filler), "busy", property(lambda self: True))
-    glance.show_where("30", exact=True)
-    assert "Still filling" in glance.panel.content.status.text() and glance._window_picker is None
+def test_show_where_waits_for_a_running_fill(sidelight, monkeypatch):
+    monkeypatch.setattr(type(sidelight.filler), "busy", property(lambda self: True))
+    sidelight.show_where("30", exact=True)
+    assert "Still filling" in sidelight.panel.content.status.text() and sidelight._window_picker is None
 
 
-def test_insert_or_replace(glance):
-    glance._place = located([], Placement([], action=""))
-    assert glance._place_inserts(field_place(1, multiline=True)) and not glance._place_inserts(field_place(1))
-    glance._place.placement.action = "insert"
-    assert glance._place_inserts(field_place(1))
-    glance._place.placement.action = "replace"
-    assert not glance._place_inserts(field_place(1, multiline=True))
-    assert glance._place_inserts(field_place(1, control_type="Document"))
+def test_insert_or_replace(sidelight):
+    sidelight._place = located([], Placement([], action=""))
+    assert sidelight._place_inserts(field_place(1, multiline=True)) and not sidelight._place_inserts(field_place(1))
+    sidelight._place.placement.action = "insert"
+    assert sidelight._place_inserts(field_place(1))
+    sidelight._place.placement.action = "replace"
+    assert not sidelight._place_inserts(field_place(1, multiline=True))
+    assert sidelight._place_inserts(field_place(1, control_type="Document"))
     template = field_place(1, control_type="Code editor", editor=True, multiline=True, value='{ "id": "" }')
-    assert not glance._place_inserts(template)  # a web page's JSON template: the model may replace it
-    assert glance._place_inserts(field_place(1, control_type="Code editor", editor=True, multiline=True, value=""))
+    assert not sidelight._place_inserts(template)  # a web page's JSON template: the model may replace it
+    assert sidelight._place_inserts(field_place(1, control_type="Code editor", editor=True, multiline=True, value=""))
 
 
-def test_replies_from_the_model_can_show_where(glance, qtbot):
-    glance.settings.provider, glance.settings.model = "demo", "demo"
-    with qtbot.waitSignal(glance.streamer.finished, timeout=10000):
-        glance.send("hello", [])
-    reply = glance.panel.chat.messages()[-1]
+def test_replies_from_the_model_can_show_where(sidelight, qtbot):
+    sidelight.settings.provider, sidelight.settings.model = "demo", "demo"
+    with qtbot.waitSignal(sidelight.streamer.finished, timeout=10000):
+        sidelight.send("hello", [])
+    reply = sidelight.panel.chat.messages()[-1]
     assert reply.placeable and reply.place_button.isVisibleTo(reply)
 
 
-# ---- making room beside Glance -------------------------------------------------------------------------------------
+# ---- making room beside Sidelight -------------------------------------------------------------------------------------
 
 
 def test_room_beside_the_panel():
@@ -502,138 +502,138 @@ def test_room_beside_the_panel():
 
 
 @pytest.fixture
-def room(glance, monkeypatch):
-    """A maximized Edge window (11) that Glance's panel covers; records what Glance does to it."""
+def room(sidelight, monkeypatch):
+    """A maximized Edge window (11) that Sidelight's panel covers; records what Sidelight does to it."""
     calls = {"made": [], "restored": [], "starts": [], "area": Rect.from_ltrb(0, 0, 1452, 1040)}
-    monkeypatch.setattr("glanceai.app.win32.bring_to_front", lambda hwnd: True)
-    monkeypatch.setattr("glanceai.app.win32.window_pid", lambda hwnd: 101)
-    monkeypatch.setattr("glanceai.app.win32.process_name", lambda pid: "msedge.exe")
-    monkeypatch.setattr(glance, "_room_for", lambda hwnd: calls["area"])
+    monkeypatch.setattr("sidelight.app.win32.bring_to_front", lambda hwnd: True)
+    monkeypatch.setattr("sidelight.app.win32.window_pid", lambda hwnd: 101)
+    monkeypatch.setattr("sidelight.app.win32.process_name", lambda pid: "msedge.exe")
+    monkeypatch.setattr(sidelight, "_room_for", lambda hwnd: calls["area"])
 
     def make_room(hwnd, area):
         calls["made"].append((hwnd, area))
         return SavedWindow(hwnd, b"", Rect(-8, -8, 1936, 1056), True, moved_to=area)
 
-    monkeypatch.setattr("glanceai.app.win32.make_room", make_room)
-    monkeypatch.setattr("glanceai.app.win32.restore_window", lambda saved: calls["restored"].append(saved.hwnd) or True)
-    monkeypatch.setattr("glanceai.app.win32.still_moved", lambda saved: True)
-    monkeypatch.setattr(glance.locator, "start", lambda text, **kwargs: calls["starts"].append((text, kwargs)) or True)
-    monkeypatch.setattr(glance.guide, "show", lambda rect, **kwargs: calls.setdefault("shown", []).append(kwargs))
+    monkeypatch.setattr("sidelight.app.win32.make_room", make_room)
+    monkeypatch.setattr("sidelight.app.win32.restore_window", lambda saved: calls["restored"].append(saved.hwnd) or True)
+    monkeypatch.setattr("sidelight.app.win32.still_moved", lambda saved: True)
+    monkeypatch.setattr(sidelight.locator, "start", lambda text, **kwargs: calls["starts"].append((text, kwargs)) or True)
+    monkeypatch.setattr(sidelight.guide, "show", lambda rect, **kwargs: calls.setdefault("shown", []).append(kwargs))
     return calls
 
 
-def ask_room(glance, qtbot, text="30", exact=True):
-    glance._room_picker = None
-    glance._locate_in(11, text, exact, None, QPoint())
-    qtbot.waitUntil(lambda: glance._room_picker is not None, timeout=3000)
-    return glance._room_picker
+def ask_room(sidelight, qtbot, text="30", exact=True):
+    sidelight._room_picker = None
+    sidelight._locate_in(11, text, exact, None, QPoint())
+    qtbot.waitUntil(lambda: sidelight._room_picker is not None, timeout=3000)
+    return sidelight._room_picker
 
 
-def banner(glance):
-    return glance.panel.content.room_banner
+def banner(sidelight):
+    return sidelight.panel.content.room_banner
 
 
-def test_a_covered_window_is_made_smaller_with_permission_until_done(glance, qtbot, room):
-    picker = ask_room(glance, qtbot)
+def test_a_covered_window_is_made_smaller_with_permission_until_done(sidelight, qtbot, room):
+    picker = ask_room(sidelight, qtbot)
     assert picker.title.text() == "Make Edge smaller?" and not room["made"] and not room["starts"]
     assert [row.value for row in picker.rows] == [ROOM_ONCE, ROOM_ALWAYS, ROOM_NO]
     assert picker.rows[0].title == "Yes, make it smaller"
     picker.rows[0].click()
     assert room["made"] == [(11, room["area"])] and not room["starts"]
-    assert banner(glance).isVisibleTo(glance.panel) and "Edge is smaller" in banner(glance).label.text()
+    assert banner(sidelight).isVisibleTo(sidelight.panel) and "Edge is smaller" in banner(sidelight).label.text()
     qtbot.waitUntil(lambda: bool(room["starts"]), timeout=3000)  # once the window has settled at its new size
-    assert room["starts"][0][1]["windows"] == [11] and glance.settings.capture.make_room == "ask"
+    assert room["starts"][0][1]["windows"] == [11] and sidelight.settings.capture.make_room == "ask"
     assert room["starts"][0][1]["model_label"]  # named in the note on the window
-    glance._on_located(located([field_place(1, hwnd=11)], Placement([1])))
-    glance.guide.closed.emit()  # ✕ on the bar: stops pointing, the window stays smaller for the task
-    assert not room["restored"] and glance._room is not None and banner(glance).isVisibleTo(glance.panel)
-    banner(glance).done.click()  # Done: back the way it was
-    assert room["restored"] == [11] and glance._room is None and not banner(glance).isVisibleTo(glance.panel)
-    assert glance.panel.content.status.text() == "Put Edge back the way it was."
+    sidelight._on_located(located([field_place(1, hwnd=11)], Placement([1])))
+    sidelight.guide.closed.emit()  # ✕ on the bar: stops pointing, the window stays smaller for the task
+    assert not room["restored"] and sidelight._room is not None and banner(sidelight).isVisibleTo(sidelight.panel)
+    banner(sidelight).done.click()  # Done: back the way it was
+    assert room["restored"] == [11] and sidelight._room is None and not banner(sidelight).isVisibleTo(sidelight.panel)
+    assert sidelight.panel.content.status.text() == "Put Edge back the way it was."
 
 
-def test_make_room_always_no_or_close(glance, qtbot, room):
-    ask_room(glance, qtbot).rows[1].click()  # Yes, and don't ask again
+def test_make_room_always_no_or_close(sidelight, qtbot, room):
+    ask_room(sidelight, qtbot).rows[1].click()  # Yes, and don't ask again
     qtbot.waitUntil(lambda: bool(room["starts"]), timeout=3000)
-    assert glance.settings.capture.make_room == "always" and len(room["made"]) == 1
-    glance._room_done()
-    glance._room_picker = None
-    glance._locate_in(11, "30", True, None, QPoint())  # from now on without asking
+    assert sidelight.settings.capture.make_room == "always" and len(room["made"]) == 1
+    sidelight._room_done()
+    sidelight._room_picker = None
+    sidelight._locate_in(11, "30", True, None, QPoint())  # from now on without asking
     qtbot.waitUntil(lambda: len(room["starts"]) == 2, timeout=3000)
-    assert glance._room_picker is None and len(room["made"]) == 2
-    glance._room_done()
-    glance.settings.capture.make_room = "ask"
-    ask_room(glance, qtbot).rows[2].click()  # No, leave it as it is
+    assert sidelight._room_picker is None and len(room["made"]) == 2
+    sidelight._room_done()
+    sidelight.settings.capture.make_room = "ask"
+    ask_room(sidelight, qtbot).rows[2].click()  # No, leave it as it is
     qtbot.waitUntil(lambda: len(room["starts"]) == 3, timeout=3000)  # looks at the window as it is
-    assert len(room["made"]) == 2 and not banner(glance).isVisibleTo(glance.panel)
-    glance._close_place()
-    ask_room(glance, qtbot).close()  # closing it is a no to the whole Show where
+    assert len(room["made"]) == 2 and not banner(sidelight).isVisibleTo(sidelight.panel)
+    sidelight._close_place()
+    ask_room(sidelight, qtbot).close()  # closing it is a no to the whole Show where
     qtbot.wait(400)
     assert len(room["starts"]) == 3 and len(room["made"]) == 2
 
 
-def test_a_window_the_panel_does_not_cover_is_left_alone(glance, qtbot, room, monkeypatch):
-    monkeypatch.setattr(glance, "_room_for", lambda hwnd: None)
-    glance._locate_in(11, "30", True, None, QPoint())
+def test_a_window_the_panel_does_not_cover_is_left_alone(sidelight, qtbot, room, monkeypatch):
+    monkeypatch.setattr(sidelight, "_room_for", lambda hwnd: None)
+    sidelight._locate_in(11, "30", True, None, QPoint())
     qtbot.waitUntil(lambda: bool(room["starts"]), timeout=3000)
-    assert glance._room_picker is None and not room["made"]
+    assert sidelight._room_picker is None and not room["made"]
 
 
-def test_the_window_stays_smaller_through_the_task_until_done(glance, qtbot, room):
-    ask_room(glance, qtbot, "Click the blue Create collection button", exact=False).rows[0].click()
+def test_the_window_stays_smaller_through_the_task_until_done(sidelight, qtbot, room):
+    ask_room(sidelight, qtbot, "Click the blue Create collection button", exact=False).rows[0].click()
     qtbot.waitUntil(lambda: bool(room["starts"]), timeout=3000)
     button = control_place(1)
-    glance._on_located(located([button], Placement([1], where="the blue Create collection button", action="click"), ""))
-    glance.guide.target_clicked.emit()  # the user clicked the button
-    assert glance._place is None and not room["restored"]
-    glance._room_picker = None
-    glance._locate_in(11, "30", True, None, QPoint())  # the next step, in the same window: no question this time
+    sidelight._on_located(located([button], Placement([1], where="the blue Create collection button", action="click"), ""))
+    sidelight.guide.target_clicked.emit()  # the user clicked the button
+    assert sidelight._place is None and not room["restored"]
+    sidelight._room_picker = None
+    sidelight._locate_in(11, "30", True, None, QPoint())  # the next step, in the same window: no question this time
     qtbot.waitUntil(lambda: len(room["starts"]) == 2, timeout=3000)
-    assert len(room["made"]) == 1 and glance._room_picker is None
-    glance._on_located(located([field_place(1, hwnd=11)], Placement([1])))
-    glance._putting = glance._place
-    glance._on_filled(FillResult(FieldInfo(point=(0, 0), name="Timeout"), "30", "msedge.exe", "paste", True, kind="put"))
-    assert glance._place is None and not room["restored"]  # filled, and still smaller for the next step
-    glance._room_done()
+    assert len(room["made"]) == 1 and sidelight._room_picker is None
+    sidelight._on_located(located([field_place(1, hwnd=11)], Placement([1])))
+    sidelight._putting = sidelight._place
+    sidelight._on_filled(FillResult(FieldInfo(point=(0, 0), name="Timeout"), "30", "msedge.exe", "paste", True, kind="put"))
+    assert sidelight._place is None and not room["restored"]  # filled, and still smaller for the next step
+    sidelight._room_done()
     assert room["restored"] == [11]
 
 
-def test_a_window_the_user_resized_is_left_alone(glance, room, monkeypatch):
-    glance._room = SavedWindow(11, b"", Rect(-8, -8, 1936, 1056), True, moved_to=room["area"])
-    glance.panel.show_room_banner("Edge")
-    monkeypatch.setattr("glanceai.app.win32.still_moved", lambda saved: False)  # they maximized it themselves
-    glance._watch_room()
-    assert glance._room is None and not banner(glance).isVisibleTo(glance.panel) and not room["restored"]
+def test_a_window_the_user_resized_is_left_alone(sidelight, room, monkeypatch):
+    sidelight._room = SavedWindow(11, b"", Rect(-8, -8, 1936, 1056), True, moved_to=room["area"])
+    sidelight.panel.show_room_banner("Edge")
+    monkeypatch.setattr("sidelight.app.win32.still_moved", lambda saved: False)  # they maximized it themselves
+    sidelight._watch_room()
+    assert sidelight._room is None and not banner(sidelight).isVisibleTo(sidelight.panel) and not room["restored"]
 
 
-def test_glance_never_quits_with_a_window_made_smaller(glance, room, monkeypatch):
-    glance._room = SavedWindow(11, b"", Rect(-8, -8, 1936, 1056), True, moved_to=room["area"])
-    monkeypatch.setattr("glanceai.app.QApplication.quit", lambda: None)
-    glance.quit()
+def test_sidelight_never_quits_with_a_window_made_smaller(sidelight, room, monkeypatch):
+    sidelight._room = SavedWindow(11, b"", Rect(-8, -8, 1936, 1056), True, moved_to=room["area"])
+    monkeypatch.setattr("sidelight.app.QApplication.quit", lambda: None)
+    sidelight.quit()
     assert room["restored"] == [11]
 
 
-def test_another_windows_task_puts_the_last_window_back_first(glance, qtbot, room, monkeypatch):
+def test_another_windows_task_puts_the_last_window_back_first(sidelight, qtbot, room, monkeypatch):
     order = []
-    monkeypatch.setattr("glanceai.app.win32.restore_window", lambda saved: order.append(("back", saved.hwnd)) or True)
-    monkeypatch.setattr("glanceai.app.win32.bring_to_front", lambda hwnd: order.append(("front", hwnd)) or True)
-    glance._room = SavedWindow(22, b"", Rect(-8, -8, 1936, 1056), True, moved_to=room["area"])
-    glance._locate_in(11, "30", True, None, QPoint())
-    assert order[:2] == [("back", 22), ("front", 11)] and glance._room is None
-    qtbot.waitUntil(lambda: glance._room_picker is not None, timeout=3000)  # then the question for window 11
-    glance._room_picker.close()
+    monkeypatch.setattr("sidelight.app.win32.restore_window", lambda saved: order.append(("back", saved.hwnd)) or True)
+    monkeypatch.setattr("sidelight.app.win32.bring_to_front", lambda hwnd: order.append(("front", hwnd)) or True)
+    sidelight._room = SavedWindow(22, b"", Rect(-8, -8, 1936, 1056), True, moved_to=room["area"])
+    sidelight._locate_in(11, "30", True, None, QPoint())
+    assert order[:2] == [("back", 22), ("front", 11)] and sidelight._room is None
+    qtbot.waitUntil(lambda: sidelight._room_picker is not None, timeout=3000)  # then the question for window 11
+    sidelight._room_picker.close()
 
 
-def test_the_note_on_the_window_says_what_glance_is_doing(glance, qtbot, room):
-    glance.note.show_on(Rect(0, 0, 800, 600), "Looking at Edge…")
-    assert glance.note.isVisible() and glance.note.label.text() == "Looking at Edge…"
-    glance._on_locate_progress("Asking Claude Sonnet 5 where this goes…")
-    assert glance.note.label.text().startswith("Asking Claude Sonnet 5 where this goes…")
-    glance._on_locate_failed("quota exceeded")
-    assert glance.note.isVisible() and glance.note.label.text() == "quota exceeded"  # shown for a few seconds
-    glance.note.show_on(None, "Looking at your screens…")
-    glance._on_located(located([field_place(1)], Placement([1])))
-    assert not glance.note.isVisible()  # the guide takes over
+def test_the_note_on_the_window_says_what_sidelight_is_doing(sidelight, qtbot, room):
+    sidelight.note.show_on(Rect(0, 0, 800, 600), "Looking at Edge…")
+    assert sidelight.note.isVisible() and sidelight.note.label.text() == "Looking at Edge…"
+    sidelight._on_locate_progress("Asking Claude Sonnet 5 where this goes…")
+    assert sidelight.note.label.text().startswith("Asking Claude Sonnet 5 where this goes…")
+    sidelight._on_locate_failed("quota exceeded")
+    assert sidelight.note.isVisible() and sidelight.note.label.text() == "quota exceeded"  # shown for a few seconds
+    sidelight.note.show_on(None, "Looking at your screens…")
+    sidelight._on_located(located([field_place(1)], Placement([1])))
+    assert not sidelight.note.isVisible()  # the guide takes over
 
 
 # ---- steps to click ------------------------------------------------------------------------------------------------
@@ -669,19 +669,19 @@ def test_text_to_paste_never_becomes_a_click(qtbot, screen):
     assert uia.steps == [] and result.placement.action == "" and result.text == "30"  # a code block: no controls
 
 
-def test_the_app_shows_what_to_click(glance, room):
-    glance._on_located(located([control_place(1)], Placement([1], where="the blue Create collection button", action="click"), ""))
+def test_the_app_shows_what_to_click(sidelight, room):
+    sidelight._on_located(located([control_place(1)], Placement([1], where="the blue Create collection button", action="click"), ""))
     options = room["shown"][-1]
     assert options["click"] and not options["can_put"] and options["preview"] == ""
     assert options["where"] == "The blue Create collection button" and "Click it yourself" in options["hint"]
-    assert glance.panel.content.status.text() == "Showing what to click."
+    assert sidelight.panel.content.status.text() == "Showing what to click."
 
 
 def test_a_click_here_guide_stops_once_the_control_is_clicked(qtbot, screen, monkeypatch):
     guide = Guide(geoms=lambda: [screen])
     mouse = {"state": (False, False), "at": (10, 10)}
-    monkeypatch.setattr("glanceai.ui.guide.win32.mouse_button_state", lambda: mouse["state"])
-    monkeypatch.setattr("glanceai.ui.guide.win32.cursor_pos", lambda: mouse["at"])
+    monkeypatch.setattr("sidelight.ui.guide.win32.mouse_button_state", lambda: mouse["state"])
+    monkeypatch.setattr("sidelight.ui.guide.win32.cursor_pos", lambda: mouse["at"])
 
     def mouse_does(*states):  # (down now, pressed since the last look), one per tick of the guide
         for state in states:
@@ -741,7 +741,7 @@ def test_controls_named_by_the_steps_are_listed_best_first(monkeypatch):
         Cached("", 50000, (600, 10, 30, 30)),
     ]
     root = SimpleNamespace(FindAllBuildCache=lambda scope, condition, request: Found(items))
-    monkeypatch.setattr("glanceai.platform.uia.win32.root_window_at", lambda x, y, see_through=(): 11)
+    monkeypatch.setattr("sidelight.platform.uia.win32.root_window_at", lambda x, y, see_through=(): 11)
     window = WindowInfo(11, Rect(0, 0, 1200, 800), "GeoCatalog", "Chrome_WidgetWin_1", 7)
     deadline = time.monotonic() + 5
     places = service._window_controls(window, "msedge.exe", root, ["Click the blue Create collection button"], 12, 30, deadline)
@@ -770,7 +770,7 @@ def test_a_place_the_page_rebuilt_is_found_again(monkeypatch):
         service._places[token] = SimpleNamespace()  # stale: no rect any more
         service._place_specs[token] = PlaceSpec(11, "msedge.exe", "field", 50004, name, Rect(100, 190, 300, 30))
 
-    monkeypatch.setattr("glanceai.platform.uia.win32.is_window", lambda hwnd: True)
+    monkeypatch.setattr("sidelight.platform.uia.win32.is_window", lambda hwnd: True)
     monkeypatch.setattr(service, "_window_root", lambda hwnd, app: SimpleNamespace(FindAll=find_all))
     monkeypatch.setattr(service, "_editable_condition", lambda: None)
     monkeypatch.setattr(service, "_field_state", lambda element: "editable")

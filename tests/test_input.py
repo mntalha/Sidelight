@@ -1,11 +1,11 @@
-"""Borrowing the clipboard to paste a suggestion: what can be put back, when Glance won't paste, and the restore."""
+"""Borrowing the clipboard to paste a suggestion: what can be put back, when Sidelight won't paste, and the restore."""
 
 import pytest
 from PySide6.QtCore import QByteArray, QMimeData
 from PySide6.QtGui import QClipboard, QColor, QGuiApplication, QImage
 
-from glanceai.platform import input as input_module
-from glanceai.platform.input import (
+from sidelight.platform import input as input_module
+from sidelight.platform.input import (
     NO_HISTORY_FORMAT,
     VK_A,
     VK_CONTROL,

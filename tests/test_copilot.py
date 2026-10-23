@@ -14,9 +14,9 @@ from copilot.session_events import (  # noqa: E402
     SessionIdleData,
 )
 
-from glanceai.config import MemorySecretStore, ProviderSettings, Settings  # noqa: E402
-from glanceai.llm import copilot as cp  # noqa: E402
-from glanceai.llm.copilot import (  # noqa: E402
+from sidelight.config import MemorySecretStore, ProviderSettings, Settings  # noqa: E402
+from sidelight.llm import copilot as cp  # noqa: E402
+from sidelight.llm.copilot import (  # noqa: E402
     CopilotModel,
     CopilotProvider,
     CopilotService,
@@ -27,8 +27,8 @@ from glanceai.llm.copilot import (  # noqa: E402
     flatten,
     system_message,
 )
-from glanceai.llm.registry import is_ready  # noqa: E402
-from glanceai.llm.types import ImageInput, Message, ProviderError  # noqa: E402
+from sidelight.llm.registry import is_ready  # noqa: E402
+from sidelight.llm.types import ImageInput, Message, ProviderError  # noqa: E402
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
 
@@ -143,9 +143,9 @@ def test_flatten_folds_history_into_one_prompt():
 
 
 def test_system_message_keeps_safety_and_drops_agent_sections():
-    config = system_message("Be Glance.")
+    config = system_message("Be Sidelight.")
     sections = config["sections"]
-    assert config["mode"] == "customize" and sections["identity"] == {"action": "replace", "content": "Be Glance."}
+    assert config["mode"] == "customize" and sections["identity"] == {"action": "replace", "content": "Be Sidelight."}
     assert sections["safety"] == {"action": "preserve"} and sections["tool_instructions"] == {"action": "remove"}
     assert sections["environment_context"] == {"action": "remove"}
 
@@ -161,7 +161,7 @@ def test_find_token_order(monkeypatch):
     for var in cp.TOKEN_ENV_VARS:
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(cp, "gh_cli_token", lambda: "gh-token")
-    assert find_token("saved") == ("saved", "GitHub token saved in Glance")
+    assert find_token("saved") == ("saved", "GitHub token saved in Sidelight")
     assert find_token(None) == ("gh-token", "GitHub CLI sign-in")
     monkeypatch.setenv("GH_TOKEN", "env-token")
     assert find_token(None) == ("env-token", "$GH_TOKEN")
@@ -189,12 +189,12 @@ def test_find_cli(monkeypatch, tmp_path):
 def test_chat_streams_and_configures_a_tool_less_session(fake):
     service, client = fake
     emitted: list[str] = []
-    text = chat(service, [Message("system", "Be Glance."), Message("user", "hi", [ImageInput(PNG)], key="u1")],
+    text = chat(service, [Message("system", "Be Sidelight."), Message("user", "hi", [ImageInput(PNG)], key="u1")],
                 emitted=emitted)
     assert text == "Hello" and emitted == ["Hel", "lo"]
     (options,) = client.created
     assert options["available_tools"] == [] and options["streaming"] is True and options["model"] == "m"
-    assert options["system_message"]["sections"]["identity"]["content"] == "Be Glance."
+    assert options["system_message"]["sections"]["identity"]["content"] == "Be Sidelight."
     prompt, attachments = client.sessions[0].sent[0]
     assert prompt == "hi" and attachments[0]["type"] == "blob" and attachments[0]["mimeType"] == "image/png"
 
@@ -297,12 +297,12 @@ def test_copilot_provider_settings_round_trip(tmp_path):
 
 
 @pytest.fixture
-def glance(qtbot, monkeypatch):
-    from glanceai.app import GlanceApp
+def sidelight(qtbot, monkeypatch):
+    from sidelight.app import SidelightApp
 
     settings = Settings()
     settings.panel.auto_hide = False
-    app = GlanceApp(settings, MemorySecretStore(), enable_hotkeys=False, enable_tray=False, persist=False)
+    app = SidelightApp(settings, MemorySecretStore(), enable_hotkeys=False, enable_tray=False, persist=False)
     qtbot.addWidget(app.panel)
     app.start()
     yield app
@@ -313,45 +313,45 @@ def glance(qtbot, monkeypatch):
 MODELS = [CopilotModel("auto", "Auto"), CopilotModel("claude-sonnet-5", "Claude Sonnet 5"), CopilotModel("x", "X", False)]
 
 
-def test_first_discovery_switches_from_the_demo_to_copilot(glance):
-    glance._on_copilot_models(MODELS, None)
-    assert (glance.settings.provider, glance.settings.model) == ("copilot", "claude-sonnet-5")
-    combo = glance.panel.header.model
+def test_first_discovery_switches_from_the_demo_to_copilot(sidelight):
+    sidelight._on_copilot_models(MODELS, None)
+    assert (sidelight.settings.provider, sidelight.settings.model) == ("copilot", "claude-sonnet-5")
+    combo = sidelight.panel.header.model
     labels = [combo.itemText(i) for i in range(combo.count())]
     assert "GITHUB COPILOT" in labels and "Claude Sonnet 5" in labels and "OFFLINE" in labels
     header = labels.index("GITHUB COPILOT")
     assert not combo.model().item(header).isEnabled() and combo.currentText() == "Claude Sonnet 5"
-    assert "Connected to GitHub Copilot" in glance.panel.content.status.text()
+    assert "Connected to GitHub Copilot" in sidelight.panel.content.status.text()
 
 
-def test_later_discoveries_respect_the_users_choice(glance):
-    glance._on_copilot_models(MODELS, None)
-    glance._on_model_selected("demo", "demo")
-    glance._on_copilot_models(MODELS, None)
-    assert glance.settings.provider == "demo"
-    glance._on_model_selected("copilot", "gone-model")
-    glance._on_copilot_models(MODELS, None)
-    assert glance.settings.model == "claude-sonnet-5"  # a model that disappeared falls back to the default
+def test_later_discoveries_respect_the_users_choice(sidelight):
+    sidelight._on_copilot_models(MODELS, None)
+    sidelight._on_model_selected("demo", "demo")
+    sidelight._on_copilot_models(MODELS, None)
+    assert sidelight.settings.provider == "demo"
+    sidelight._on_model_selected("copilot", "gone-model")
+    sidelight._on_copilot_models(MODELS, None)
+    assert sidelight.settings.model == "claude-sonnet-5"  # a model that disappeared falls back to the default
 
 
-def test_discovery_failure_is_shown_only_when_copilot_is_active(glance):
-    glance._on_copilot_models(None, ProviderError("Not signed in to GitHub Copilot."))
-    assert glance.settings.provider == "demo" and not glance.panel.content.status.isVisible()
-    glance.settings.provider = "copilot"
-    glance._on_copilot_models(None, ProviderError("Not signed in to GitHub Copilot."))
-    assert "Not signed in" in glance.panel.content.status.text()
+def test_discovery_failure_is_shown_only_when_copilot_is_active(sidelight):
+    sidelight._on_copilot_models(None, ProviderError("Not signed in to GitHub Copilot."))
+    assert sidelight.settings.provider == "demo" and not sidelight.panel.content.status.isVisible()
+    sidelight.settings.provider = "copilot"
+    sidelight._on_copilot_models(None, ProviderError("Not signed in to GitHub Copilot."))
+    assert "Not signed in" in sidelight.panel.content.status.text()
 
 
-def test_send_through_copilot_end_to_end(glance, qtbot, fake, monkeypatch, make_capture):
+def test_send_through_copilot_end_to_end(sidelight, qtbot, fake, monkeypatch, make_capture):
     service, client = fake
     monkeypatch.setattr(CopilotService, "instance", classmethod(lambda cls: service))
-    glance._on_copilot_models(MODELS, None)
-    with qtbot.waitSignal(glance.streamer.finished, timeout=10000):
-        glance.send("What is this?", [make_capture("region")])
-    user, assistant = glance.panel.chat.messages()
+    sidelight._on_copilot_models(MODELS, None)
+    with qtbot.waitSignal(sidelight.streamer.finished, timeout=10000):
+        sidelight.send("What is this?", [make_capture("region")])
+    user, assistant = sidelight.panel.chat.messages()
     assert assistant.text == "Hello" and client.created[0]["model"] == "claude-sonnet-5"
     prompt, attachments = client.sessions[0].sent[0]
     assert "[Screen capture 1: Selected region" in prompt and len(attachments) == 1
-    with qtbot.waitSignal(glance.streamer.finished, timeout=10000):
-        glance.send("And now?", [])
+    with qtbot.waitSignal(sidelight.streamer.finished, timeout=10000):
+        sidelight.send("And now?", [])
     assert len(client.created) == 1 and client.sessions[0].sent[1][0] == "And now?"

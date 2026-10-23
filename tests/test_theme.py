@@ -1,11 +1,20 @@
 import pytest
 
-from glanceai.config import MemorySecretStore, PanelSettings, Settings
-from glanceai.ui.chat_view import MessageWidget
-from glanceai.ui.markdown_render import render_markdown
-from glanceai.ui.panel import GlancePanel
-from glanceai.ui.settings_dialog import SettingsDialog
-from glanceai.ui.theme import DARK, LIGHT, PALETTE, THEMES, document_css, resolve_theme, set_theme, stylesheet
+from sidelight.config import MemorySecretStore, PanelSettings, Settings
+from sidelight.ui.chat_view import MessageWidget
+from sidelight.ui.markdown_render import render_markdown
+from sidelight.ui.panel import SidelightPanel
+from sidelight.ui.settings_dialog import SettingsDialog
+from sidelight.ui.theme import (
+    DARK,
+    LIGHT,
+    PALETTE,
+    THEMES,
+    document_css,
+    resolve_theme,
+    set_theme,
+    stylesheet,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -36,21 +45,21 @@ def test_code_highlighting_follows_theme():
 
 
 def test_panel_apply_theme_retints_icons_and_rerenders(qtbot):
-    panel = GlancePanel(PanelSettings())
+    panel = SidelightPanel(PanelSettings())
     qtbot.addWidget(panel)
     message = MessageWidget("assistant", "Model")
     message.set_markdown("Hello `code`", done=True)
     panel.chat.add_message(message)
     settings_button = panel.header.settings
     before = settings_button.icon().cacheKey()
-    assert settings_button.property("glanceGlyph") == "settings|text_dim|16"
+    assert settings_button.property("sidelightGlyph") == "settings|text_dim|16"
     set_theme("dark")
     panel.apply_theme()
     assert settings_button.icon().cacheKey() != before
     assert DARK.text in message.body.styleSheet()
     assert DARK.inline_code.lower() in message.body.toHtml().lower()
     panel.header.pin.setChecked(True)
-    assert panel.header.pin.property("glanceGlyph") == "unpin|text|16"
+    assert panel.header.pin.property("sidelightGlyph") == "unpin|text|16"
 
 
 def test_settings_dialog_saves_theme(qtbot):

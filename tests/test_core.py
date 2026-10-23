@@ -1,11 +1,21 @@
 import json
+import sys
+from types import SimpleNamespace
 
 import pytest
 
-from glanceai.config import MemorySecretStore, PanelSettings, Settings
-from glanceai.geometry import Rect
-from glanceai.llm.sse import iter_sse
-from glanceai.platform.hotkeys import MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, HotkeyError, parse_hotkey
+from sidelight.config import (
+    _REPLACED_DEFAULT_PROMPTS,
+    DEFAULT_SYSTEM_PROMPT,
+    MemorySecretStore,
+    PanelSettings,
+    SecretStore,
+    Settings,
+    migrate_legacy_home,
+)
+from sidelight.geometry import Rect
+from sidelight.llm.sse import iter_sse
+from sidelight.platform.hotkeys import MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, HotkeyError, parse_hotkey
 
 
 def test_rect_basics():
@@ -73,6 +83,43 @@ def test_memory_secret_store():
     assert (store.get("a"), store.get("b")) == (None, "2")
 
 
+# ---- carried over from the earlier name (GlanceAI) -----------------------------------------------------------------
+
+
+def test_the_old_settings_folder_is_taken_over_once(tmp_path, monkeypatch):
+    monkeypatch.delenv("SIDELIGHT_HOME", raising=False)
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    old = tmp_path / "GlanceAI"
+    (old / "logs").mkdir(parents=True)
+    (old / "settings.json").write_text('{"provider": "copilot", "model": "claude-opus-5.5"}', encoding="utf-8")
+    assert migrate_legacy_home() == old
+    assert not old.exists() and (tmp_path / "Sidelight" / "logs").is_dir()
+    assert (Settings.load().provider, Settings.load().model) == ("copilot", "claude-opus-5.5")
+    old.mkdir()
+    assert migrate_legacy_home() is None and old.exists()  # once Sidelight has its own folder, it keeps it
+
+
+def test_the_old_default_prompt_becomes_the_new_one_but_an_edited_one_stays():
+    (old_default,) = _REPLACED_DEFAULT_PROMPTS
+    assert old_default.startswith("You are Glance,") and "Sidelight" in DEFAULT_SYSTEM_PROMPT
+    assert Settings.from_dict({"system_prompt": old_default}).system_prompt == DEFAULT_SYSTEM_PROMPT
+    mine = old_default.replace("Be concise", "Be very concise")
+    assert Settings.from_dict({"system_prompt": mine}).system_prompt == mine
+
+
+def test_a_key_saved_under_the_old_name_moves_to_the_new_one(monkeypatch):
+    vault = {("GlanceAI", "azure"): "secret"}
+    fake = SimpleNamespace(
+        get_password=lambda service, key: vault.get((service, key)),
+        set_password=lambda service, key, value: vault.__setitem__((service, key), value),
+        delete_password=lambda service, key: vault.pop((service, key)),
+    )
+    monkeypatch.setitem(sys.modules, "keyring", fake)
+    store = SecretStore()
+    assert store.get("azure") == "secret" and vault == {("Sidelight", "azure"): "secret"}
+    assert store.get("openai") is None
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
@@ -114,7 +161,7 @@ def test_iter_sse():
 
 
 def test_uia_line_rect_hit_test():
-    from glanceai.platform.uia import _rects_contain
+    from sidelight.platform.uia import _rects_contain
 
     rects = [275.0, 296.0, 74.0, 16.0, 275.0, 334.0, 418.0, 16.0]  # two lines: [left, top, width, height] * n
     assert _rects_contain(rects, 300, 340) and _rects_contain(rects, 275, 296)

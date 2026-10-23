@@ -11,14 +11,14 @@ from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QGuiApplication, QMouseEvent
 from PySide6.QtWidgets import QApplication, QMenu
 
-from glanceai.config import MemorySecretStore, PanelSettings, Settings
-from glanceai.ui.panel import GlancePanel, screen_id, screen_label, screen_role
-from glanceai.ui.settings_dialog import SettingsDialog
+from sidelight.config import MemorySecretStore, PanelSettings, Settings
+from sidelight.ui.panel import SidelightPanel, screen_id, screen_label, screen_role
+from sidelight.ui.settings_dialog import SettingsDialog
 
 
 @pytest.fixture
 def panel(qtbot):
-    widget = GlancePanel(PanelSettings(width=420, peek=20, margin=10, auto_hide=False))
+    widget = SidelightPanel(PanelSettings(width=420, peek=20, margin=10, auto_hide=False))
     qtbot.addWidget(widget)
     widget.place_on_screen(QGuiApplication.primaryScreen())
     widget.show()
@@ -111,7 +111,7 @@ def test_destroying_the_dock_preview_keeps_screens_usable(qtbot):
 
     import shiboken6
 
-    from glanceai.ui.panel import DockPreview
+    from sidelight.ui.panel import DockPreview
 
     screen = QGuiApplication.primaryScreen()
     preview = DockPreview()
@@ -130,7 +130,7 @@ def test_display_menu_choices(panel, qtbot):
     screen = QGuiApplication.primaryScreen()
     assert actions["Follow the mouse"].isChecked() and actions["Right edge"].isChecked()
     assert screen_label(screen) in actions and not actions[screen_label(screen)].isChecked()
-    assert not actions["Show Glance on"].isEnabled() and not actions["Tip: drag the header to move Glance"].isEnabled()
+    assert not actions["Show Sidelight on"].isEnabled() and not actions["Tip: drag the header to move Sidelight"].isEnabled()
     with qtbot.waitSignal(panel.placement_changed):
         actions[screen_label(screen)].trigger()
     assert not panel.settings.follow_cursor_screen and panel.pinned_screen() is screen
@@ -171,31 +171,31 @@ def test_settings_dialog_screen_and_edge(qtbot):
 
 
 @pytest.fixture
-def glance(qtbot):
-    from glanceai.app import GlanceApp
+def sidelight(qtbot):
+    from sidelight.app import SidelightApp
 
     settings = Settings()
     settings.panel.auto_hide = False
-    app = GlanceApp(settings, MemorySecretStore(), enable_hotkeys=False, enable_tray=False, persist=False)
+    app = SidelightApp(settings, MemorySecretStore(), enable_hotkeys=False, enable_tray=False, persist=False)
     qtbot.addWidget(app.panel)
     app.start()
     yield app
     app.pointer.shutdown()
 
 
-def test_hotkey_brings_the_panel_to_the_target_screen(glance, monkeypatch):
+def test_hotkey_brings_the_panel_to_the_target_screen(sidelight, monkeypatch):
     calls = []
-    monkeypatch.setattr(glance.panel, "expand", lambda **kwargs: calls.append(kwargs))
-    monkeypatch.setattr(glance.panel, "current_screen", lambda: None)  # pretend it sits on another monitor
-    glance.toggle_panel()
+    monkeypatch.setattr(sidelight.panel, "expand", lambda **kwargs: calls.append(kwargs))
+    monkeypatch.setattr(sidelight.panel, "current_screen", lambda: None)  # pretend it sits on another monitor
+    sidelight.toggle_panel()
     assert calls == [{"screen": QGuiApplication.primaryScreen()}]
 
 
-def test_placement_change_is_saved_and_announced(glance):
-    glance.panel.move_to_screen(QGuiApplication.primaryScreen(), "left")
-    assert glance.settings.panel.side == "left" and not glance.settings.panel.follow_cursor_screen
-    assert "stays on" in glance.panel.content.status.text() and "left edge" in glance.panel.content.status.text()
-    assert glance._target_screen() is QGuiApplication.primaryScreen()
+def test_placement_change_is_saved_and_announced(sidelight):
+    sidelight.panel.move_to_screen(QGuiApplication.primaryScreen(), "left")
+    assert sidelight.settings.panel.side == "left" and not sidelight.settings.panel.follow_cursor_screen
+    assert "stays on" in sidelight.panel.content.status.text() and "left edge" in sidelight.panel.content.status.text()
+    assert sidelight._target_screen() is QGuiApplication.primaryScreen()
 
 
 # ---- several monitors (offscreen platform with three virtual screens, in a separate process) --------------------
@@ -211,16 +211,16 @@ SCREENS = {
 MULTISCREEN = textwrap.dedent(
     """
     import json, sys
-    import glanceai
+    import sidelight
     from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
     from PySide6.QtGui import QGuiApplication, QMouseEvent
     from PySide6.QtWidgets import QApplication, QMenu
-    from glanceai.config import PanelSettings
-    from glanceai.ui.panel import GlancePanel
+    from sidelight.config import PanelSettings
+    from sidelight.ui.panel import SidelightPanel
 
     app = QApplication(sys.argv[:1])
     screens = {s.name(): s for s in QGuiApplication.screens()}
-    panel = GlancePanel(PanelSettings(width=420, peek=20, margin=10, auto_hide=False))
+    panel = SidelightPanel(PanelSettings(width=420, peek=20, margin=10, auto_hide=False))
     panel.place_on_screen(screens["Center"])
     panel.show()
     out = {"primary": QGuiApplication.primaryScreen().name()}
@@ -266,7 +266,7 @@ MULTISCREEN = textwrap.dedent(
 
 def test_drag_and_menu_across_three_monitors(tmp_path):
     (tmp_path / "screens.json").write_text(json.dumps(SCREENS), encoding="utf-8")
-    env = dict(os.environ, QT_QPA_PLATFORM="offscreen:configfile=screens.json", GLANCEAI_HOME=str(tmp_path / "home"))
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen:configfile=screens.json", SIDELIGHT_HOME=str(tmp_path / "home"))
     result = subprocess.run(
         [sys.executable, "-c", MULTISCREEN], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60
     )
@@ -283,7 +283,7 @@ def test_drag_and_menu_across_three_monitors(tmp_path):
     main = out["to_main_left"]
     assert (main["screen"], main["side"]) == ("Center", "left") and main["geometry"][0] == 10
     assert out["menu"][:5] == [
-        "Show Glance on",
+        "Show Sidelight on",
         "Follow the mouse",
         "Left · left · 1280×800",
         "Center · main · 1600×900",

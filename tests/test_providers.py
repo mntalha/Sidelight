@@ -4,13 +4,13 @@ import threading
 import httpx
 import pytest
 
-from glanceai.config import MemorySecretStore, ProviderSettings, default_providers
-from glanceai.llm.anthropic import AnthropicProvider
-from glanceai.llm.base import ChatProvider
-from glanceai.llm.demo import DemoProvider
-from glanceai.llm.openai_compat import AzureOpenAIProvider, OpenAICompatibleProvider
-from glanceai.llm.registry import create_provider, is_ready, resolve_api_key
-from glanceai.llm.types import ImageInput, Message, ProviderError
+from sidelight.config import MemorySecretStore, ProviderSettings, default_providers
+from sidelight.llm.anthropic import AnthropicProvider
+from sidelight.llm.base import ChatProvider
+from sidelight.llm.demo import DemoProvider
+from sidelight.llm.openai_compat import AzureOpenAIProvider, OpenAICompatibleProvider
+from sidelight.llm.registry import create_provider, is_ready, resolve_api_key
+from sidelight.llm.types import ImageInput, Message, ProviderError
 
 PNG_640x480 = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + (640).to_bytes(4, "big") + (480).to_bytes(4, "big") + b"\x08\x02"
 KEY_VARS = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "AZURE_OPENAI_API_KEY")
@@ -142,7 +142,7 @@ def test_azure_urls_and_key_header():
 
 
 def test_azure_entra_id_token(monkeypatch):
-    monkeypatch.setattr("glanceai.llm.azure_auth.get_entra_token", lambda: "entra-token")
+    monkeypatch.setattr("sidelight.llm.azure_auth.get_entra_token", lambda: "entra-token")
 
     def handler(request):
         assert request.headers["authorization"] == "Bearer entra-token"
@@ -237,7 +237,7 @@ def test_is_ready():
 
 
 def test_placeholder_ollama_models_from_old_settings_are_dropped():
-    from glanceai.config import Settings
+    from sidelight.config import Settings
 
     old = {"providers": {"ollama": {"models": ["qwen2.5vl", "llama3.2-vision", "gemma3"]}}}
     assert Settings.from_dict(old).providers["ollama"].models == []

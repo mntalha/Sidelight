@@ -4,30 +4,36 @@ import pytest
 from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QEnterEvent, QGuiApplication, QIcon, QImage, QPainterPath
 
-from glanceai.app import GlanceApp
-from glanceai.capture.models import ScreenCapture
-from glanceai.capture.overlay import OverlayResult, RegionSelector, SelectionOverlay, WindowSnap, mask_outside
-from glanceai.capture.screens import ScreenGeom
-from glanceai.chat.streamer import ChatStreamer
-from glanceai.config import CaptureSettings, MemorySecretStore, PanelSettings, ProviderSettings, Settings
-from glanceai.geometry import Rect
-from glanceai.llm.base import ChatProvider
-from glanceai.llm.demo import DemoProvider
-from glanceai.llm.types import Message, ProviderError
-from glanceai.platform.win32 import WindowInfo
-from glanceai.single_instance import SingleInstance
-from glanceai.ui.chat_view import CaptureThumb, ChatView, MarkdownView, MessageWidget
-from glanceai.ui.composer import Composer
-from glanceai.ui.panel import GlancePanel
-from glanceai.ui.settings_dialog import SettingsDialog
-from glanceai.ui.theme import stylesheet
+from sidelight.app import SidelightApp
+from sidelight.capture.models import ScreenCapture
+from sidelight.capture.overlay import (
+    OverlayResult,
+    RegionSelector,
+    SelectionOverlay,
+    WindowSnap,
+    mask_outside,
+)
+from sidelight.capture.screens import ScreenGeom
+from sidelight.chat.streamer import ChatStreamer
+from sidelight.config import CaptureSettings, MemorySecretStore, PanelSettings, ProviderSettings, Settings
+from sidelight.geometry import Rect
+from sidelight.llm.base import ChatProvider
+from sidelight.llm.demo import DemoProvider
+from sidelight.llm.types import Message, ProviderError
+from sidelight.platform.win32 import WindowInfo
+from sidelight.single_instance import SingleInstance
+from sidelight.ui.chat_view import CaptureThumb, ChatView, MarkdownView, MessageWidget
+from sidelight.ui.composer import Composer
+from sidelight.ui.panel import SidelightPanel
+from sidelight.ui.settings_dialog import SettingsDialog
+from sidelight.ui.theme import stylesheet
 
 # ---- panel ----------------------------------------------------------------------------------------------------------
 
 
 @pytest.fixture
 def panel(qtbot):
-    widget = GlancePanel(PanelSettings(width=420, peek=20, margin=10, auto_hide_delay_ms=300))
+    widget = SidelightPanel(PanelSettings(width=420, peek=20, margin=10, auto_hide_delay_ms=300))
     qtbot.addWidget(widget)
     widget.place_on_screen(QGuiApplication.primaryScreen())
     widget.show()
@@ -273,8 +279,8 @@ def test_mask_outside_keeps_only_the_traced_area(qapp):
 
 @pytest.fixture
 def selector(qtbot, monkeypatch):
-    monkeypatch.setattr("glanceai.platform.win32.top_level_windows", lambda exclude_pid=None: [])
-    monkeypatch.setattr("glanceai.capture.overlay.grab_screen", lambda geom: _filled(geom))
+    monkeypatch.setattr("sidelight.platform.win32.top_level_windows", lambda exclude_pid=None: [])
+    monkeypatch.setattr("sidelight.capture.overlay.grab_screen", lambda geom: _filled(geom))
     settings = CaptureSettings(max_image_side=100, snip_mode="freeform", auto_send=True)
     region = RegionSelector(lambda: settings)
     yield region
@@ -346,16 +352,16 @@ def test_the_x_at_the_far_right_asks_to_quit_and_turns_white_on_red_under_the_mo
     header, button = panel.header, panel.header.quit
     layout = header.layout()
     assert layout.itemAt(layout.count() - 1).widget() is button  # where a window's close button is
-    assert button.toolTip() == button.accessibleName() == "Quit Glance"
+    assert button.toolTip() == button.accessibleName() == "Quit Sidelight"
     with qtbot.waitSignal(panel.quit_requested):
         button.click()
     icons = []
-    monkeypatch.setattr("glanceai.ui.panel.glyph_icon", lambda name, color, size: icons.append((name, color)) or QIcon())
+    monkeypatch.setattr("sidelight.ui.panel.glyph_icon", lambda name, color, size: icons.append((name, color)) or QIcon())
     QGuiApplication.sendEvent(button, QEnterEvent(QPointF(4, 4), QPointF(4, 4), QPointF(4, 4)))
     assert icons == [("close", "#ffffff")]
     assert "QToolButton#QuitButton:hover { background-color: #c42b1c; }" in stylesheet()
     QGuiApplication.sendEvent(button, QEvent(QEvent.Type.Leave))
-    assert button.property("glanceGlyph") == "close|text_dim|16"  # back to the panel's grey
+    assert button.property("sidelightGlyph") == "close|text_dim|16"  # back to the panel's grey
 
 
 # ---- streaming -------------------------------------------------------------------------------------------------------
@@ -407,7 +413,7 @@ def test_settings_dialog_saves_provider_and_key(qtbot):
 
 
 def test_single_instance_forwards_to_first(qtbot):
-    name = f"glanceai-test-{uuid.uuid4().hex}"
+    name = f"sidelight-test-{uuid.uuid4().hex}"
     first = SingleInstance(name)
     assert first.acquire()
     with qtbot.waitSignal(first.message_received, timeout=5000) as blocker:
@@ -419,12 +425,12 @@ def test_single_instance_forwards_to_first(qtbot):
 
 
 @pytest.fixture
-def glance(qtbot, monkeypatch):
+def sidelight(qtbot, monkeypatch):
     for var in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "AZURE_OPENAI_API_KEY"):
         monkeypatch.delenv(var, raising=False)
     settings = Settings()
     settings.panel.auto_hide = False
-    app = GlanceApp(settings, MemorySecretStore(), enable_hotkeys=False, enable_tray=False, persist=False)
+    app = SidelightApp(settings, MemorySecretStore(), enable_hotkeys=False, enable_tray=False, persist=False)
     qtbot.addWidget(app.panel)
     app.start()
     yield app
@@ -432,79 +438,79 @@ def glance(qtbot, monkeypatch):
     app.pointer.shutdown()
 
 
-def test_send_with_demo_model(glance, qtbot, make_capture):
-    with qtbot.waitSignal(glance.streamer.finished, timeout=10000):
-        glance.send("What is this?", [make_capture("region", app="Code.exe")])
-    user, assistant = glance.panel.chat.messages()
+def test_send_with_demo_model(sidelight, qtbot, make_capture):
+    with qtbot.waitSignal(sidelight.streamer.finished, timeout=10000):
+        sidelight.send("What is this?", [make_capture("region", app="Code.exe")])
+    user, assistant = sidelight.panel.chat.messages()
     assert user.text == "What is this?" and "Offline demo" in assistant.text
-    assert [turn.role for turn in glance.session.turns] == ["user", "assistant"]
-    assert not glance.panel.composer._busy
-    glance.new_chat()
-    assert glance.panel.chat.messages() == [] and glance.session.turns == []
+    assert [turn.role for turn in sidelight.session.turns] == ["user", "assistant"]
+    assert not sidelight.panel.composer._busy
+    sidelight.new_chat()
+    assert sidelight.panel.chat.messages() == [] and sidelight.session.turns == []
 
 
-def test_send_without_api_key_keeps_message(glance, make_capture):
-    glance.settings.provider, glance.settings.model = "openai", "gpt-4.1"
+def test_send_without_api_key_keeps_message(sidelight, make_capture):
+    sidelight.settings.provider, sidelight.settings.model = "openai", "gpt-4.1"
     capture = make_capture()
-    glance.send("hello", [capture])
-    assert glance.panel.chat.messages() == [] and glance.session.turns == []
-    assert glance.panel.composer.input.toPlainText() == "hello" and glance.panel.composer.captures() == [capture]
-    assert "needs an API key" in glance.panel.content.status.text()
+    sidelight.send("hello", [capture])
+    assert sidelight.panel.chat.messages() == [] and sidelight.session.turns == []
+    assert sidelight.panel.composer.input.toPlainText() == "hello" and sidelight.panel.composer.captures() == [capture]
+    assert "needs an API key" in sidelight.panel.content.status.text()
 
 
-def test_model_menu_lists_ready_providers(glance):
-    combo = glance.panel.header.model
+def test_model_menu_lists_ready_providers(sidelight):
+    combo = sidelight.panel.header.model
     labels = [combo.itemText(i) for i in range(combo.count())]
     assert "Offline demo" in labels and not any("Ollama" in label for label in labels)  # nothing fetched yet
     assert not any("OpenAI" in label and "compatible" not in label for label in labels)
-    glance.settings.providers["ollama"].models = ["qwen2.5vl"]  # what "Fetch models" stores for installed models
-    glance.refresh_models()
+    sidelight.settings.providers["ollama"].models = ["qwen2.5vl"]  # what "Fetch models" stores for installed models
+    sidelight.refresh_models()
     labels = [combo.itemText(i) for i in range(combo.count())]
     assert "OLLAMA (LOCAL)" in labels and "qwen2.5vl · Ollama (local)" in labels
-    glance._on_model_selected("ollama", "qwen2.5vl")
-    assert (glance.settings.provider, glance.settings.model) == ("ollama", "qwen2.5vl")
+    sidelight._on_model_selected("ollama", "qwen2.5vl")
+    assert (sidelight.settings.provider, sidelight.settings.model) == ("ollama", "qwen2.5vl")
     assert combo.currentText() == "qwen2.5vl · Ollama (local)"
 
 
-def test_the_x_quits_glance_like_the_tray_menu(glance, monkeypatch):
+def test_the_x_quits_sidelight_like_the_tray_menu(sidelight, monkeypatch):
     quits, stops = [], []
-    monkeypatch.setattr("glanceai.app.QApplication.quit", lambda: quits.append(True))
-    monkeypatch.setattr(glance.hotkeys, "stop", lambda: stops.append(True))
-    glance.panel.header.quit.click()
+    monkeypatch.setattr("sidelight.app.QApplication.quit", lambda: quits.append(True))
+    monkeypatch.setattr(sidelight.hotkeys, "stop", lambda: stops.append(True))
+    sidelight.panel.header.quit.click()
     assert quits == [True] and stops == [True]  # the hotkeys are let go, then the app ends
 
 
-def test_capture_without_ask_instantly_is_attached(glance, make_capture):
-    glance.panel.collapse()
+def test_capture_without_ask_instantly_is_attached(sidelight, make_capture):
+    sidelight.panel.collapse()
     capture = make_capture("element", app="Code.exe")
-    glance.panel.begin_capture()
-    glance._on_region_captured(capture, False)
-    assert glance.panel.composer.captures() == [capture] and not glance.panel.is_collapsed
-    assert glance.panel._capture_guard == 0 and glance.session.turns == []
+    sidelight.panel.begin_capture()
+    sidelight._on_region_captured(capture, False)
+    assert sidelight.panel.composer.captures() == [capture] and not sidelight.panel.is_collapsed
+    assert sidelight.panel._capture_guard == 0 and sidelight.session.turns == []
 
 
-def test_capture_with_ask_instantly_goes_to_the_agent(glance, qtbot, make_capture):
-    glance.panel.composer.input.setPlainText("what is this error?")
+def test_capture_with_ask_instantly_goes_to_the_agent(sidelight, qtbot, make_capture):
+    sidelight.panel.composer.input.setPlainText("what is this error?")
     capture = make_capture("region")
-    glance.panel.begin_capture()
-    with qtbot.waitSignal(glance.streamer.finished, timeout=10000):
-        glance._on_region_captured(capture, True)
-    user, assistant = glance.panel.chat.messages()
-    turn = glance.session.turns[0]
+    sidelight.panel.begin_capture()
+    with qtbot.waitSignal(sidelight.streamer.finished, timeout=10000):
+        sidelight._on_region_captured(capture, True)
+    user, assistant = sidelight.panel.chat.messages()
+    turn = sidelight.session.turns[0]
     assert turn.captures == [capture] and turn.text == "what is this error?"
-    assert glance.panel.composer.captures() == [] and "Offline demo" in assistant.text
+    assert sidelight.panel.composer.captures() == [] and "Offline demo" in assistant.text
 
 
-def test_point_capture_follows_the_ask_setting(glance, make_capture):
-    glance.settings.capture.auto_send = False
-    glance.panel.begin_capture()
-    glance._on_point_captured(make_capture("element"))
-    assert len(glance.panel.composer.captures()) == 1 and glance.session.turns == []
+def test_point_capture_follows_the_ask_setting(sidelight, make_capture):
+    sidelight.settings.capture.auto_send = False
+    sidelight.panel.begin_capture()
+    sidelight._on_point_captured(make_capture("element"))
+    assert len(sidelight.panel.composer.captures()) == 1 and sidelight.session.turns == []
 
 
-def test_screenshot_preferences_are_remembered(glance):
-    glance._on_snip_preferences("window", False)
-    assert (glance.settings.capture.snip_mode, glance.settings.capture.auto_send) == ("window", False)
+def test_screenshot_preferences_are_remembered(sidelight):
+    sidelight._on_snip_preferences("window", False)
+    assert (sidelight.settings.capture.snip_mode, sidelight.settings.capture.auto_send) == ("window", False)
 
 
 def test_settings_dialog_saves_ask_instantly(qtbot):
@@ -517,8 +523,8 @@ def test_settings_dialog_saves_ask_instantly(qtbot):
 
 
 def test_screenshots_are_attached_not_sent_by_default(qtbot, monkeypatch):
-    monkeypatch.setattr("glanceai.platform.win32.top_level_windows", lambda exclude_pid=None: [])
-    monkeypatch.setattr("glanceai.capture.overlay.grab_screen", lambda geom: _filled(geom))
+    monkeypatch.setattr("sidelight.platform.win32.top_level_windows", lambda exclude_pid=None: [])
+    monkeypatch.setattr("sidelight.capture.overlay.grab_screen", lambda geom: _filled(geom))
     assert CaptureSettings().auto_send is False
     selector = RegionSelector(lambda: CaptureSettings())
     selector.start()
@@ -528,14 +534,14 @@ def test_screenshots_are_attached_not_sent_by_default(qtbot, monkeypatch):
     assert blocker.args[1] is False
 
 
-def test_attached_capture_waits_for_the_user(glance, make_capture):
-    glance.panel.begin_capture()
-    glance._on_region_captured(make_capture("region"), glance.settings.capture.auto_send)
-    glance.panel.begin_capture()
-    glance._on_region_captured(make_capture("freeform"), glance.settings.capture.auto_send)
-    assert len(glance.panel.composer.captures()) == 2 and glance.session.turns == []
-    assert "Screenshot added" in glance.panel.content.status.text()
-    assert not glance.streamer.busy
+def test_attached_capture_waits_for_the_user(sidelight, make_capture):
+    sidelight.panel.begin_capture()
+    sidelight._on_region_captured(make_capture("region"), sidelight.settings.capture.auto_send)
+    sidelight.panel.begin_capture()
+    sidelight._on_region_captured(make_capture("freeform"), sidelight.settings.capture.auto_send)
+    assert len(sidelight.panel.composer.captures()) == 2 and sidelight.session.turns == []
+    assert "Screenshot added" in sidelight.panel.content.status.text()
+    assert not sidelight.streamer.busy
 
 
 def test_composer_accepts_dropped_image_files(qtbot, tmp_path):
