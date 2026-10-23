@@ -129,6 +129,7 @@ class GlanceApp(QObject):
         p.stop_requested.connect(self.streamer.cancel)
         p.region_requested.connect(self.capture_region)
         p.new_chat_requested.connect(self.new_chat)
+        p.quit_requested.connect(self.quit)
         p.settings_requested.connect(self.open_settings)
         p.model_selected.connect(self._on_model_selected)
         p.placement_changed.connect(self._on_placement_changed)

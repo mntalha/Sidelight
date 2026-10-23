@@ -1,8 +1,8 @@
 import uuid
 
 import pytest
-from PySide6.QtCore import QMimeData, QPoint, QPointF, QRect, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainterPath
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRect, QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QEnterEvent, QGuiApplication, QIcon, QImage, QPainterPath
 
 from glanceai.app import GlanceApp
 from glanceai.capture.models import ScreenCapture
@@ -20,6 +20,7 @@ from glanceai.ui.chat_view import CaptureThumb, ChatView, MarkdownView, MessageW
 from glanceai.ui.composer import Composer
 from glanceai.ui.panel import GlancePanel
 from glanceai.ui.settings_dialog import SettingsDialog
+from glanceai.ui.theme import stylesheet
 
 # ---- panel ----------------------------------------------------------------------------------------------------------
 
@@ -341,6 +342,22 @@ def test_header_camera_starts_a_screenshot_and_the_handle_only_toggles(panel, qt
     assert not hasattr(panel.composer, "region_button")  # one screenshot button: the one in the header
 
 
+def test_the_x_at_the_far_right_asks_to_quit_and_turns_white_on_red_under_the_mouse(panel, qtbot, monkeypatch):
+    header, button = panel.header, panel.header.quit
+    layout = header.layout()
+    assert layout.itemAt(layout.count() - 1).widget() is button  # where a window's close button is
+    assert button.toolTip() == button.accessibleName() == "Quit Glance"
+    with qtbot.waitSignal(panel.quit_requested):
+        button.click()
+    icons = []
+    monkeypatch.setattr("glanceai.ui.panel.glyph_icon", lambda name, color, size: icons.append((name, color)) or QIcon())
+    QGuiApplication.sendEvent(button, QEnterEvent(QPointF(4, 4), QPointF(4, 4), QPointF(4, 4)))
+    assert icons == [("close", "#ffffff")]
+    assert "QToolButton#QuitButton:hover { background-color: #c42b1c; }" in stylesheet()
+    QGuiApplication.sendEvent(button, QEvent(QEvent.Type.Leave))
+    assert button.property("glanceGlyph") == "close|text_dim|16"  # back to the panel's grey
+
+
 # ---- streaming -------------------------------------------------------------------------------------------------------
 
 
@@ -447,6 +464,14 @@ def test_model_menu_lists_ready_providers(glance):
     glance._on_model_selected("ollama", "qwen2.5vl")
     assert (glance.settings.provider, glance.settings.model) == ("ollama", "qwen2.5vl")
     assert combo.currentText() == "qwen2.5vl · Ollama (local)"
+
+
+def test_the_x_quits_glance_like_the_tray_menu(glance, monkeypatch):
+    quits, stops = [], []
+    monkeypatch.setattr("glanceai.app.QApplication.quit", lambda: quits.append(True))
+    monkeypatch.setattr(glance.hotkeys, "stop", lambda: stops.append(True))
+    glance.panel.header.quit.click()
+    assert quits == [True] and stops == [True]  # the hotkeys are let go, then the app ends
 
 
 def test_capture_without_ask_instantly_is_attached(glance, make_capture):

@@ -9,6 +9,8 @@ from PySide6.QtGui import QFont, QFontDatabase
 
 RGBA = tuple[int, int, int, int]
 MONO_CSS = "'Cascadia Mono', 'Cascadia Code', Consolas, 'Courier New', monospace"
+# The quit button looks like a window's close button under the mouse, in both themes (Windows' own colours).
+QUIT_HOVER_BG, QUIT_PRESSED_BG, QUIT_HOVER_GLYPH = "#c42b1c", "#a52618", "#ffffff"
 
 
 @dataclass(frozen=True)
@@ -203,6 +205,8 @@ QToolButton#SendButton {{ background-color: {p.accent}; border-radius: 8px; padd
 QToolButton#SendButton:hover {{ background-color: {p.accent_hover}; }}
 QToolButton#SendButton[busy="true"] {{ background-color: {p.surface_hi}; border: 1px solid {p.border}; }}
 QToolButton#ChipClose {{ padding: 1px; border-radius: 4px; }}
+QToolButton#QuitButton:hover {{ background-color: {QUIT_HOVER_BG}; }}
+QToolButton#QuitButton:pressed {{ background-color: {QUIT_PRESSED_BG}; }}
 QComboBox#ModelCombo {{ background-color: {p.subtle_bg}; border: 1px solid transparent;
     border-radius: 6px; padding: 3px 8px; color: {p.text}; }}
 QComboBox#ModelCombo:hover {{ border-color: {p.border}; }}

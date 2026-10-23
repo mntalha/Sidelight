@@ -59,8 +59,8 @@ from glanceai.config import PanelSettings
 from glanceai.platform import win32
 from glanceai.ui.chat_view import ChatView
 from glanceai.ui.composer import Composer
-from glanceai.ui.icons import logo_pixmap, refresh_glyphs, set_glyph
-from glanceai.ui.theme import PALETTE
+from glanceai.ui.icons import glyph_icon, logo_pixmap, refresh_glyphs, set_glyph
+from glanceai.ui.theme import PALETTE, QUIT_HOVER_GLYPH
 
 log = logging.getLogger(__name__)
 
@@ -128,6 +128,26 @@ def _tool_button(glyph: str, tooltip: str, *, checkable: bool = False) -> QToolB
     button.setCheckable(checkable)
     button.setAutoRaise(True)
     return button
+
+
+class QuitButton(QToolButton):
+    """The ✕ that quits Glance: red with a white ✕ under the mouse, like a window's close button."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("QuitButton")
+        self.setToolTip("Quit Glance")
+        self.setAccessibleName("Quit Glance")
+        self.setAutoRaise(True)
+        set_glyph(self, "close", "text_dim", 16)
+
+    def enterEvent(self, event) -> None:
+        self.setIcon(glyph_icon("close", QUIT_HOVER_GLYPH, 16))
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        set_glyph(self, "close", "text_dim", 16)
+        super().leaveEvent(event)
 
 
 class DockPreview(QWidget):
@@ -335,6 +355,9 @@ class Header(QWidget):
         self.collapse = _tool_button("chevron_right", "Tuck away (Esc)")
         for button in (self.snip, self.displays, self.pin, self.new_chat, self.settings, self.collapse):
             layout.addWidget(button)
+        self.quit = QuitButton()
+        layout.addSpacing(2)
+        layout.addWidget(self.quit)
 
 
 class PanelContent(QWidget):
@@ -389,6 +412,7 @@ class GlancePanel(QWidget):
     stop_requested = Signal()
     region_requested = Signal()
     new_chat_requested = Signal()
+    quit_requested = Signal()
     settings_requested = Signal()
     model_selected = Signal(str, str)
     placement_changed = Signal()  # screen, edge or follow-the-mouse choice changed (the app saves it)
@@ -443,6 +467,7 @@ class GlancePanel(QWidget):
         self.header.pin.toggled.connect(self._on_pin_toggled)
         self.header.new_chat.clicked.connect(self.new_chat_requested)
         self.header.settings.clicked.connect(self.settings_requested)
+        self.header.quit.clicked.connect(self.quit_requested)
         self.header.model.activated.connect(self._on_model_activated)
         self.display_menu = QMenu(self)
         self.display_menu.aboutToShow.connect(lambda: self.build_display_menu(self.display_menu))

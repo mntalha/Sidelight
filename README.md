@@ -84,7 +84,8 @@ bring it back.
   image files from File Explorer onto the input.
 - **Translucent, out of the way.** The panel stays on top, fades when you work elsewhere, slides to a slim handle
   after a short delay and comes back on click or <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd>. A dot on the handle pulses while
-  an answer streams and stays lit when an unread reply arrives. Pin the panel to keep it open.
+  an answer streams and stays lit when an unread reply arrives. Pin the panel to keep it open. The ✕ at the top right
+  quits Glance (so does **Quit Glance** in the tray menu); the arrow next to it only tucks the panel away.
 - **Any monitor, either edge.** Drag the panel by its header (or its tucked-away handle) to another monitor and
   drop it on the left or right half to dock it to that edge, or pick a screen from the two-monitor button in the
   header. See [Multiple monitors](#multiple-monitors).
