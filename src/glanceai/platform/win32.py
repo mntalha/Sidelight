@@ -10,6 +10,7 @@ import ctypes
 import logging
 import os
 import sys
+from collections.abc import Collection
 from ctypes import wintypes as wt
 from dataclasses import dataclass
 
@@ -27,6 +28,8 @@ LWA_ALPHA = 0x2
 DWMWA_EXTENDED_FRAME_BOUNDS = 9
 DWMWA_CLOAKED = 14
 GA_ROOT = 2
+GW_HWNDNEXT = 2
+SW_RESTORE = 9
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 WDA_NONE = 0x00
 WDA_EXCLUDEFROMCAPTURE = 0x11
@@ -93,6 +96,8 @@ if IS_WINDOWS:
         ctypes.POINTER(wt.DWORD),
     )
     _sig(user32.WindowFromPoint, wt.HWND, wt.POINT)
+    _sig(user32.GetWindow, wt.HWND, wt.HWND, wt.UINT)
+    _sig(user32.ShowWindow, wt.BOOL, wt.HWND, ctypes.c_int)
     _sig(user32.IsWindow, wt.BOOL, wt.HWND)
     _sig(user32.GetAncestor, wt.HWND, wt.HWND, wt.UINT)
     _sig(user32.GetForegroundWindow, wt.HWND)
@@ -261,13 +266,30 @@ def top_level_windows(exclude_pid: int | None = None, include_minimized: bool = 
     return result
 
 
-def root_window_at(x: int, y: int) -> int:
+def root_window_at(x: int, y: int, see_through: Collection[int] = ()) -> int:
+    """The top-level window at (x, y). Windows in ``see_through`` (e.g. Glance's own overlays) are looked through."""
     if not IS_WINDOWS:
         return 0
     hwnd = user32.WindowFromPoint(wt.POINT(x, y))
     if not hwnd:
         return 0
-    return int(user32.GetAncestor(hwnd, GA_ROOT) or hwnd)
+    root = int(user32.GetAncestor(hwnd, GA_ROOT) or hwnd)
+    if root not in see_through:
+        return root
+    below = user32.GetWindow(root, GW_HWNDNEXT)  # down the z-order: the first window shown at that point
+    while below:
+        if (
+            int(below) not in see_through
+            and user32.IsWindowVisible(below)
+            and not user32.IsIconic(below)
+            and not is_cloaked(below)
+            and not _is_invisible_overlay(below)
+        ):
+            rect = window_rect(below)
+            if rect is not None and rect.contains(x, y):
+                return int(below)
+        below = user32.GetWindow(below, GW_HWNDNEXT)
+    return 0
 
 
 def root_of(hwnd: int) -> int:
@@ -306,6 +328,15 @@ def force_foreground(hwnd: int) -> bool:
     finally:
         if attached:
             user32.AttachThreadInput(this_thread, fg_thread, False)
+
+
+def bring_to_front(hwnd: int) -> bool:
+    """Show a window in front of the others: restored if it's minimized, then made the foreground window."""
+    if not IS_WINDOWS or not hwnd or not user32.IsWindow(hwnd):
+        return False
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, SW_RESTORE)
+    return force_foreground(hwnd)
 
 
 def set_capture_excluded(hwnd: int, excluded: bool) -> bool:

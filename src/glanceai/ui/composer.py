@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QScrollArea,
+    QSizePolicy,
     QTextEdit,
     QToolButton,
     QVBoxLayout,
@@ -22,6 +23,7 @@ from glanceai.capture.models import ScreenCapture, WebPage
 from glanceai.capture.screens import encode_png
 from glanceai.ui.chat_view import CaptureThumb
 from glanceai.ui.icons import set_glyph
+from glanceai.ui.mic_picker import MicMonitor, MicPicker, draw_level_bars
 from glanceai.ui.theme import PALETTE
 
 MAX_INPUT_LINES = 8
@@ -80,12 +82,11 @@ class CaptureChip(QFrame):
 class LevelMeter(QWidget):
     """Five little bars that move with the microphone level while dictating."""
 
-    SHAPE = (0.45, 0.75, 1.0, 0.75, 0.45)
-
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, color_role: str = "danger") -> None:
         super().__init__(parent)
         self.setFixedSize(26, 18)
         self.level = 0.0
+        self.color_role = color_role
 
     def set_level(self, level: float) -> None:
         self.level = max(float(level), self.level * 0.7)  # quick attack, gentle decay
@@ -94,13 +95,22 @@ class LevelMeter(QWidget):
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(Qt.PenStyle.NoPen)
-        color = QColor(PALETTE.danger)
-        height = float(self.height())
-        for index, weight in enumerate(self.SHAPE):
-            bar = max(3.0, height * min(1.0, 0.15 + self.level * weight))
-            painter.setBrush(color)
-            painter.drawRoundedRect(QRectF(index * 5 + 1, (height - bar) / 2, 3, bar), 1.5, 1.5)
+        draw_level_bars(painter, QRectF(self.rect()), self.level, QColor(getattr(PALETTE, self.color_role)))
+
+
+class ElidedLabel(QLabel):
+    """One line that ends in "…" when it doesn't fit, instead of being cut off; ``text()`` stays the full text."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        rect = self.contentsRect()
+        text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, rect.width())
+        alignment = int(self.alignment()) | int(Qt.AlignmentFlag.AlignVCenter)
+        self.style().drawItemText(painter, rect, alignment, self.palette(), self.isEnabled(), text, self.foregroundRole())
 
 
 class InputBox(QTextEdit):
@@ -173,9 +183,11 @@ class InputBox(QTextEdit):
 class Composer(QFrame):
     send_requested = Signal(str, list)  # text, [ScreenCapture | WebPage]
     stop_requested = Signal()
-    region_requested = Signal()
+    fill_requested = Signal()  # the Fill button: click a text box, the model fills it
     page_requested = Signal()
     dictate_requested = Signal()
+    microphone_chosen = Signal(str)  # a microphone's name ("" = the Windows default)
+    voice_settings_requested = Signal()
     escape_pressed = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -187,6 +199,9 @@ class Composer(QFrame):
         self._dictate_key = ""
         self.dictation_state = "idle"
         self.max_image_side = 1600
+        self.microphone = ""  # for dictation; "" is the Windows default
+        self._mic_monitor: MicMonitor | None = None  # made on first use
+        self._mic_picker: MicPicker | None = None  # the open picker
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 6)
@@ -218,27 +233,35 @@ class Composer(QFrame):
 
         bar = QHBoxLayout()
         bar.setSpacing(2)
-        self.region_button = QToolButton()
-        set_glyph(self.region_button, "camera", "text_dim", 16)
-        self.region_button.clicked.connect(self.region_requested)
-        bar.addWidget(self.region_button)
+        self.fill_button = QToolButton()
+        set_glyph(self.fill_button, "fill", "text_dim", 16)
+        self.fill_button.setToolTip("Fill a text box: click the box next, and the model writes what belongs there")
+        self.fill_button.clicked.connect(self.fill_requested)
+        bar.addWidget(self.fill_button)
         self.page_button = QToolButton()
         set_glyph(self.page_button, "globe", "text_dim", 16)
-        self.page_button.setToolTip("Read the web page you have open (adds its full text)")
+        self.page_button.setToolTip("Read a web page you have open (adds its full text): you pick which one")
         self.page_button.clicked.connect(self.page_requested)
         bar.addWidget(self.page_button)
         self.mic_button = QToolButton()
         set_glyph(self.mic_button, "mic", "text_dim", 16)
         self.mic_button.clicked.connect(self.dictate_requested)
+        self.mic_button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.mic_button.customContextMenuRequested.connect(lambda _pos: self.toggle_mic_picker())
         bar.addWidget(self.mic_button)
+        self.mic_menu_button = QToolButton()  # with the mic, a split button: the arrow picks the microphone
+        set_glyph(self.mic_menu_button, "chevron_down", "text_dim", 10)
+        self.mic_menu_button.setIconSize(QSize(10, 10))
+        self.mic_menu_button.setFixedWidth(16)
+        self.mic_menu_button.clicked.connect(self.toggle_mic_picker)
+        bar.addWidget(self.mic_menu_button)
         self.level_meter = LevelMeter()
         self.level_meter.setVisible(False)
         bar.addWidget(self.level_meter)
         bar.addSpacing(4)
-        self.hint = QLabel()
+        self.hint = ElidedLabel()
         self.hint.setObjectName("Faint")
-        bar.addWidget(self.hint)
-        bar.addStretch(1)
+        bar.addWidget(self.hint, 1)  # takes the room up to the send button, shortened with "…" when narrow
         self.send_button = QToolButton()
         self.send_button.setObjectName("SendButton")
         self.send_button.setIconSize(QSize(16, 16))
@@ -295,8 +318,9 @@ class Composer(QFrame):
             self.send_button.setToolTip("Send (Enter) · new line: Shift+Enter")
 
     def set_hotkeys(self, hotkeys: dict[str, str]) -> None:
-        region = hotkeys.get("region")
-        self.region_button.setToolTip(f"Take a screenshot ({region})" if region else "Take a screenshot")
+        fill = hotkeys.get("fill")
+        tip = "Fill a text box: click the box next, and the model writes what belongs there"
+        self.fill_button.setToolTip(f"{tip} (or point at it and press {fill})" if fill else tip)
         self._dictate_key = hotkeys.get("dictate", "")
         point = hotkeys.get("point")
         self._hint_text = f"{point}: capture what's under the mouse" if point else ""
@@ -309,7 +333,11 @@ class Composer(QFrame):
         listening, transcribing = state == "listening", state == "transcribing"
         set_glyph(self.mic_button, "mic_on" if listening else "mic", "danger" if listening else "text_dim", 16)
         self.mic_button.setEnabled(not transcribing)
-        self.mic_button.setToolTip(f"Stop and transcribe{key}" if listening else f"Dictate instead of typing{key}")
+        self.mic_button.setToolTip(
+            (f"Stop and transcribe{key}" if listening else f"Dictate instead of typing{key}")
+            + f"\nMicrophone: {self.microphone or 'Windows default'} (right-click or the arrow to change)"
+        )
+        self.mic_menu_button.setToolTip(f"Choose the microphone · now: {self.microphone or 'Windows default'}")
         self.level_meter.setVisible(listening)
         if not listening:
             self.level_meter.set_level(0.0)
@@ -325,6 +353,42 @@ class Composer(QFrame):
 
     def set_level(self, level: float) -> None:
         self.level_meter.set_level(level)
+
+    # ---- microphone ----------------------------------------------------------------------------------------
+
+    def set_microphone(self, name: str) -> None:
+        """The microphone dictation uses ("" = the Windows default); shown in the tooltips and the picker."""
+        self.microphone = name
+        self.set_dictation_state(self.dictation_state)
+
+    def toggle_mic_picker(self) -> None:
+        """Open the microphone picker above the mic button, or close it when it's open."""
+        if self._mic_picker is not None:
+            self._mic_picker.close()
+            return
+        if self._mic_monitor is None:
+            self._mic_monitor = MicMonitor(self)
+        picker = MicPicker(self.microphone, self._mic_monitor, self)
+        picker.chosen.connect(self._on_microphone_chosen)
+        picker.settings_requested.connect(self.voice_settings_requested)
+        picker.closed.connect(self._on_mic_picker_closed)
+        self._mic_picker = picker
+        picker.show_at(self.mic_menu_button)
+
+    def close_mic_picker(self) -> None:
+        """Close the picker and stop measuring the microphones (e.g. when Glance quits)."""
+        if self._mic_picker is not None:
+            self._mic_picker.close()
+        if self._mic_monitor is not None:
+            self._mic_monitor.shutdown()
+            self._mic_monitor = None
+
+    def _on_microphone_chosen(self, name: str) -> None:
+        self.set_microphone(name)
+        self.microphone_chosen.emit(name)
+
+    def _on_mic_picker_closed(self) -> None:
+        self._mic_picker = None
 
     def insert_text(self, text: str) -> None:
         """Insert dictated text at the cursor (replacing any selection), with spaces around it where needed."""

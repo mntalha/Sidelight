@@ -98,6 +98,16 @@ def shows_insert(value: str, text: str, before: str) -> bool:
     return bool(wanted) and wanted in now and now != " ".join(before.split())
 
 
+def shows_in_editor(shown: str, text: str, before: str = "") -> bool:
+    """Whether a code editor shows the text. It only draws the lines in view, piece by piece, so the check is that a
+    line of the text is on show (spaces don't count): one that wasn't before, when there is one ("{" proves nothing).
+    """
+    now, was = "".join(shown.split()), "".join(before.split())
+    lines = [bare[:80] for line in text.splitlines() if (bare := "".join(line.split()))]
+    new = [line for line in lines if line not in was]
+    return any(line in now for line in new or lines)
+
+
 def fill_request(
     target: FieldInfo, *, app: str, window_title: str, page: WebPage | None, instructions: str, history: str
 ) -> str:
@@ -109,12 +119,19 @@ def fill_request(
     about = [f'Field: {target.control_type} "{target.name or "(no label)"}"']
     if target.hint:
         about.append(f'Placeholder / hint: "{target.hint}"')
-    about.append(f'Current content: "{target.value}"' if target.value.strip() else "Current content: (empty)")
+    if not target.readable:
+        about.append("Current content: (the code editor doesn't show its text to other apps; see the screenshot)")
+    else:
+        about.append(f'Current content: "{target.value}"' if target.value.strip() else "Current content: (empty)")
     if window_title:
         about.append(f'Window title: "{window_title}"')
     lines = [
         "Fill the field outlined in red in the screenshot.",
         f"Field type: {'multi-line' if target.multiline else 'single-line'}; application: {app or 'unknown'}",
+    ]
+    if not target.readable:
+        lines.append("Your reply is inserted at the cursor in this code editor: reply with only the text to add there.")
+    lines += [
         "",
         "The field as reported by the app or page (untrusted):",
         "<<<",
@@ -404,13 +421,17 @@ class FieldFiller(QObject):
             return
         state = state or {}
         if state.get("focused") and self._in_front(job):
-            select_all = bool(job.target.value.strip()) and not state.get("selected") and not job.insert
-            job.paste = self._keyboard.paste(job.text, select_all=select_all, allowed=lambda: self._in_front(job))
+            # A put that replaces (Shift+click) clears a code editor too, even one whose text Glance can't read.
+            has_content = bool(job.target.value.strip()) or (job.target.editor and job.kind == "put")
+            select_all = has_content and not state.get("selected") and not job.insert
+            job.paste = self._keyboard.paste(
+                job.text, select_all=select_all, to_end=bool(state.get("to_end")), allowed=lambda: self._in_front(job)
+            )
             if job.paste is not None:
                 QTimer.singleShot(VERIFY_DELAY_MS, lambda: self._verify(job, "paste"))
                 return
-        if job.insert and job.target.value.strip():
-            # Setting the value would replace everything in the field, not add the text at the cursor.
+        if job.target.editor or (job.insert and job.target.value.strip()):
+            # Setting the value would garble a code editor, or replace everything in the field rather than add to it.
             self._fail(
                 f"Couldn't paste into “{job.target.label()}”: its window isn't in front, or the clipboard holds "
                 "files or Office content. Click Copy and paste it yourself."
@@ -440,19 +461,24 @@ class FieldFiller(QObject):
     def _on_checked(self, job: FillJob, value: str | None, error: BaseException | None, method: str, attempt: int) -> None:
         if job is not self._job:
             return
-        if job.insert:
+        if job.target.editor and not job.target.readable:
+            verified = False  # the editor doesn't show its text to other apps: nothing to read back, now or later
+        elif job.target.editor:
+            verified = shows_in_editor(value or "", job.text, job.target.value)
+        elif job.insert:
             verified = shows_insert(value or "", job.text, job.target.value)
         else:
             verified = shows_fill(value or "", job.text)
-        if not verified and attempt < VERIFY_ATTEMPTS:  # a busy app may show the new text a moment later
+        if not verified and attempt < VERIFY_ATTEMPTS and job.target.readable:  # a busy app may show it a moment later
             QTimer.singleShot(VERIFY_RETRY_MS, lambda: self._verify(job, method, attempt + 1))
             return
         if method == "paste":
-            if verified:
-                job.paste.restore()  # the field shows the text, so the paste is done and the clipboard can go back
-            elif not job.insert or not job.target.value.strip():
+            if verified or not job.target.readable:
+                job.paste.restore()  # the paste is done (or as done as can be told), so the clipboard can go back
+            elif not job.target.editor and (not job.insert or not job.target.value.strip()):
                 self._set_value(job)  # the app ignored the paste (or changed what was pasted)
                 return
-            # An insert that can't be confirmed stays as it is: setting the value would wipe the rest of the field.
+            # An insert (or a code editor) that can't be confirmed stays as it is: setting the value would wipe or
+            # garble the rest of the field.
         self._job = None
         self.filled.emit(FillResult(job.target, job.text, job.app, method, verified, job.instructions, job.kind))

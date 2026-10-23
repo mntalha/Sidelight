@@ -18,7 +18,7 @@ from glanceai.platform.win32 import WindowInfo
 from glanceai.single_instance import SingleInstance
 from glanceai.ui.chat_view import CaptureThumb, ChatView, MarkdownView, MessageWidget
 from glanceai.ui.composer import Composer
-from glanceai.ui.panel import GlancePanel, HandleStrip
+from glanceai.ui.panel import GlancePanel
 from glanceai.ui.settings_dialog import SettingsDialog
 
 # ---- panel ----------------------------------------------------------------------------------------------------------
@@ -333,12 +333,12 @@ def test_single_capture_is_previewed_large(qtbot, make_capture, make_png):
     assert (large.width(), large.height()) == (340, 170)
 
 
-def test_handle_camera_and_header_button_start_a_screenshot(panel, qtbot):
-    with qtbot.waitSignal(panel.region_requested):
-        qtbot.mouseClick(panel.handle, Qt.MouseButton.LeftButton, pos=QPoint(10, HandleStrip.SNIP_TOP + 8))
-    assert not panel.is_collapsed  # the camera does not toggle the panel
+def test_header_camera_starts_a_screenshot_and_the_handle_only_toggles(panel, qtbot):
     with qtbot.waitSignal(panel.region_requested):
         panel.header.snip.click()
+    with qtbot.assertNotEmitted(panel.region_requested), qtbot.waitSignal(panel.handle.clicked):
+        qtbot.mouseClick(panel.handle, Qt.MouseButton.LeftButton, pos=QPoint(10, 58))  # where its camera used to be
+    assert not hasattr(panel.composer, "region_button")  # one screenshot button: the one in the header
 
 
 # ---- streaming -------------------------------------------------------------------------------------------------------

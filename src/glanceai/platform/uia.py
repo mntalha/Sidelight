@@ -10,15 +10,17 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
 from glanceai.geometry import Rect
 from glanceai.platform import win32
+from glanceai.platform.apps import is_browser
 
 log = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -52,7 +54,9 @@ UIA_IS_PASSWORD_PROPERTY = 30019
 UIA_ARIA_PROPERTIES_PROPERTY = 30102
 TREE_SCOPE_DESCENDANTS = 4
 DOCUMENT, EDIT, COMBO_BOX, SPINNER = 50030, 50004, 50003, 50016
-EDITABLE_TYPES = {EDIT, DOCUMENT, COMBO_BOX, SPINNER}
+CUSTOM, GROUP, TAB_ITEM = 50025, 50026, 50019
+# Custom and Group: text boxes web pages build from a "contenteditable" element.
+EDITABLE_TYPES = {EDIT, DOCUMENT, COMBO_BOX, SPINNER, CUSTOM, GROUP}
 FIELD_TYPES = (EDIT, COMBO_BOX, SPINNER)  # inputs for a short value (number boxes are spinners)
 # Pointing at one of these means "this control", never "the text box next to it".
 NOT_TEXT_INPUTS = {50001, 50002, 50013, 50015}  # calendar, check box, radio button, slider
@@ -67,6 +71,17 @@ MAX_PLACE_FIELDS = 60
 PLACES_PER_WINDOW = 30
 PLACES_SCAN_LIMIT = 400  # elements looked at per window
 PLACES_BUDGET_S = 4.0
+UIA_IS_VALUE_PATTERN_AVAILABLE_PROPERTY = 30043
+UIA_VALUE_IS_READ_ONLY_PROPERTY = 30046
+UIA_SELECTION_ITEM_IS_SELECTED_PROPERTY = 30079
+UIA_INVOKE_PATTERN, UIA_SELECTION_ITEM_PATTERN, UIA_LEGACY_PATTERN = 10000, 10010, 10018
+# Code editors on web pages and in Electron apps (Monaco, Ace, CodeMirror) type into a hidden text box, or an input
+# element of their own; their visible area is an ancestor with one of these class names.
+EDITOR_CLASSES = ("monaco-editor", "ace_editor", "cm-editor", "codemirror")
+# Monaco's textarea and its EditContext input (VS Code), Ace's textarea, CodeMirror 6's editable content.
+EDITOR_INPUT_CLASSES = ("inputarea", "native-edit-context", "ace_text-input", "cm-content")
+MAX_TABS = 80
+TAB_SWITCH_WAIT_S = 6.0  # a sleeping tab reloads when it's selected
 
 
 def tidy_text(text: str) -> str:
@@ -77,6 +92,31 @@ def tidy_text(text: str) -> str:
         if line or (out and out[-1]):
             out.append(line)
     return "\n".join(out).strip()
+
+
+_TAB_NOTES = re.compile(
+    r"(\s+-\s+(Memory usage\s+-\s+[\d.,]+\s*[KMG]B|Audio playing|Audio muted|Muted|Sleeping|Pinned|Network error"
+    r"|Crashed|Recording|Camera in use|Microphone in use|Screen sharing))+\s*$",
+    re.IGNORECASE,
+)
+
+
+def tab_title(name: str) -> str:
+    """A tab's title without what browsers append to it ("- Memory usage - 71 MB", "- Audio playing", …)."""
+    return _TAB_NOTES.sub("", " ".join(name.split())).strip()
+
+
+def hides_its_text(label: str) -> bool:
+    """Whether a code editor's input says the editor keeps its text from other apps. Monaco (VS Code) does until
+    screen reader support is on, labelling its input "The editor is not accessible at this time…"."""
+    plain = label.lower()
+    return "not accessible" in plain or "screen reader" in plain
+
+
+def editor_name(label: str) -> str:
+    """A code editor's name from its input's label, unless the label is instructions rather than a name."""
+    plain = " ".join(label.split())
+    return "" if hides_its_text(plain) or len(plain) > 60 else plain
 
 
 @dataclass
@@ -131,10 +171,25 @@ class FieldInfo:
     pid: int = 0
     context: str = ""  # text of the surrounding form
     token: int = 0  # handle to the element on the UI Automation thread
+    editor: bool = False  # a code editor on a web page: its text is read from what it shows, never set directly
+    readable: bool = True  # False: a code editor that keeps its text from other apps (VS Code's, see hides_its_text)
 
     def label(self) -> str:
         text = " ".join((self.name or self.hint or self.control_type or "field").split())
         return text if len(text) <= 60 else text[:57] + "..."
+
+
+@dataclass
+class BrowserTab:
+    """A page open in a browser: a tab, or a browser window without tabs."""
+
+    token: int  # handle to the tab on the UI Automation thread
+    hwnd: int
+    app: str
+    title: str
+    selected: bool  # the tab its window shows
+    window: int  # 1 for the browser window in front, 2 for the next one, …
+    minimized: bool = False
 
 
 @dataclass
@@ -153,6 +208,7 @@ class PlaceTarget:
     focused: bool = False
     token: int = 0  # handle to the element on the UI Automation thread (fields only)
     mark: int = 0  # the number shown on the screenshots
+    editor: bool = False  # a code editor on a web page
 
     def label(self) -> str:
         app = self.app[:-4] if self.app.lower().endswith(".exe") else self.app
@@ -188,8 +244,11 @@ class UIAutomationService:
         self._uia: Any = None
         self._mod: Any = None
         self._fields: dict[int, Any] = {}
+        self._field_editors: dict[int, Any] = {}  # field token -> the code editor's visible area
         self._next_token = 0
         self._places: dict[int, Any] = {}
+        self._place_editors: dict[int, Any] = {}
+        self._tabs: dict[int, tuple[Any, int]] = {}  # token -> (tab element or None, window)
 
     def inspect(
         self,
@@ -212,10 +271,11 @@ class UIAutomationService:
         return self._executor.submit(self._inspect_field, x, y, max_context_chars)
 
     def prepare_fill(self, token: int, select_all: bool, insert: bool = False) -> Future:
-        """Focus the field (and select its content); resolves to ``{"focused": bool, "selected": bool}``.
+        """Focus the field (and select its content); resolves to ``{"focused", "selected", "to_end": bool}``.
 
         With ``insert`` nothing gets selected: when the field already had the focus (the user clicked where the text
-        should go) the caret stays where it is, otherwise it goes to the end of the text.
+        should go) the caret stays where it is, otherwise it goes to the end of the text. A code editor is only
+        focused: its hidden input isn't its text, so ``to_end`` asks for the editor's own Ctrl+End instead.
         """
         return self._executor.submit(self._prepare_fill, token, select_all, insert)
 
@@ -235,6 +295,12 @@ class UIAutomationService:
         """
         return self._executor.submit(self._list_places, exclude_pid, windows)
 
+    def field_outlines(self, exclude_pid: int, see_through: Collection[int] = ()) -> Future:
+        """The text boxes on screen, to outline while the user picks one: like :meth:`list_places`, but the places
+        can't be adopted (so a "Show where" in progress keeps its own), and ``see_through`` windows (the pick
+        overlays) don't hide what's under them."""
+        return self._executor.submit(self._list_places, exclude_pid, None, frozenset(see_through), False)
+
     def adopt_place(self, token: int) -> Future:
         """Turn a field from :meth:`list_places` into a :class:`FieldInfo` that can be filled; resolves to it or None."""
         return self._executor.submit(self._adopt_place, token)
@@ -242,6 +308,16 @@ class UIAutomationService:
     def place_rect(self, token: int) -> Future:
         """Where a listed field is now (it may have moved or scrolled); resolves to a Rect, or None when it's gone."""
         return self._executor.submit(self._place_rect, token)
+
+    def list_tabs(self, windows: list[tuple[int, str, bool]]) -> Future:
+        """The pages open in these browser windows ``(hwnd, app, minimized)``, front window first; resolves to a
+        list of :class:`BrowserTab` (a window without a tab strip counts as one page)."""
+        return self._executor.submit(self._list_tabs, windows)
+
+    def read_tab(self, token: int, max_chars: int = 60000) -> Future:
+        """Read a page from :meth:`list_tabs`. A background tab is shown while it's read, then the tab that was showing
+        is shown again. Resolves to a :class:`PageText` or None."""
+        return self._executor.submit(self._read_tab, token, max_chars)
 
     def shutdown(self) -> None:
         self._executor.shutdown(wait=False, cancel_futures=True)
@@ -533,7 +609,12 @@ class UIAutomationService:
         for element in chain[:8]:
             # A locked field is reported too (the filler refuses it) rather than filling the field next to it.
             if self._field_state(element):
-                return self._field_info(element, x, y, max_chars)
+                editor = self._editor_area(element)
+                return self._field_info(element, x, y, max_chars, editor=editor)
+            if self._is_editor_area(element):  # pointing at the text of a code editor on a web page
+                field = self._editor_input(element)
+                if field is not None:
+                    return self._field_info(field, x, y, max_chars, editor=element)
         types = [_safe(lambda element=element: element.CurrentControlType, 0) for element in chain[:2]]
         if types[0] in NOT_TEXT_INPUTS | SELECTION_ITEMS or (len(types) > 1 and types[1] in NOT_TEXT_INPUTS):
             return None  # a check box, slider or list item: not a text field, nor the label of one
@@ -572,7 +653,8 @@ class UIAutomationService:
                 return best
         return None
 
-    def _field_info(self, element: Any, x: int, y: int, max_chars: int) -> FieldInfo:
+    def _field_info(self, element: Any, x: int, y: int, max_chars: int, *, editor: Any = None) -> FieldInfo:
+        """``editor``: the visible area of a code editor whose hidden input ``element`` is."""
         value_pattern = self._value_pattern(element)
         name = (_safe(lambda: element.CurrentName, "") or "").strip()
         labeled_by = _safe(lambda: element.CurrentLabeledBy)
@@ -580,22 +662,73 @@ class UIAutomationService:
         rect = self._rect(element)
         self._next_token += 1
         self._fields[self._next_token] = element
+        if editor is not None:
+            self._field_editors[self._next_token] = editor
         for stale in sorted(self._fields)[:-8]:
             del self._fields[stale]
+            self._field_editors.pop(stale, None)
+        readable = True
+        if editor is not None:
+            readable = not hides_its_text(name)
+            value = self._editor_text(editor, element, 4000, 0.6) if readable else ""  # its input holds a line or two
+            name = editor_name(name)
+            rect = self._rect(editor) or rect
+        else:
+            value = (_safe(lambda: value_pattern.CurrentValue, "") or "") if value_pattern else ""
         return FieldInfo(
             point=(x, y),
-            name=name or label,
-            control_type=CONTROL_TYPES.get(_safe(lambda: element.CurrentControlType, 0), "Edit"),
-            value=(_safe(lambda: value_pattern.CurrentValue, "") or "") if value_pattern else "",
+            name=name or label or ("Code editor" if editor is not None else ""),
+            control_type="Code editor" if editor is not None else CONTROL_TYPES.get(_safe(lambda: element.CurrentControlType, 0), "Edit"),
+            value=value,
             hint=(_safe(lambda: element.CurrentHelpText, "") or "").strip(),
             rect=rect,
-            multiline=self._multiline(element, rect),
+            multiline=editor is not None or self._multiline(element, rect),
             is_password=bool(_safe(lambda: element.CurrentIsPassword, False)),
             read_only=not self._is_editable(element),
             pid=_safe(lambda: element.CurrentProcessId, 0) or 0,
-            context=self._form_context(element, max_chars),
+            context=self._form_context(editor if editor is not None else element, max_chars),
             token=self._next_token,
+            editor=editor is not None,
+            readable=readable,
         )
+
+    def _editor_text(self, editor: Any, element: Any, max_chars: int, budget: float) -> str:
+        """What a code editor shows, without its input's own label."""
+        label = " ".join((_safe(lambda: element.CurrentName, "") or "").split())[:500] if element is not None else ""
+        text = self._descendant_text(editor, max_chars, budget)
+        return "\n".join(line for line in text.splitlines() if line != label) if label else text
+
+    def _is_editor_area(self, element: Any) -> bool:
+        name = (_safe(lambda: element.CurrentClassName, "") or "").lower()
+        return any(marker in name for marker in EDITOR_CLASSES)
+
+    def _editor_area(self, element: Any) -> Any:
+        """The visible area of the code editor ``element`` is the hidden input of, or None."""
+        name = (_safe(lambda: element.CurrentClassName, "") or "").lower()
+        rect = self._rect(element)
+        tiny = rect is None or rect.w < 16 or rect.h < 10
+        if not tiny and not any(marker in name for marker in EDITOR_INPUT_CLASSES):
+            return None
+        walker = self._uia.ControlViewWalker
+        current = element
+        for _ in range(6):
+            current = _safe(lambda current=current: walker.GetParentElement(current))
+            if current is None:
+                return None
+            if self._is_editor_area(current):
+                area = self._rect(current)
+                return current if area is not None and area.w >= 60 and area.h >= 24 else None
+        return None
+
+    def _editor_input(self, area: Any) -> Any:
+        """The element a code editor types into: its writable hidden input."""
+        uia = self._uia
+        condition = uia.CreateAndCondition(
+            uia.CreatePropertyCondition(UIA_IS_VALUE_PATTERN_AVAILABLE_PROPERTY, True),
+            uia.CreatePropertyCondition(UIA_VALUE_IS_READ_ONLY_PROPERTY, False),
+        )
+        found = _safe(lambda: area.FindFirst(TREE_SCOPE_DESCENDANTS, condition))
+        return found if found is not None and self._is_editable(found) else None
 
     def _multiline(self, element: Any, rect: Rect | None) -> bool:
         aria = str(_safe(lambda: element.GetCurrentPropertyValue(UIA_ARIA_PROPERTIES_PROPERTY), "") or "").lower()
@@ -643,6 +776,10 @@ class UIAutomationService:
         _safe(lambda: element.SetFocus())
         time.sleep(0.12)
         focused = self._has_focus(element)
+        if token in self._field_editors:
+            # Selecting a code editor's hidden input, or moving its caret, would aim the paste at a line or two
+            # around the caret: the editor's own Ctrl+A (sent with the paste) and Ctrl+End do it right.
+            return {"focused": focused, "selected": False, "to_end": focused and insert and not clicked_into}
         selected = False
         if focused and (select_all or insert):
             text_pattern = self._text_pattern(element)
@@ -662,6 +799,8 @@ class UIAutomationService:
             _safe(lambda: end.Select())
 
     def _set_field_value(self, token: int, text: str) -> bool:
+        if token in self._field_editors:
+            return False  # a code editor's hidden input isn't its text: setting it would garble the editor
         element = self._fields.get(token)
         value_pattern = self._value_pattern(element) if element is not None else None
         if value_pattern is None:
@@ -669,21 +808,35 @@ class UIAutomationService:
         return bool(_safe(lambda: (value_pattern.SetValue(text), True)[1], False))
 
     def _field_value(self, token: int) -> str:
+        editor = self._field_editors.get(token)
+        if editor is not None:
+            return self._editor_text(editor, self._fields.get(token), 20000, 1.0)  # what the code editor shows
         element = self._fields.get(token)
         value_pattern = self._value_pattern(element) if element is not None else None
         return (_safe(lambda: value_pattern.CurrentValue, "") or "") if value_pattern else ""
 
     # ---- places where text can go -------------------------------------------------------------------------
 
-    def _list_places(self, exclude_pid: int, windows: list[int] | None) -> list[PlaceTarget]:
+    def _list_places(
+        self,
+        exclude_pid: int,
+        windows: list[int] | None,
+        see_through: frozenset[int] = frozenset(),
+        register: bool = True,
+    ) -> list[PlaceTarget]:
         uia = self._uia
-        self._places.clear()
+        if register:
+            self._places.clear()
+            self._place_editors.clear()
         found_windows = [w for w in win32.top_level_windows(exclude_pid=exclude_pid) if w.title]
         if windows is not None:
             found_windows = [w for w in found_windows if w.hwnd in windows]
-        kinds = [uia.CreatePropertyCondition(UIA_CONTROL_TYPE_PROPERTY, kind) for kind in (EDIT, DOCUMENT, COMBO_BOX, SPINNER)]
+        # Anything with a value the user may change, of any control type: web pages build text boxes from many.
         condition = uia.CreateAndCondition(
-            uia.CreateOrCondition(uia.CreateOrCondition(kinds[0], kinds[1]), uia.CreateOrCondition(kinds[2], kinds[3])),
+            uia.CreateAndCondition(
+                uia.CreatePropertyCondition(UIA_IS_VALUE_PATTERN_AVAILABLE_PROPERTY, True),
+                uia.CreatePropertyCondition(UIA_VALUE_IS_READ_ONLY_PROPERTY, False),
+            ),
             uia.CreatePropertyCondition(UIA_IS_OFFSCREEN_PROPERTY, False),
         )
         focused = _safe(lambda: uia.GetFocusedElement())
@@ -693,7 +846,7 @@ class UIAutomationService:
         for window in found_windows[:MAX_PLACE_WINDOWS]:
             r = window.rect
             probes = [(r.x + r.w // 2, r.y + min(24, r.h // 2)), r.center]  # title bar, middle
-            if not any(win32.root_window_at(x, y) == window.hwnd for x, y in probes):
+            if not any(win32.root_window_at(x, y, see_through) == window.hwnd for x, y in probes):
                 continue  # hidden behind other windows
             app = win32.process_name(window.pid)
             whole_windows.append(
@@ -701,20 +854,33 @@ class UIAutomationService:
             )
             room = MAX_PLACE_FIELDS - len(fields)
             if room > 0 and time.monotonic() < deadline:
-                fields += self._window_places(window, app, condition, focused, min(room, PLACES_PER_WINDOW), deadline)
+                fields += self._window_places(
+                    window, app, condition, focused, min(room, PLACES_PER_WINDOW), deadline, see_through, register
+                )
         return fields + whole_windows
 
     def _window_places(
-        self, window: win32.WindowInfo, app: str, condition: Any, focused: Any, limit: int, deadline: float
+        self,
+        window: win32.WindowInfo,
+        app: str,
+        condition: Any,
+        focused: Any,
+        limit: int,
+        deadline: float,
+        see_through: frozenset[int] = frozenset(),
+        register: bool = True,
     ) -> list[PlaceTarget]:
         uia = self._uia
         root = _safe(lambda: uia.ElementFromHandle(window.hwnd))
         if root is None:
             return []
-        found = _safe(lambda: root.FindAll(TREE_SCOPE_DESCENDANTS, condition))
-        if not (_safe(lambda: found.Length, 0) if found else 0) and window.class_name == "Chrome_WidgetWin_1":
-            time.sleep(0.3)  # Chromium builds its accessibility tree on the first request
-            found = _safe(lambda: root.FindAll(TREE_SCOPE_DESCENDANTS, condition))
+        if is_browser(app):
+            # Only the page: the address bar and the browser's own boxes are never where an answer goes.
+            documents = self._find_all(root, uia.CreatePropertyCondition(UIA_CONTROL_TYPE_PROPERTY, DOCUMENT), retry=True)
+            root = self._main_document(documents)
+            if root is None:
+                return []
+        found = self._find_all(root, condition, retry=window.class_name == "Chrome_WidgetWin_1")
         count = min((_safe(lambda: found.Length, 0) or 0) if found else 0, PLACES_SCAN_LIMIT)
         places: list[PlaceTarget] = []
         for index in range(count):
@@ -725,47 +891,179 @@ class UIAutomationService:
                 continue
             if _safe(lambda element=element: element.CurrentIsPassword, False):
                 continue
-            rect = self._rect(element)
+            editor = self._editor_area(element)
+            rect = self._rect(editor if editor is not None else element)
             if rect is None or rect.w < 16 or rect.h < 10:
                 continue
             if any(rect.intersected(place.rect) == rect for place in places):
                 continue  # inside a field already listed, e.g. the text box of a combo box
             cx, cy = rect.center
-            if win32.root_window_at(cx, cy) != window.hwnd:
+            if win32.root_window_at(cx, cy, see_through) != window.hwnd:
                 continue  # covered by another window
             name = (_safe(lambda element=element: element.CurrentName, "") or "").strip()
             if not name:
                 labeled_by = _safe(lambda element=element: element.CurrentLabeledBy)
                 name = (_safe(lambda labeled_by=labeled_by: labeled_by.CurrentName, "") or "").strip() if labeled_by else ""
-            self._next_token += 1
-            self._places[self._next_token] = element
+            token, value = 0, ""
+            if register:
+                self._next_token += 1
+                token = self._next_token
+                self._places[token] = element
+                if editor is not None:
+                    self._place_editors[token] = editor
+            if editor is not None:
+                if register and not hides_its_text(name):  # what's in it, unless it keeps that to itself
+                    value = " ".join(self._editor_text(editor, element, 400, 0.3).split())[:80]
+                name = editor_name(name)
+                control_type = "Code editor"
+            else:
+                if register:
+                    value = " ".join(self._value(element).split())[:80]
+                control_type = CONTROL_TYPES.get(_safe(lambda element=element: element.CurrentControlType, 0), "Edit")
             places.append(
                 PlaceTarget(
                     "field",
-                    CONTROL_TYPES.get(_safe(lambda element=element: element.CurrentControlType, 0), "Edit"),
+                    control_type,
                     name,
                     rect,
                     window.hwnd,
                     app,
                     window.title,
-                    value=" ".join(self._value(element).split())[:80],
-                    multiline=self._multiline(element, rect),
+                    value=value,
+                    multiline=editor is not None or self._multiline(element, rect),
                     focused=focused is not None
                     and bool(_safe(lambda element=element: uia.CompareElements(focused, element), False)),
-                    token=self._next_token,
+                    token=token,
+                    editor=editor is not None,
                 )
             )
         return places
 
+    @staticmethod
+    def _find_all(root: Any, condition: Any, *, retry: bool = False) -> Any:
+        found = _safe(lambda: root.FindAll(TREE_SCOPE_DESCENDANTS, condition))
+        if retry and not ((_safe(lambda: found.Length, 0) or 0) if found else 0):
+            time.sleep(0.3)  # Chromium builds its accessibility tree on the first request
+            found = _safe(lambda: root.FindAll(TREE_SCOPE_DESCENDANTS, condition))
+        return found
+
     def _adopt_place(self, token: int) -> FieldInfo | None:
         element = self._places.get(token)
-        rect = self._rect(element) if element is not None else None
+        editor = self._place_editors.get(token)
+        rect = self._rect(editor if editor is not None else element) if element is not None else None
         if rect is None:
             return None
-        return self._field_info(element, *rect.center, 2500)
+        return self._field_info(element, *rect.center, 2500, editor=editor)
 
     def _place_rect(self, token: int) -> Rect | None:
-        element = self._places.get(token)
+        element = self._place_editors.get(token) or self._places.get(token)
         if element is None or _safe(lambda: element.CurrentIsOffscreen, True):
             return None
         return self._rect(element)
+
+    # ---- browser tabs -------------------------------------------------------------------------------------
+
+    def _list_tabs(self, windows: list[tuple[int, str, bool]]) -> list[BrowserTab]:
+        uia = self._uia
+        self._tabs.clear()
+        condition = uia.CreatePropertyCondition(UIA_CONTROL_TYPE_PROPERTY, TAB_ITEM)
+        tabs: list[BrowserTab] = []
+        for number, (hwnd, app, minimized) in enumerate(windows, 1):
+            root = _safe(lambda hwnd=hwnd: uia.ElementFromHandle(hwnd))
+            if root is None:
+                continue
+            items = self._browser_tabs(root, condition)
+            if not items:  # no tab strip, e.g. an app window: its page is the only one
+                self._next_token += 1
+                self._tabs[self._next_token] = (None, hwnd)
+                tabs.append(BrowserTab(self._next_token, hwnd, app, win32.window_title(hwnd), True, number, minimized))
+                continue
+            for item in items[: MAX_TABS - len(tabs)]:
+                self._next_token += 1
+                self._tabs[self._next_token] = (item, hwnd)
+                title = tab_title(_safe(lambda item=item: item.CurrentName, "") or "")
+                selected = bool(_safe(lambda item=item: item.GetCurrentPropertyValue(UIA_SELECTION_ITEM_IS_SELECTED_PROPERTY), False))
+                tabs.append(BrowserTab(self._next_token, hwnd, app, title, selected, number, minimized))
+        return tabs
+
+    def _browser_tabs(self, root: Any, condition: Any) -> list[Any]:
+        """The browser's own tabs, not the tabs inside web pages."""
+        deadline = time.monotonic() + 1.5
+        while True:
+            found = _safe(lambda: root.FindAll(TREE_SCOPE_DESCENDANTS, condition))
+            count = (_safe(lambda found=found: found.Length, 0) or 0) if found else 0
+            if count or time.monotonic() > deadline:
+                break
+            time.sleep(0.25)  # Chromium builds its accessibility tree on the first request
+        items = []
+        for index in range(min(count, 200)):
+            item = _safe(lambda index=index, found=found: found.GetElement(index))
+            if item is None or not (_safe(lambda item=item: item.CurrentName, "") or "").strip():
+                continue
+            if not self._inside_document(item, root):
+                items.append(item)
+        return items
+
+    def _inside_document(self, element: Any, root: Any) -> bool:
+        walker = self._uia.ControlViewWalker
+        current = element
+        for _ in range(40):
+            parent = _safe(lambda current=current: walker.GetParentElement(current))
+            if parent is None or _safe(lambda parent=parent: self._uia.CompareElements(parent, root), True):
+                return False
+            if _safe(lambda parent=parent: parent.CurrentControlType, 0) == DOCUMENT:
+                return True
+            current = parent
+        return False
+
+    def _read_tab(self, token: int, max_chars: int) -> PageText | None:
+        entry = self._tabs.get(token)
+        if entry is None:
+            return None
+        item, hwnd = entry
+        if item is None or _safe(lambda: item.GetCurrentPropertyValue(UIA_SELECTION_ITEM_IS_SELECTED_PROPERTY), False):
+            return self._read_page(hwnd, max_chars)
+        root = _safe(lambda: self._uia.ElementFromHandle(hwnd))
+        if root is None:
+            return None
+        condition = self._uia.CreatePropertyCondition(UIA_CONTROL_TYPE_PROPERTY, TAB_ITEM)
+        previous = next(
+            (tab for tab in self._browser_tabs(root, condition)
+             if _safe(lambda tab=tab: tab.GetCurrentPropertyValue(UIA_SELECTION_ITEM_IS_SELECTED_PROPERTY), False)),
+            None,
+        )
+        documents = self._uia.CreatePropertyCondition(UIA_CONTROL_TYPE_PROPERTY, DOCUMENT)
+        before = self._main_document(_safe(lambda: root.FindAll(TREE_SCOPE_DESCENDANTS, documents)))
+        if not self._select_tab(item):
+            return None
+        try:
+            deadline = time.monotonic() + TAB_SWITCH_WAIT_S
+            while time.monotonic() < deadline:  # until the window shows the other page
+                time.sleep(0.2)
+                now = self._main_document(_safe(lambda: root.FindAll(TREE_SCOPE_DESCENDANTS, documents)))
+                if now is not None and (before is None or not _safe(lambda now=now: self._uia.CompareElements(now, before), False)):
+                    break
+            page = self._read_page(hwnd, max_chars)
+            for _ in range(3):  # a page that was asleep is still filling in
+                time.sleep(0.4)
+                again = self._read_page(hwnd, max_chars)
+                if again is None or page is not None and len(again.text) <= len(page.text) * 1.02:
+                    break
+                page = again
+            return page
+        finally:
+            if previous is not None:
+                self._select_tab(previous)
+
+    def _select_tab(self, item: Any) -> bool:
+        mod = self._mod
+        for pattern_id, interface, action in (
+            (UIA_SELECTION_ITEM_PATTERN, mod.IUIAutomationSelectionItemPattern, "Select"),
+            (UIA_INVOKE_PATTERN, mod.IUIAutomationInvokePattern, "Invoke"),
+            (UIA_LEGACY_PATTERN, mod.IUIAutomationLegacyIAccessiblePattern, "DoDefaultAction"),
+        ):
+            pattern = _safe(lambda pattern_id=pattern_id: item.GetCurrentPattern(pattern_id))
+            typed = _safe(lambda pattern=pattern, interface=interface: pattern.QueryInterface(interface)) if pattern else None
+            if typed is not None and _safe(lambda typed=typed, action=action: (getattr(typed, action)(), True)[1], False):
+                return True
+        return False

@@ -42,7 +42,7 @@ GLYPHS = {
     "mic": "\ue720",
     "mic_on": "\uec71",
     "globe": "\ue774",
-    "fill": "\ue932",
+    "fill": "\ue8ac",  # a text box with a cursor
     "place": "\ue707",  # see FLUENT_ONLY
     "displays": "\uebc6",
     "move": "\ue7c2",

@@ -67,7 +67,7 @@ class MicTest(QObject):
     def start(self, device: str) -> str:
         """Listen on ``device`` ("" = the Windows default); returns an error message, or ""."""
         self.stop()
-        recorder = Recorder(lambda value: self.level.emit(meter_level(value)), device)
+        recorder = Recorder(lambda value: self.level.emit(meter_level(value)), device, keep=False)
         try:
             recorder.start()
         except Exception as exc:  # noqa: BLE001 - no PortAudio, device busy or unplugged, privacy setting
@@ -110,6 +110,7 @@ class SettingsDialog(QDialog):
         self._current_pid: str | None = None
 
         tabs = QTabWidget()
+        self.tabs = tabs
         tabs.addTab(self._build_model_tab(), "Model")
         tabs.addTab(self._build_panel_tab(), "Panel")
         tabs.addTab(self._build_capture_tab(), "Capture")
@@ -125,6 +126,13 @@ class SettingsDialog(QDialog):
 
     def result_settings(self) -> Settings:
         return self._settings
+
+    def show_tab(self, name: str) -> None:
+        """Switch to the tab called ``name`` (e.g. "Voice")."""
+        for index in range(self.tabs.count()):
+            if self.tabs.tabText(index) == name:
+                self.tabs.setCurrentIndex(index)
+                return
 
     # ---- model tab -------------------------------------------------------------------------------------------
 
@@ -366,12 +374,6 @@ class SettingsDialog(QDialog):
         self.page_chars_spin = _spin(c.max_page_chars, 5000, 400000, 5000, " chars")
         form.addRow("", self.pages_check)
         form.addRow("Max page text", self.page_chars_spin)
-        self.ask_locate_check = QCheckBox("Ask before looking at my screens to show where something goes")
-        self.ask_locate_check.setToolTip(
-            "“Show where this goes” sends screenshots of your screens and the text boxes on them to the model."
-        )
-        self.ask_locate_check.setChecked(c.ask_before_locating)
-        form.addRow("", self.ask_locate_check)
         return page
 
     def _build_voice_tab(self) -> QWidget:
@@ -555,7 +557,6 @@ class SettingsDialog(QDialog):
         s.capture.exclude_panel_from_capture = self.exclude_check.isChecked()
         s.capture.read_web_pages = self.pages_check.isChecked()
         s.capture.max_page_chars = self.page_chars_spin.value()
-        s.capture.ask_before_locating = self.ask_locate_check.isChecked()
         s.voice.model = self.voice_model_combo.currentData() or "small"
         s.voice.language = self.voice_language_combo.currentData() or ""
         s.voice.device = self.mic_combo.currentData() or ""

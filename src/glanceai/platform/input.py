@@ -15,10 +15,11 @@ from glanceai.platform.win32 import IS_WINDOWS
 
 log = logging.getLogger(__name__)
 
-INPUT_KEYBOARD = 1
+INPUT_MOUSE, INPUT_KEYBOARD = 0, 1
 KEYEVENTF_KEYUP = 0x0002
+MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP = 0x0002, 0x0004
 VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN = 0x10, 0x11, 0x12, 0x5B, 0x5C
-VK_A, VK_V = 0x41, 0x56
+VK_A, VK_V, VK_END = 0x41, 0x56, 0x23
 MODIFIERS = (VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN)
 # Registered clipboard format that keeps the temporary text out of Windows clipboard history and cloud sync.
 NO_HISTORY_FORMAT = 'application/x-qt-windows-mime;value="ExcludeClipboardContentFromMonitorProcessing"'
@@ -88,6 +89,19 @@ def send_inputs(events: list[INPUT]) -> bool:
     array = (INPUT * len(events))(*events)
     sent = ctypes.windll.user32.SendInput(len(events), array, ctypes.sizeof(INPUT))
     return sent == len(events)
+
+
+def click_at(x: int, y: int) -> bool:
+    """A left click at physical point (x, y): puts the caret where the user clicked while picking a text box."""
+    if not IS_WINDOWS:
+        return False
+    ctypes.windll.user32.SetCursorPos(x, y)
+    events = []
+    for flags in (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP):
+        event = INPUT(type=INPUT_MOUSE)
+        event.u.mi = MOUSEINPUT(dx=0, dy=0, mouseData=0, dwFlags=flags, time=0, dwExtraInfo=0)
+        events.append(event)
+    return send_inputs(events)
 
 
 def modifiers_down() -> bool:
@@ -194,8 +208,15 @@ class Keyboard:
     def modifiers_down() -> bool:
         return modifiers_down()
 
-    def paste(self, text: str, *, select_all: bool = False, allowed: Callable[[], bool] = lambda: True) -> Paste | None:
-        """Put ``text`` on the clipboard and press Ctrl+V (Ctrl+A first with ``select_all``).
+    def paste(
+        self,
+        text: str,
+        *,
+        select_all: bool = False,
+        to_end: bool = False,
+        allowed: Callable[[], bool] = lambda: True,
+    ) -> Paste | None:
+        """Put ``text`` on the clipboard and press Ctrl+V (Ctrl+A first with ``select_all``, Ctrl+End with ``to_end``).
 
         Returns None without pressing anything when the clipboard holds content that couldn't be put back exactly
         (files, Office objects), when the text can't be put on the clipboard, or when ``allowed()``, checked right
@@ -219,7 +240,11 @@ class Keyboard:
             log.info("Not pasting: could not put the text on the clipboard")
             return None
         pending = Paste(text, saved)
-        keys = (chord_inputs(VK_CONTROL, VK_A) if select_all else []) + chord_inputs(VK_CONTROL, VK_V)
+        keys = (
+            (chord_inputs(VK_CONTROL, VK_A) if select_all else [])
+            + (chord_inputs(VK_CONTROL, VK_END) if to_end else [])
+            + chord_inputs(VK_CONTROL, VK_V)
+        )
         if not allowed() or not send_inputs(keys):
             pending.restore()
             return None

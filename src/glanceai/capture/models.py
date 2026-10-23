@@ -9,11 +9,8 @@ from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
 from glanceai.geometry import Rect
+from glanceai.platform.apps import BROWSERS, is_browser  # noqa: F401 - re-exported for older imports
 from glanceai.platform.uia import PointedElement
-
-BROWSERS = {
-    "msedge.exe", "chrome.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "arc.exe", "chromium.exe",
-}
 
 KIND_LABELS = {
     "region": "Selected region",
@@ -24,10 +21,6 @@ KIND_LABELS = {
     "element": "Pointed element",
     "clipboard": "Pasted image",
 }
-
-
-def is_browser(app: str) -> bool:
-    return app.lower() in BROWSERS
 
 
 def fence_safe(text: str) -> str:

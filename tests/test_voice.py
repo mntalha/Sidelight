@@ -180,7 +180,7 @@ def test_a_silent_microphone_is_reported_by_name(make_dictation, qtbot):
     with qtbot.waitSignal(dictation.failed, timeout=3000) as blocker:
         dictation.stop()
     message = blocker.args[0]
-    assert "only heard silence from “Microphone (2- ME6S)”" in message and "Settings → Voice" in message
+    assert "only heard silence from “Microphone (2- ME6S)”" in message and "arrow next to the mic button" in message
     assert transcriber.calls == [] and dictation.state == IDLE  # Whisper never runs on silence
 
 
@@ -244,8 +244,9 @@ def test_settings_pick_and_test_a_microphone(qtbot, monkeypatch):
     events = []
 
     class FakeTestRecorder:
-        def __init__(self, on_level, device):
+        def __init__(self, on_level, device, keep=True):
             self.on_level, self.device = on_level, device
+            assert keep is False  # the test only measures; no audio is kept
 
         def start(self):
             events.append(("start", self.device))

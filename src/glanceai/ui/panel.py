@@ -59,7 +59,7 @@ from glanceai.config import PanelSettings
 from glanceai.platform import win32
 from glanceai.ui.chat_view import ChatView
 from glanceai.ui.composer import Composer
-from glanceai.ui.icons import glyph_pixmap, logo_pixmap, refresh_glyphs, set_glyph
+from glanceai.ui.icons import logo_pixmap, refresh_glyphs, set_glyph
 from glanceai.ui.theme import PALETTE
 
 log = logging.getLogger(__name__)
@@ -184,27 +184,22 @@ class DockPreview(QWidget):
 
 
 class HandleStrip(QWidget):
-    """The always-visible grip on the panel's left edge: click to slide the panel in or out, or click the
-    camera to take a screenshot without opening the panel first."""
+    """The always-visible grip on the panel's edge: click it to slide the panel in or out."""
 
     clicked = Signal()
-    snip_clicked = Signal()
 
-    SNIP_TOP = 50  # y of the camera glyph
     STATUS_Y = 38  # centre of the streaming/unread dot
 
     def __init__(self, width: int, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setFixedWidth(width)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setMouseTracking(True)
-        self._hover = self._snip_hover = self._busy = self._unread = self._pressed = False
+        self._hover = self._busy = self._unread = self._pressed = False
         self._listening = False
         self._pulse = 0.0
         self.side = "right"
         self._logo = logo_pixmap(16)
         self.toggle_tip = "Open / tuck away Glance"
-        self.snip_tip = "Take a screenshot"
         self._anim = QVariantAnimation(self)
         self._anim.setStartValue(0.0)
         self._anim.setEndValue(1.0)
@@ -219,9 +214,6 @@ class HandleStrip(QWidget):
     @property
     def unread(self) -> bool:
         return self._unread
-
-    def snip_rect(self) -> QRectF:
-        return QRectF(2, self.SNIP_TOP - 4, self.width() - 4, 24)
 
     def set_busy(self, busy: bool) -> None:
         self._busy = busy
@@ -258,15 +250,9 @@ class HandleStrip(QWidget):
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
-        self._hover = self._snip_hover = False
+        self._hover = False
         self.update()
         super().leaveEvent(event)
-
-    def mouseMoveEvent(self, event) -> None:
-        snip_hover = self.snip_rect().contains(event.position())
-        if snip_hover != self._snip_hover:
-            self._snip_hover = snip_hover
-            self.update()
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -276,16 +262,12 @@ class HandleStrip(QWidget):
     def mouseReleaseEvent(self, event) -> None:
         position = event.position()
         if event.button() == Qt.MouseButton.LeftButton and self._pressed and self.rect().contains(position.toPoint()):
-            if self.snip_rect().contains(position):
-                self.snip_clicked.emit()
-            else:
-                self.clicked.emit()
+            self.clicked.emit()
         self._pressed = False
 
     def event(self, event) -> bool:
         if event.type() == QEvent.Type.ToolTip:
-            tip = self.snip_tip if self.snip_rect().contains(QPointF(event.pos())) else self.toggle_tip
-            QToolTip.showText(event.globalPos(), tip, self)
+            QToolTip.showText(event.globalPos(), self.toggle_tip, self)
             return True
         return super().event(event)
 
@@ -306,12 +288,6 @@ class HandleStrip(QWidget):
         painter.setPen(QPen(QColor(*PALETTE.handle_line), 1))
         painter.drawLine(QPointF(line_x, 14), QPointF(line_x, h - 14))
         painter.drawPixmap(round((w - 16) / 2), 14, self._logo)
-        if self._snip_hover:
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(*PALETTE.handle_hover))
-            painter.drawRoundedRect(self.snip_rect(), 5, 5)
-        camera = glyph_pixmap("camera", PALETTE.text if self._snip_hover else PALETTE.text_dim, 16)
-        painter.drawPixmap(round((w - 16) / 2), self.SNIP_TOP, camera)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(*(PALETTE.grip_hover if self._hover else PALETTE.grip)))
         for dy in (-8, 0, 8):
@@ -417,7 +393,10 @@ class GlancePanel(QWidget):
     model_selected = Signal(str, str)
     placement_changed = Signal()  # screen, edge or follow-the-mouse choice changed (the app saves it)
     page_requested = Signal()
+    fill_requested = Signal()
     dictate_requested = Signal()
+    microphone_chosen = Signal(str)
+    voice_settings_requested = Signal()
 
     def __init__(self, settings: PanelSettings) -> None:
         super().__init__(
@@ -459,7 +438,6 @@ class GlancePanel(QWidget):
         self._status_timer.timeout.connect(lambda: self.content.status.setVisible(False))
 
         self.handle.clicked.connect(self.toggle)
-        self.handle.snip_clicked.connect(self.region_requested)
         self.header.snip.clicked.connect(self.region_requested)
         self.header.collapse.clicked.connect(lambda: self.collapse())
         self.header.pin.toggled.connect(self._on_pin_toggled)
@@ -471,9 +449,11 @@ class GlancePanel(QWidget):
         self.header.displays.setMenu(self.display_menu)
         self.composer.send_requested.connect(self.send_requested)
         self.composer.stop_requested.connect(self.stop_requested)
-        self.composer.region_requested.connect(self.region_requested)
         self.composer.page_requested.connect(self.page_requested)
+        self.composer.fill_requested.connect(self.fill_requested)
         self.composer.dictate_requested.connect(self.dictate_requested)
+        self.composer.microphone_chosen.connect(self.microphone_chosen)
+        self.composer.voice_settings_requested.connect(self.voice_settings_requested)
         self.composer.escape_pressed.connect(lambda: self.collapse())
         self.chat.empty.settings_requested.connect(self.settings_requested)
         for keys, slot in (
@@ -881,7 +861,6 @@ class GlancePanel(QWidget):
         region, toggle = hotkeys.get("region"), hotkeys.get("toggle")
         snip_tip = f"Take a screenshot ({region})" if region else "Take a screenshot"
         self.header.snip.setToolTip(snip_tip)
-        self.handle.snip_tip = snip_tip
         self.handle.toggle_tip = f"Open / tuck away Glance ({toggle})" if toggle else "Open / tuck away Glance"
 
     def set_busy(self, busy: bool) -> None:

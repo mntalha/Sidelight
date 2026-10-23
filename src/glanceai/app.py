@@ -20,6 +20,7 @@ from shiboken6 import isValid
 from glanceai import __version__
 from glanceai.actions.fill import FieldFiller, FillResult
 from glanceai.actions.locate import LocateResult, Locator
+from glanceai.capture.field_pick import FieldPicker, PickTarget
 from glanceai.capture.models import ScreenCapture, WebPage, is_browser
 from glanceai.capture.overlay import RegionSelector
 from glanceai.capture.pointer import PointCapturer
@@ -33,14 +34,16 @@ from glanceai.llm.registry import create_provider, is_ready
 from glanceai.llm.types import ProviderError
 from glanceai.platform import win32
 from glanceai.platform.hotkeys import HotkeyManager
-from glanceai.platform.uia import PlaceTarget, UIAutomationService
+from glanceai.platform.input import click_at
+from glanceai.platform.uia import TAB_SWITCH_WAIT_S, BrowserTab, PlaceTarget, UIAutomationService
 from glanceai.single_instance import SingleInstance
 from glanceai.ui.async_call import run_async
 from glanceai.ui.chat_view import MessageWidget
 from glanceai.ui.dialogs import attach_to, place_beside
-from glanceai.ui.guide import Guide, GuideSource, ask_place_permission
+from glanceai.ui.guide import Guide, GuideSource
 from glanceai.ui.icons import app_icon, write_glyph_file
 from glanceai.ui.panel import GlancePanel
+from glanceai.ui.pickers import ALL_WINDOWS, PagePicker, WindowPicker
 from glanceai.ui.settings_dialog import SettingsDialog
 from glanceai.ui.theme import PALETTE, resolve_theme, set_theme, stylesheet, ui_font
 from glanceai.ui.tray import Tray
@@ -52,6 +55,10 @@ CAPTURE_HIDE_DELAY_MS = 90  # time for DWM to drop the panel from captures befor
 STREAM_RENDER_INTERVAL_MS = 50
 PAGE_READ_TIMEOUT_S = 15
 PLACE_TRACK_MS = 600  # how often the guide checks whether the place moved
+MAX_WINDOW_CHOICES = 10
+PICK_SETTLE_MS = 80  # the pick layers are gone from the screen before Glance looks at what was clicked
+CARET_SETTLE_MS = 150  # an app needs a moment to move its caret after a click
+FRONT_SETTLE_MS = 200  # a window brought to the front is drawn before it's captured (under the 300 ms auto-hide)
 COPILOT = "copilot"
 GROUP_TITLES = {"copilot": "GitHub Copilot", "demo": "Offline"}
 
@@ -91,6 +98,11 @@ class GlanceApp(QObject):
         self.filler = FieldFiller(self.uia, lambda: self.settings.capture, parent=self)
         self.locator = Locator(self.uia, lambda: self.settings.capture, parent=self)
         self.guide = Guide(self)
+        self.field_picker = FieldPicker(self)
+        self._pick_text: str | None = None  # what Fill puts into the box being picked; None: the model writes it
+        self._picking = False
+        self._window_picker: WindowPicker | None = None
+        self._page_picker: PagePicker | None = None
         self._place: LocateResult | None = None
         self._putting: LocateResult | None = None  # the guide whose text is being put in place right now
         self._place_index = 0
@@ -120,8 +132,13 @@ class GlanceApp(QObject):
         p.settings_requested.connect(self.open_settings)
         p.model_selected.connect(self._on_model_selected)
         p.placement_changed.connect(self._on_placement_changed)
-        p.page_requested.connect(lambda: self.read_page())
+        p.page_requested.connect(self.choose_page)
+        p.fill_requested.connect(self.start_fill_pick)
+        self.field_picker.picked.connect(self._on_field_picked)
+        self.field_picker.cancelled.connect(self._on_field_pick_cancelled)
         p.dictate_requested.connect(self.toggle_dictation)
+        p.microphone_chosen.connect(self._on_microphone_chosen)
+        p.voice_settings_requested.connect(lambda: self.open_settings(tab="Voice"))
         self.filler.progress.connect(lambda text: self.panel.show_status(text, timeout_ms=60000))
         self.filler.filled.connect(self._on_filled)
         self.filler.failed.connect(self._on_fill_failed)
@@ -176,9 +193,11 @@ class GlanceApp(QObject):
         self.hotkeys.stop()
         self.streamer.reset()
         self.dictation.shutdown()
+        self.panel.composer.close_mic_picker()
         self.filler.cancel()
         self.locator.cancel()
         self.guide.close()
+        self.field_picker.cancel()
         self.pointer.shutdown()
         if self.uia is not None:
             self.uia.shutdown()
@@ -207,6 +226,7 @@ class GlanceApp(QObject):
             self._apply_theme()
         self.panel.apply_settings(self.settings.panel)
         self.panel.composer.max_image_side = self.settings.capture.max_image_side
+        self.panel.composer.set_microphone(self.settings.voice.device)
         win32.set_capture_excluded(int(self.panel.winId()), self.settings.capture.exclude_panel_from_capture)
         self.refresh_models()
         hotkeys = self.settings.hotkeys.bindings()
@@ -421,6 +441,63 @@ class GlanceApp(QObject):
         browsers = [w for w in windows if w.title and is_browser(win32.process_name(w.pid))]
         return next((w for w in browsers if not w.minimized), browsers[0] if browsers else None)
 
+    @staticmethod
+    def _browser_windows() -> list[win32.WindowInfo]:
+        """Browser windows, front first; minimized ones last."""
+        windows = win32.top_level_windows(exclude_pid=os.getpid(), include_minimized=True)
+        browsers = [w for w in windows if w.title and is_browser(win32.process_name(w.pid))]
+        return [w for w in browsers if not w.minimized] + [w for w in browsers if w.minimized]
+
+    def choose_page(self) -> None:
+        """The globe button: ask which open page to read (when there's more than one), then read just that one."""
+        if self.uia is None:
+            self.panel.show_status("Reading web pages needs Windows UI Automation.", error=True)
+            return
+        windows = self._browser_windows()
+        if not windows:
+            self.panel.show_status("No browser window found. Open the page in Edge, Chrome or Firefox first.", error=True)
+            return
+        picker = PagePicker(self.panel)
+        picker.chosen.connect(self._read_chosen_tab)
+        self._page_picker = picker
+        picker.show_at(self.panel.composer.page_button)
+        future = self.uia.list_tabs([(w.hwnd, win32.process_name(w.pid), w.minimized) for w in windows])
+
+        def done(tabs: list[BrowserTab] | None, error: BaseException | None) -> None:
+            if not isValid(picker) or picker.is_closed:
+                return
+            if error is not None or not tabs:
+                log.info("Could not list the open pages: %s", error)
+                picker.set_status("Couldn't list the open pages. Try again in a moment.")
+                return
+            if len(tabs) == 1:  # nothing to choose
+                picker.close()
+                self._read_chosen_tab(tabs[0])
+                return
+            picker.set_tabs(tabs)
+
+        run_async(lambda: future.result(timeout=20), done, self)
+
+    def _read_chosen_tab(self, tab: BrowserTab) -> None:
+        title = tab.title or "the page"
+        if tab.selected:
+            self.panel.show_status(f"Reading “{title}”…", timeout_ms=PAGE_READ_TIMEOUT_S * 1000)
+        else:
+            self.panel.show_status(f"Reading “{title}”: showing that tab for a moment…", timeout_ms=30000)
+        future = self.uia.read_tab(tab.token, self.settings.capture.max_page_chars)
+
+        def done(page, error: BaseException | None) -> None:
+            if error is not None or page is None or not page.text.strip():
+                log.info("Could not read the tab: %s", error)
+                self.panel.show_status(
+                    f"Couldn't read “{title}” (the browser didn't show its text). Click the globe to try again.",
+                    error=True,
+                )
+                return
+            self._attach_page(WebPage(page.title, page.url, page.text, tab.app, page.truncated))
+
+        run_async(lambda: future.result(timeout=PAGE_READ_TIMEOUT_S + TAB_SWITCH_WAIT_S + 5), done, self)
+
     # ---- dictation ---------------------------------------------------------------------------------------------
 
     def toggle_dictation(self) -> None:
@@ -440,6 +517,18 @@ class GlanceApp(QObject):
         self.panel.composer.insert_text(text)
         if self.settings.voice.send_after:
             self.panel.composer.submit()
+
+    def _on_microphone_chosen(self, name: str) -> None:
+        """A microphone picked next to the mic button; while listening, switch to it right away."""
+        self.settings.voice.device = name
+        self._save()
+        mic = f"“{name}”" if name else "the Windows default microphone"
+        if self.dictation.state == "listening":
+            self.dictation.cancel()  # what was heard so far is dropped: usually silence from the wrong microphone
+            self.dictation.start()
+            self.panel.show_status(f"Listening on {mic} now.")
+        else:
+            self.panel.show_status(f"Dictation will use {mic}.")
 
     # ---- filling fields ------------------------------------------------------------------------------------------
 
@@ -477,6 +566,96 @@ class GlanceApp(QObject):
         self.panel.end_capture()
         self.panel.handle.set_busy(self.streamer.busy)
 
+    # ---- picking a text box with the mouse ----------------------------------------------------------------------
+
+    def start_fill_pick(self) -> None:
+        """The Fill button: click a text box next, and the model writes what belongs there."""
+        _pid, provider_settings = self.settings.active_provider()
+        if provider_settings.kind == "demo":
+            self.panel.show_status(
+                "Filling fields needs a real model. Pick one in the model menu (e.g. GitHub Copilot).", error=True
+            )
+            return
+        self._begin_field_pick(None, "Click the text box Glance should fill   ·   Esc to cancel")
+
+    def fill_with(self, text: str) -> None:
+        """Fill on a suggestion: the text goes into the text box the user clicks next (no model involved)."""
+        if not text.strip():
+            return
+        self._begin_field_pick(
+            text, "Click where this goes   ·   Shift+click replaces what's in the box   ·   Esc to cancel"
+        )
+
+    def _begin_field_pick(self, text: str | None, hint: str) -> None:
+        if self.uia is None:
+            self.panel.show_status("Filling fields needs Windows UI Automation.", error=True)
+            return
+        if self.filler.busy:
+            self.panel.show_status("Still filling the last field…")
+            return
+        self._pick_text = text
+        if not self._picking:
+            self._picking = True
+            self.panel.begin_capture()  # the panel stays put while picking
+        self.field_picker.start(hint)
+        future = self.uia.field_outlines(os.getpid(), self.field_picker.window_ids())
+
+        def outline(places: list[PlaceTarget] | None, _error: BaseException | None) -> None:
+            if self.field_picker.active and places:
+                self.field_picker.set_targets(
+                    [PickTarget(p.rect, p.name or p.control_type) for p in places if p.kind == "field"]
+                )
+
+        run_async(lambda: future.result(timeout=10), outline, self)
+
+    def _stop_picking(self) -> None:
+        if self._picking:
+            self._picking = False
+            self.panel.end_capture()
+
+    def _on_field_pick_cancelled(self) -> None:
+        self._stop_picking()
+        self._pick_text = None
+
+    def _on_field_picked(self, x: int, y: int, shift: bool) -> None:
+        self._stop_picking()
+        text, self._pick_text = self._pick_text, None
+        if text is None:
+            QTimer.singleShot(PICK_SETTLE_MS, lambda: self.fill_at_cursor(at=(x, y)))
+        else:
+            QTimer.singleShot(PICK_SETTLE_MS, lambda: self._put_at(x, y, text, replace=shift))
+
+    def _put_at(self, x: int, y: int, text: str, *, replace: bool) -> None:
+        """Put ``text`` into the text box at physical (x, y): into a multi-line box at the click, or in its place."""
+        hwnd = win32.root_window_at(x, y)
+        if hwnd and win32.window_pid(hwnd) == os.getpid():
+            self.panel.show_status("Click a text box in another app, not in Glance.", error=True)
+            return
+        app, title = win32.describe_window(hwnd)
+        future = self.uia.inspect_field(x, y)
+        self.panel.handle.set_busy(True)
+        self.panel.begin_capture()  # balanced by _end_fill
+
+        def done(info, error: BaseException | None) -> None:
+            if info is None:
+                self._end_fill()
+                log.info("No text box at the click: %s", error)
+                self.panel.show_status("No text box there. Click Fill again, then click right on the box.", error=True)
+                return
+            insert = (info.multiline or info.editor) and not replace
+
+            def put() -> None:
+                # A refusal (password or read-only box) comes back through filler.failed, which ends the fill.
+                self.filler.put(info, text, hwnd=hwnd, app=app, window_title=title, insert=insert)
+
+            if insert and info.rect is not None and info.rect.contains(x, y) and not info.read_only:
+                click_at(x, y)  # the user's click was caught by the pick layer: give it to the box, for the caret
+                QTimer.singleShot(CARET_SETTLE_MS, put)
+            else:
+                put()
+
+        run_async(lambda: future.result(timeout=8), done, self)
+
     def _on_filled(self, result: FillResult) -> None:
         self._end_fill()
         if result.method == "unchanged":
@@ -490,7 +669,12 @@ class GlanceApp(QObject):
         if result.instructions and composer.input.toPlainText().strip() == result.instructions:
             composer.input.clear()  # the typed instructions have been used
         app = result.app[:-4] if result.app.lower().endswith(".exe") else result.app
-        caveat = "" if result.verified else " I couldn't confirm it took effect, so please check the field."
+        if result.verified:
+            caveat = ""
+        elif not result.target.readable:
+            caveat = " The editor doesn't show its text to other apps, so I couldn't double-check: please have a look."
+        else:
+            caveat = " I couldn't confirm it took effect, so please check the field."
         done = "Put the text into" if put else "Filled"
         body = f"{done} **{result.target.label()}** in {app or 'the app'}.{caveat}\n\n{code_block(result.text)}"
         previous = result.target.value.strip()
@@ -515,8 +699,9 @@ class GlanceApp(QObject):
     def show_where(
         self, text: str, *, exact: bool, source: QWidget | None = None, windows: list[int] | None = None
     ) -> None:
-        """Point at the place on screen where ``text`` from a reply goes (after asking), then offer to put it there.
+        """Point at the place on screen where ``text`` from a reply goes, then offer to put it there.
 
+        Glance first asks which window to look at (unless ``windows`` says): only that window is captured.
         ``exact``: ``text`` is what gets pasted (a code block); otherwise it's a whole reply and the model picks the
         part to paste. ``source`` is the widget the user clicked in: the line starts there.
         """
@@ -538,24 +723,40 @@ class GlanceApp(QObject):
             return
         model = self.settings.model or (provider_settings.models[0] if provider_settings.models else "")
         clicked = source.mapFromGlobal(QCursor.pos()) if source is not None else QPoint()
-        if self.settings.capture.ask_before_locating:
-            allowed, remember = ask_place_permission(
-                self.panel,
-                self.model_label(provider_settings, model),
-                screen=self.panel.current_screen(),
-                side=self.panel.side,
-            )
-            if not allowed:
-                return
-            if remember:
-                self.settings.capture.ask_before_locating = False
-                self._save()
+        if windows is None:
+            # Which window? Picking one is the go-ahead, and only that window is captured.
+            candidates = [w for w in win32.top_level_windows(exclude_pid=os.getpid()) if w.title][:MAX_WINDOW_CHOICES]
+            picker = WindowPicker(candidates, win32.process_name, self.model_label(provider_settings, model), self.panel)
+            picker.chosen.connect(lambda hwnd: self._locate_in(hwnd, text, exact, source, clicked))
+            self._window_picker = picker
+            point = QCursor.pos()
+            picker.show_near(QRect(point.x() - 6, point.y() - 6, 12, 12))
+            return
+        self._start_locating(text, exact, source, clicked, windows)
+
+    def _locate_in(self, hwnd: int, text: str, exact: bool, source: QWidget | None, clicked: QPoint) -> None:
+        """The window picker's choice. A window that's behind others comes to the front first: only what's on show
+        can be pointed at, and the screenshot of its area should show that window."""
+        if hwnd == ALL_WINDOWS:
+            self._start_locating(text, exact, source, clicked, None)
+            return
+        win32.bring_to_front(hwnd)
+        QTimer.singleShot(FRONT_SETTLE_MS, lambda: self._start_locating(text, exact, source, clicked, [hwnd]))
+
+    def _start_locating(
+        self, text: str, exact: bool, source: QWidget | None, clicked: QPoint, windows: list[int] | None
+    ) -> None:
+        if self.locator.busy or self.filler.busy:
+            return
+        pid, provider_settings = self.settings.active_provider()
+        model = self.settings.model or (provider_settings.models[0] if provider_settings.models else "")
         try:
             provider = create_provider(pid, provider_settings, self.secrets)
         except ProviderError as exc:
             self.panel.show_status(str(exc), error=True)
             return
         self._close_place()
+        source = source if source is not None and isValid(source) else None
         self._place_source = (source, clicked) if source is not None else None
         context = source.text if isinstance(source, MessageWidget) else ""
         self._hold_panel(True)
@@ -606,6 +807,8 @@ class GlanceApp(QObject):
         """Whether "Put it here" adds the text at the cursor rather than replacing the place's content."""
         if place.control_type == "Document":
             return True  # editors: never replace the whole document
+        if place.editor and not place.value:
+            return True  # a code editor Glance can't read (VS Code's): never replace what it can't see
         action = self._place.placement.action if self._place is not None else ""
         return action == "insert" if action else place.multiline
 
@@ -813,6 +1016,7 @@ class GlanceApp(QObject):
         self.panel.chat.add_message(user)
         reply = MessageWidget("assistant", self.model_label(provider_settings, model), placeable=True)
         reply.place_requested.connect(lambda text, exact, w=reply: self.show_where(text, exact=exact, source=w))
+        reply.fill_requested.connect(self.fill_with)
         self._assistant = reply
         self._assistant.set_markdown("")
         self.panel.chat.add_message(self._assistant)
@@ -872,14 +1076,19 @@ class GlanceApp(QObject):
 
     # ---- settings ------------------------------------------------------------------------------------------------
 
-    def open_settings(self) -> None:
+    def open_settings(self, tab: str = "") -> None:
+        """Open Settings (in front, beside the panel), on ``tab`` when given (e.g. "Voice")."""
         if self._settings_dialog is not None:
+            if tab:
+                self._settings_dialog.show_tab(tab)
             self._bring_to_front(self._settings_dialog)
             return
         self.hotkeys.stop()  # let the shortcut editors receive key combinations
         if self.panel.is_collapsed:
             self.panel.expand(focus_input=False)
         dialog = SettingsDialog(self.settings, self.secrets, self.panel)
+        if tab:
+            dialog.show_tab(tab)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.finished.connect(lambda code: self._on_settings_closed(dialog, code))
         self._settings_dialog = dialog

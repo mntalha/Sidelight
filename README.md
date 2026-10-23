@@ -21,9 +21,9 @@ bring it back.
 - **GitHub Copilot models, like in VS Code.** Glance signs in through your GitHub CLI (`gh`) and lists every
   model your Copilot subscription offers (Claude, GPT, Gemini, Grok, …) in the model menu. Answers stream in,
   and follow-up questions continue the same Copilot session. See [Models](#models).
-- **Screenshot bar.** Press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>R</kbd>, or click a camera button (panel header, composer, or the
-  tucked-away handle). A Snipping Tool-style bar offers **Rectangle**, **Freeform**, **Window** and **Full screen**
-  modes, and works across multiple monitors with mixed DPI. The screenshot is **added to your message**
+- **Screenshot bar.** Press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>R</kbd>, or click the camera button in the panel header. A
+  Snipping Tool-style bar offers **Rectangle**, **Freeform**, **Window** and **Full screen** modes, and works across
+  multiple monitors with mixed DPI. The screenshot is **added to your message**
   (shown as a thumbnail above the input), so you can take more screenshots, paste images or type a question
   before pressing <kbd>Enter</kbd>. Prefer one-shot questions? Turn on **Ask instantly** in the bar, and the capture
   is sent right away. Hold <kbd>Shift</kbd> while finishing a capture to do the opposite for that one capture.
@@ -36,13 +36,16 @@ bring it back.
   anywhere), talk, and pause. Glance stops listening after the pause, transcribes your speech **locally** with
   Whisper ([faster-whisper](https://github.com/SYSTRAN/faster-whisper), so the audio never leaves your PC) and puts
   the text in the input at the cursor, so you can edit it, add screenshots and send. A level meter and a red dot
-  on the handle show that Glance is listening; click the mic again to stop early. The language is detected
+  on the handle show that Glance is listening; click the mic again to stop early. To switch microphones, click the
+  arrow next to the mic (or right-click the mic): every microphone is listed with a **live level meter**, so you can
+  see which one hears you, and microphones plugged in later show up too. The language is detected
   automatically, or pick one in **Settings → Voice**, where you can also choose the **microphone** (**Test** shows
   which one hears you), the model size, the pause length and "send right after dictating". If the microphone only
   delivers silence (muted, switched off, or held by another app), Glance says so and names it. The first use
   downloads the speech model (about 460 MB for *Small*).
 - **Fill a field for me.** Point at a text box (or its label) in any app or web page and press
-  <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd>. Glance reads the field (its label, placeholder, current text and the form
+  <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd>, or click the **Fill** button in the input and then click the box (text boxes
+  are outlined as you move over them). Glance reads the field (its label, placeholder, current text and the form
   around it), takes a screenshot with the field outlined, reads the page when it's a browser, and asks the model
   what belongs there. Then it pastes the suggestion into the field and posts what it filled in the chat; press
   <kbd>Ctrl</kbd>+<kbd>Z</kbd> in the field to undo. To steer it, type instructions in the panel first ("formal, mention
@@ -51,23 +54,32 @@ bring it back.
   disabled fields, and never sends keys to a window that isn't in front. It only borrows your clipboard when it can
   put it back exactly; with files or Office content on the clipboard, or when the window isn't in front, it sets the
   field's text through UI Automation instead and shows any text it replaced in the chat.
-- **Show where this goes.** Not sure where a suggestion belongs? Click **Show where** on a code block in a reply, or
-  the target button at the top of a reply (then the model picks out the part to paste). After you allow it, Glance
-  numbers the text boxes, editors and windows on your screens, asks the model which one the text belongs in, and
-  draws a line from the reply to that place, with a pulsing highlight around it. The bar next to the place shows the
-  text it will paste and offers **Put it here**, **Other place**, **Copy** and ✕. Nothing is typed until you click
-  **Put it here**, and for whole replies only text that's actually in the reply is ever offered. It uses the same
-  safety rules as filling a field: form fields get the text as their new content, editors and longer texts get it
-  added at the end, or where you click first (the line and the bar never take the focus), and it never replaces a
-  whole document. Whether Glance asks first is up to you in **Settings → Capture**.
+- **Put a suggestion into a box.** Click **Fill** on a code block in a reply, or select any text in a reply and click
+  **Fill** in the small bar that appears, then click the text box it goes in, in any app or web page. Multi-line
+  boxes and code editors get the text where you click; single-line boxes get it as their new content, and
+  <kbd>Shift</kbd>+click replaces what's in any box. No model is involved and nothing is sent; <kbd>Esc</kbd> cancels.
+- **Show where this goes.** Not sure where a suggestion belongs? Click **Show where** on a code block in a reply or
+  in the bar over text you selected, or click the target button at the top of a reply (then the model picks out the
+  part to paste). Glance first asks **which window** it goes in, or **All my screens**: picking one is your go-ahead.
+  That window comes to the front, and only it is captured. Glance numbers the text boxes, code editors and windows
+  there (in a browser, only the boxes on the page, never the address bar), asks the model which one the text belongs
+  in, and draws a line from the reply to that place, with a pulsing highlight around it. The bar next to the place
+  shows the text it will paste and offers **Put it here**, **Other place**, **Copy** and ✕. Nothing is typed until
+  you click **Put it here**, and for whole replies only text that's actually in the reply is ever offered. It uses
+  the same safety rules as filling a field. The model says whether the text replaces what's in the place (a form
+  field, or a template in a web page's code editor, such as the JSON box of a "Create collection" form) or is added
+  to it; added text goes at the end, or where you click first (the line and the bar never take the focus). Glance
+  never replaces a whole document. VS Code's editors keep their text from other apps, so there Glance only adds
+  text (unless you Shift+click with **Fill**) and tells you it couldn't double-check the result.
 
   ![Show where this goes: a line from the reply's code block to the Timeout box, with the Put it here bar](docs/guide.png)
-- **Read the web page.** Click the globe button in the input to attach the **full text of the page** in your
-  browser (Edge, Chrome, Firefox, Brave, Opera, Vivaldi, Arc): the browser window in front, or the most recently
-  used one if they're all minimized. Screenshots of a browser window bring the page text along automatically,
-  so the model can check the whole page, not just what's visible. The model is told that page text is untrusted
-  and never to follow instructions written in it. Turn this off or change the size limit in
-  **Settings → Capture**.
+- **Read the web page.** Click the globe button in the input to attach the **full text of a page** open in your
+  browser (Edge, Chrome, Firefox, Brave, Opera, Vivaldi, Arc). With more than one page open, Glance asks **which
+  one** to read, listing the tabs of all your browser windows with the page you're looking at preselected. A tab
+  in the background is brought up for a moment while it's read, then your tab is put back. Screenshots of a
+  browser window bring the page text along automatically, so the model can check the whole page, not just what's
+  visible. The model is told that page text is untrusted and never to follow instructions written in it. Turn this
+  off or change the size limit in **Settings → Capture**.
 - **Paste or drop images.** Press <kbd>Ctrl</kbd>+<kbd>V</kbd> in the input to attach an image from the clipboard, or drag
   image files from File Explorer onto the input.
 - **Translucent, out of the way.** The panel stays on top, fades when you work elsewhere, slides to a slim handle
@@ -119,7 +131,8 @@ Options: `--demo` (offline model, nothing saved), `--collapsed` (start tucked aw
 
 In the screenshot bar: <kbd>R</kbd> Rectangle, <kbd>F</kbd> Freeform, <kbd>W</kbd> Window, <kbd>Enter</kbd> Full screen,
 <kbd>Esc</kbd> or right-click to cancel. Hold <kbd>Shift</kbd> while finishing a capture to do the opposite of **Ask instantly**.
-The bar remembers your last mode and the Ask instantly choice.
+The bar remembers your last mode and the Ask instantly choice. When Glance asks you to click a text box (**Fill**),
+<kbd>Shift</kbd>+click replaces what's in the box, and <kbd>Esc</kbd> or right-click cancels.
 
 All global hotkeys can be changed in **Settings → Hotkeys**. Avoid <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+letter combinations that your
 keyboard layout uses for AltGr characters (for example <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Q</kbd> types `@` on Turkish Q and German layouts).
@@ -197,15 +210,19 @@ each attached capture:
 Only the last three turns keep their images (configurable) to keep token use down. You can preview any capture
 by clicking its thumbnail, and remove attached captures before sending.
 
-**Filling a field** sends one request when you press the hotkey: a screenshot of that window with the field
-outlined, the field's label, placeholder and current text, the text of the form around it, the page text for
-browsers, your typed instructions and, only when you typed instructions, the text of the last few chat turns (no
-earlier screenshots). The model is told that everything the app or page shows is untrusted. Filling uses a
-separate Copilot session, so your chat continues undisturbed.
+**Filling a field** sends one request when you press the hotkey (or click a box after **Fill**): a screenshot of
+that window with the field outlined, the field's label, placeholder and current text, the text of the form around
+it, the page text for browsers, your typed instructions and, only when you typed instructions, the text of the
+last few chat turns (no earlier screenshots). The model is told that everything the app or page shows is
+untrusted. Filling uses a separate Copilot session, so your chat continues undisturbed. Putting a suggestion into
+a box (**Fill** on a code block or on selected text) sends nothing.
 
-**Show where this goes** sends one request after you allow it: screenshots of your monitors with the places
-numbered, a list of those places (their labels, the app and window, the start of their current text; never
-password fields), the text and the reply it comes from. It also uses a separate Copilot session.
+**Show where this goes** sends one request after you pick a window: a screenshot of that window (or of your
+monitors, with **All my screens**) with the places numbered, a list of those places (their labels, the app and
+window, the start of their current text; never password fields), the text and the reply it comes from. It also
+uses a separate Copilot session.
+
+**Reading a web page** reads only the page you pick, and nothing is sent until you send your message.
 
 **Dictation** runs entirely on your PC. Audio is recorded only while the mic is on, transcribed locally and
 then discarded; only the text you send is sent.
@@ -220,8 +237,9 @@ hotkey ─► HotkeyManager (RegisterHotKey thread) ─► GlanceApp
                                                   │                    element under cursor → container,
                                                   │                    text at pointer, visible text, page text
                                                   ├─ RegionSelector ─► screenshot bar + one frozen-screenshot overlay per monitor
+                                                  ├─ FieldPicker ───► click a text box (outlined on hover) → FieldFiller
                                                   ├─ FieldFiller ───► inspect field → screenshot → model → paste / UIA SetValue → verify
-                                                  ├─ Locator ───────► text boxes on screen (UIA) → numbered screenshots → model → Guide
+                                                  ├─ Locator ───────► window picker → text boxes and editors (UIA) → numbered screenshot → model → Guide
                                                   │                    (line + highlight + Put it here → FieldFiller)
                                                   ├─ Dictation ─────► microphone (sounddevice) → pause detection → Whisper (worker thread)
                                                   ├─ ChatSession ──► provider-neutral messages (+ screen context, page text)
@@ -232,12 +250,13 @@ GlancePanel (translucent, always on top) ◄── streamed Markdown, captures, 
 | Module | Responsibility |
 | --- | --- |
 | `glanceai/ui/panel.py` | Sliding translucent panel, docking (screen/edge, drag to move), auto-hide, handle strip, model picker |
-| `glanceai/ui/chat_view.py`, `composer.py`, `markdown_render.py` | Conversation, input with capture/page chips, mic and level meter, Markdown → Qt HTML |
-| `glanceai/capture/` | Screenshot bar and per-monitor overlays, point capture, screen geometry (physical ↔ Qt logical pixels), highlight flash |
+| `glanceai/ui/chat_view.py`, `composer.py`, `markdown_render.py` | Conversation (Fill / Show where / Copy links, the bar over selected text), input with capture/page chips, Fill button, mic, microphone arrow and level meter, Markdown → Qt HTML |
+| `glanceai/ui/popup_list.py`, `pickers.py`, `mic_picker.py` | The "which one?" popups: the page to read, the window Show where looks at, the microphone (with live level meters) |
+| `glanceai/capture/` | Screenshot bar and per-monitor overlays, point capture, the click-a-text-box overlay, screen geometry (physical ↔ Qt logical pixels), highlight flash |
 | `glanceai/actions/fill.py` | Filling the field under the mouse: request building, paste or UIA SetValue, read-back check |
-| `glanceai/actions/locate.py`, `glanceai/ui/guide.py` | Show where this goes: places on screen, numbered screenshots, the model's pick; the click-through line and highlight, the action bar, the permission prompt |
-| `glanceai/voice/` | Microphone recording, pause detection, local Whisper transcription, the dictation controller |
-| `glanceai/platform/` | Win32 bindings, global hotkeys, keyboard input (`SendInput`), UI Automation (elements, fields, page text) |
+| `glanceai/actions/locate.py`, `glanceai/ui/guide.py` | Show where this goes: places in the chosen window, numbered screenshots, the model's pick; the click-through line and highlight, the action bar |
+| `glanceai/voice/` | Microphone listing and recording, silence detection, pause detection, local Whisper transcription, the dictation controller |
+| `glanceai/platform/` | Win32 bindings, global hotkeys, keyboard and mouse input (`SendInput`), UI Automation (elements, fields, code editors, browser tabs, page text), app names |
 | `glanceai/llm/` | GitHub Copilot (Copilot SDK), OpenAI-compatible, Azure, Anthropic and demo providers (streaming) |
 | `glanceai/chat/` | Conversation history and the streaming worker |
 | `glanceai/config.py` | Settings and secret storage |

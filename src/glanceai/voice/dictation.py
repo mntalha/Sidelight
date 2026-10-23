@@ -102,7 +102,7 @@ class Dictation(QObject):
             mic = f"“{self.microphone}”" if self.microphone else "the microphone"
             self.failed.emit(
                 f"Glance only heard silence from {mic}. Check that it's switched on and not muted, "
-                "or pick another microphone in Settings → Voice."
+                "or pick another microphone with the arrow next to the mic button."
             )
             return
         self._set_state(TRANSCRIBING)

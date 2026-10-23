@@ -154,7 +154,6 @@ class CaptureSettings:
     images_in_history: int = 3
     read_web_pages: bool = True  # a capture of a browser also attaches the page's full text
     max_page_chars: int = 60000
-    ask_before_locating: bool = True  # "Show where this goes" asks before it looks at the screens
 
 
 @dataclass

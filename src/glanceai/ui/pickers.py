@@ -1,0 +1,72 @@
+"""The two "which one?" popups: the web page to read, and the window "Show where" looks at."""
+
+from __future__ import annotations
+
+from glanceai.platform.apps import app_label
+from glanceai.platform.uia import BrowserTab
+from glanceai.platform.win32 import WindowInfo
+from glanceai.ui.popup_list import ChoiceRow, PopupList
+
+ALL_WINDOWS = 0  # the "All my screens" choice
+
+
+def page_rows(tabs: list[BrowserTab]) -> list[ChoiceRow]:
+    """One row per open page; the value is the :class:`BrowserTab`."""
+    several_windows = len({tab.hwnd for tab in tabs}) > 1
+    rows = []
+    for tab in tabs:
+        where = app_label(tab.app)
+        if several_windows:
+            where += f" · window {tab.window}"
+        if tab.minimized:
+            where += " · minimized"
+        state = "showing" if tab.selected else "background tab"
+        rows.append(ChoiceRow(tab, tab.title or "Untitled page", f"{where} · {state}", glyph="globe"))
+    return rows
+
+
+def front_page(tabs: list[BrowserTab]) -> BrowserTab | None:
+    """The page most likely meant: the one the front browser window shows."""
+    return next((tab for tab in tabs if tab.selected and tab.window == 1), tabs[0] if tabs else None)
+
+
+class PagePicker(PopupList):
+    """Which open page to read; ``chosen(BrowserTab)``."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(
+            "Read which page?",
+            parent,
+            footer="Glance adds the text of the page you pick to your message. A tab in the background is shown "
+            "for a moment while it's read.",
+        )
+        self.set_status("Looking for open pages…")
+
+    def set_tabs(self, tabs: list[BrowserTab]) -> None:
+        rows = page_rows(tabs)
+        likely = front_page(tabs)
+        self.set_status("" if rows else "No open pages found.")
+        self.set_rows(rows, focus=next((row for row in rows if row.value is likely), None))
+
+
+def window_rows(windows: list[WindowInfo], process_name) -> list[ChoiceRow]:
+    """One row per window (the value is its handle), then "All my screens" (:data:`ALL_WINDOWS`)."""
+    rows = [
+        ChoiceRow(window.hwnd, window.title, app_label(process_name(window.pid)), glyph="snip_window")
+        for window in windows
+    ]
+    rows.append(ChoiceRow(ALL_WINDOWS, "All my screens", "Glance looks at every window", glyph="displays"))
+    return rows
+
+
+class WindowPicker(PopupList):
+    """Which window "Show where" looks at; ``chosen(hwnd)``, or ``chosen(ALL_WINDOWS)``."""
+
+    def __init__(self, windows: list[WindowInfo], process_name, model_label: str, parent=None) -> None:
+        super().__init__(
+            "Where should this go?",
+            parent,
+            footer=f"Glance takes a screenshot of the window you pick and sends it, with the text boxes in it, to "
+            f"{model_label}. Nothing is typed until you click Put it here.",
+        )
+        self.set_rows(window_rows(windows, process_name))

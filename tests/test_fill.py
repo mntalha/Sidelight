@@ -190,7 +190,7 @@ class FakeKeyboard:
     def modifiers_down(self) -> bool:
         return False
 
-    def paste(self, text: str, *, select_all=False, allowed=lambda: True):
+    def paste(self, text: str, *, select_all=False, to_end=False, allowed=lambda: True):
         if not self.can_paste:
             return None
         if self.before_keys is not None:
@@ -199,6 +199,8 @@ class FakeKeyboard:
             return None
         if select_all:
             self.actions.append(("select_all",))
+        if to_end:
+            self.actions.append(("to_end",))
         self.actions.append(("paste", text))
         if self.uia.paste_works:
             self.uia.pasted = text

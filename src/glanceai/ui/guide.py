@@ -14,11 +14,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPolygonF, QScreen
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import (
-    QCheckBox,
-    QDialog,
-    QDialogButtonBox,
     QFrame,
     QGraphicsDropShadowEffect,
     QHBoxLayout,
@@ -32,7 +29,6 @@ from PySide6.QtWidgets import (
 from glanceai.capture.screens import ScreenGeom, geom_for_physical_point, screen_geoms
 from glanceai.geometry import Rect
 from glanceai.platform import win32
-from glanceai.ui.dialogs import attach_to, place_beside
 from glanceai.ui.icons import set_glyph
 
 LINE_COLOR = QColor("#2f7cf6")
@@ -476,48 +472,3 @@ class Guide(QObject):
         for canvas in self.canvases.values():
             region = None if drawing else canvas.pulse_region()
             canvas.update() if region is None else canvas.update(region)
-
-
-class PlacePermissionDialog(QDialog):
-    """Asks once per use (unless told not to) before Glance looks at the screens."""
-
-    def __init__(self, model_label: str, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setWindowTitle("Show where this goes?")
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 16, 18, 14)
-        layout.setSpacing(12)
-        title = QLabel("Show where this goes?")
-        title.setObjectName("Title")
-        layout.addWidget(title)
-        body = QLabel(
-            "To find the place, Glance takes screenshots of your screens, numbers the text boxes and windows on "
-            f"them, and sends them with the text to {model_label}. Then it draws a line to the place it suggests.\n\n"
-            "Nothing is typed until you click “Put it here”."
-        )
-        body.setWordWrap(True)
-        body.setMinimumWidth(380)
-        layout.addWidget(body)
-        self.remember = QCheckBox("Don't ask me again")
-        layout.addWidget(self.remember)
-        buttons = QDialogButtonBox()
-        show = buttons.addButton("Show me", QDialogButtonBox.ButtonRole.AcceptRole)
-        show.setDefault(True)
-        buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-
-
-def ask_place_permission(
-    host: QWidget, model_label: str, *, screen: QScreen | None = None, side: str = "right"
-) -> tuple[bool, bool]:
-    """(allowed, don't ask again)."""
-    dialog = PlacePermissionDialog(model_label)
-    attach_to(dialog, host)
-    if screen is not None:
-        place_beside(dialog, host.frameGeometry(), screen, side)
-    allowed = dialog.exec() == QDialog.DialogCode.Accepted
-    remember = allowed and dialog.remember.isChecked()
-    dialog.deleteLater()
-    return allowed, remember

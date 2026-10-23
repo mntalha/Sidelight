@@ -23,9 +23,11 @@ from glanceai.config import CaptureSettings, MemorySecretStore, ProviderSettings
 from glanceai.geometry import Rect
 from glanceai.llm.base import ChatProvider
 from glanceai.platform.uia import FieldInfo, PlaceTarget
+from glanceai.platform.win32 import WindowInfo
 from glanceai.ui.chat_view import MessageWidget
 from glanceai.ui.guide import Guide, GuideSource, bar_origin, curve, edge_point, guide_path, preview_text
 from glanceai.ui.markdown_render import action_href
+from glanceai.ui.pickers import ALL_WINDOWS
 
 
 def done(value) -> Future:
@@ -354,21 +356,33 @@ def test_show_where_needs_a_real_model(glance):
     assert "needs a real model" in glance.panel.content.status.text() and not glance.locator.busy
 
 
-def test_show_where_asks_first_and_can_stop_asking(glance, qtbot, monkeypatch):
-    asked, starts = [], []
-    monkeypatch.setattr("glanceai.app.ask_place_permission", lambda *a, **k: asked.append(1) or (False, False))
+def test_show_where_asks_which_window_and_only_looks_there(glance, qtbot, monkeypatch):
+    windows = [WindowInfo(11, Rect(0, 0, 800, 600), "Settings", "C", 101), WindowInfo(22, Rect(0, 0, 9, 9), "Shell", "C", 102)]
+    monkeypatch.setattr("glanceai.app.win32.top_level_windows", lambda exclude_pid=None, include_minimized=False: windows)
+    monkeypatch.setattr("glanceai.app.win32.process_name", lambda pid: {101: "settings.exe", 102: "WindowsTerminal.exe"}[pid])
+    starts = []
     monkeypatch.setattr(glance.locator, "start", lambda text, **kwargs: starts.append((text, kwargs)) or True)
+    fronted = []
+    monkeypatch.setattr("glanceai.app.win32.bring_to_front", lambda hwnd: fronted.append(hwnd) or True)
     glance.show_where("30", exact=True)
-    assert asked and not starts and glance.settings.capture.ask_before_locating
-    monkeypatch.setattr("glanceai.app.ask_place_permission", lambda *a, **k: (True, True))
-    glance.show_where("30", exact=True)
+    picker = glance._window_picker
+    assert [row.value for row in picker.rows] == [11, 22, ALL_WINDOWS] and not starts
+    assert (picker.rows[1].title, picker.rows[1].detail) == ("Shell", "Terminal")
+    assert "takes a screenshot of the window you pick" in picker.footer.text()
+    picker.rows[0].click()  # picking a window is the go-ahead
+    assert fronted == [11] and not starts  # it comes to the front first (it may be behind others), then Glance looks
     qtbot.waitUntil(lambda: bool(starts), timeout=3000)
-    assert starts[0][0] == "30" and starts[0][1]["exact"] and not glance.settings.capture.ask_before_locating
-    asked.clear()
-    monkeypatch.setattr("glanceai.app.ask_place_permission", lambda *a, **k: asked.append(1) or (True, False))
-    glance.show_where("Set it to 31.", exact=False)  # no longer asks
+    assert starts[0][0] == "30" and starts[0][1]["windows"] == [11] and starts[0][1]["exact"]
+    glance._close_place()
+    glance.show_where("Set it to 31.", exact=False)
+    glance._window_picker.rows[-1].click()  # "All my screens"
     qtbot.waitUntil(lambda: len(starts) == 2, timeout=3000)
-    assert not asked and starts[1][1]["exact"] is False
+    assert starts[1][1]["windows"] is None and starts[1][1]["exact"] is False and fronted == [11]
+    glance._close_place()
+    glance.show_where("32", exact=True)
+    glance._window_picker.close()  # closing it is a no
+    qtbot.wait(50)
+    assert len(starts) == 2
 
 
 def test_the_place_is_shown_and_can_be_cycled_copied_and_closed(glance, monkeypatch):
@@ -445,10 +459,8 @@ def test_a_finished_put_only_closes_its_own_guide(glance, monkeypatch):
 
 def test_show_where_waits_for_a_running_fill(glance, monkeypatch):
     monkeypatch.setattr(type(glance.filler), "busy", property(lambda self: True))
-    asked = []
-    monkeypatch.setattr("glanceai.app.ask_place_permission", lambda *a, **k: asked.append(1) or (True, False))
     glance.show_where("30", exact=True)
-    assert "Still filling" in glance.panel.content.status.text() and not asked
+    assert "Still filling" in glance.panel.content.status.text() and glance._window_picker is None
 
 
 def test_insert_or_replace(glance):
@@ -459,6 +471,9 @@ def test_insert_or_replace(glance):
     glance._place.placement.action = "replace"
     assert not glance._place_inserts(field_place(1, multiline=True))
     assert glance._place_inserts(field_place(1, control_type="Document"))
+    template = field_place(1, control_type="Code editor", editor=True, multiline=True, value='{ "id": "" }')
+    assert not glance._place_inserts(template)  # a web page's JSON template: the model may replace it
+    assert glance._place_inserts(field_place(1, control_type="Code editor", editor=True, multiline=True, value=""))
 
 
 def test_replies_from_the_model_can_show_where(glance, qtbot):

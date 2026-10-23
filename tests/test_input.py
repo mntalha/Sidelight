@@ -5,7 +5,16 @@ from PySide6.QtCore import QByteArray, QMimeData
 from PySide6.QtGui import QClipboard, QColor, QGuiApplication, QImage
 
 from glanceai.platform import input as input_module
-from glanceai.platform.input import NO_HISTORY_FORMAT, VK_A, VK_CONTROL, VK_V, Keyboard, restorable, snapshot
+from glanceai.platform.input import (
+    NO_HISTORY_FORMAT,
+    VK_A,
+    VK_CONTROL,
+    VK_END,
+    VK_V,
+    Keyboard,
+    restorable,
+    snapshot,
+)
 
 RTF = 'application/x-qt-windows-mime;value="Rich Text Format"'
 CF_UNICODETEXT, CF_HDROP, CF_ENHMETAFILE = 13, 15, 14
@@ -72,6 +81,13 @@ def test_paste_borrows_the_clipboard_and_puts_it_back(clipboard):
     board.setText("copied later")
     pending.restore()  # only once
     assert board.text() == "copied later"
+
+
+def test_a_paste_can_go_to_the_end_first(clipboard):
+    _board, sent = clipboard
+    Keyboard(restore_fallback_ms=60000).paste("More", to_end=True).restore()
+    (keys,) = sent
+    assert [vk for vk, flags in keys if not flags] == [VK_CONTROL, VK_END, VK_CONTROL, VK_V]
 
 
 def test_the_clipboard_comes_back_on_its_own(clipboard, qtbot):

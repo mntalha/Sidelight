@@ -1,9 +1,9 @@
 """Markdown -> the HTML subset Qt's rich-text engine understands, with Pygments syntax highlighting.
 
 Fenced code blocks are handled here (not by Python-Markdown) so that half-streamed responses with an unclosed
-fence still render as code, and so every block gets a header with a "Copy" link and, for finished replies, a "Show
-where" link. Those links carry a key that is new for every render (see :func:`action_href`), so a link written in the
-model's text can never trigger them. Raw HTML and images in model output are not rendered.
+fence still render as code, and so every block gets a header with a "Copy" link and, for finished replies, "Fill"
+and "Show where" links. Those links carry a key that is new for every render (see :func:`action_href`), so a link
+written in the model's text can never trigger them. Raw HTML and images in model output are not rendered.
 """
 
 from __future__ import annotations
@@ -42,7 +42,8 @@ class Rendered:
 
 
 def action_href(key: str, action: str, index: int) -> str:
-    """Address of a link Glance adds itself (``copy`` or ``place`` a code block): ``glance:<key>:<action>:<index>``."""
+    """Address of a link Glance adds itself (``copy``, ``fill`` or ``place`` a code block):
+    ``glance:<key>:<action>:<index>``."""
     return f"glance:{key}:{action}:{index}"
 
 
@@ -51,7 +52,7 @@ def parse_action(href: str, key: str) -> tuple[str, int] | None:
     parts = href.split(":")
     if len(parts) != 4 or parts[0] != "glance" or not key or not secrets.compare_digest(parts[1], key):
         return None
-    if parts[2] not in ("copy", "place") or not parts[3].isdigit():
+    if parts[2] not in ("copy", "fill", "place") or not parts[3].isdigit():
         return None
     return parts[2], int(parts[3])
 
@@ -124,7 +125,11 @@ def code_block_html(code: str, lang: str, index: int, placeable: bool = False, k
     link = f'style="color: {p.text_dim}; text-decoration: none; font-size: 8.5pt;"'
     actions = f'<a href="{action_href(key, "copy", index)}" {link}>Copy</a>'
     if placeable:
-        actions = f'<a href="{action_href(key, "place", index)}" {link}>Show where</a>&nbsp;&nbsp;&nbsp;' + actions
+        space = "&nbsp;&nbsp;&nbsp;"
+        actions = (
+            f'<a href="{action_href(key, "fill", index)}" {link}>Fill</a>{space}'
+            f'<a href="{action_href(key, "place", index)}" {link}>Show where</a>{space}' + actions
+        )
     return (
         f'<table width="100%" cellspacing="0" cellpadding="6" style="margin-top: 2px; margin-bottom: 10px;">'
         f'<tr><td style="background-color: {p.code_header};"><span style="color: {p.text_faint}; '
@@ -137,7 +142,7 @@ def code_block_html(code: str, lang: str, index: int, placeable: bool = False, k
 
 
 def render_markdown(text: str, placeable: bool = False) -> Rendered:
-    """``placeable`` adds a "Show where" link to every code block (next to "Copy")."""
+    """``placeable`` adds "Fill" and "Show where" links to every code block (next to "Copy")."""
     code_blocks: list[str] = []
     key = secrets.token_hex(8)
 

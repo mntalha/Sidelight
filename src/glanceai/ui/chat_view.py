@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QPoint, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QCursor, QDesktopServices, QGuiApplication, QPixmap, QTextOption
 from PySide6.QtWidgets import (
     QDialog,
@@ -93,6 +93,9 @@ class MarkdownView(QTextBrowser):
     """Read-only rich text that grows to fit its content (the surrounding list scrolls, not this)."""
 
     place_requested = Signal(str)  # "Show where" on a code block: its text
+    fill_requested = Signal(str)  # "Fill" on a code block: its text
+    selection_finished = Signal(str, QPoint)  # text selected with the mouse in a finished reply, where it ended
+    selection_cleared = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -106,12 +109,26 @@ class MarkdownView(QTextBrowser):
         self.document().setDocumentMargin(1)
         self.document().documentLayout().documentSizeChanged.connect(self._fit)
         self.anchorClicked.connect(self._on_anchor)
+        self.selectionChanged.connect(self._on_selection_changed)
         self.code_blocks: list[str] = []
         self.action_key = ""
         self._source: tuple[str, str] = ("plain", "")
         self._placeable = False
         self._apply_colors()
         self.setFixedHeight(20)
+
+    def selected_text(self) -> str:
+        """The selection as plain text (Qt marks line breaks in a selection with U+2029)."""
+        return self.textCursor().selectedText().replace("\u2029", "\n").replace("\u2028", "\n").strip()
+
+    def mouseReleaseEvent(self, event) -> None:
+        super().mouseReleaseEvent(event)
+        if self._placeable and event.button() == Qt.MouseButton.LeftButton and self.selected_text():
+            self.selection_finished.emit(self.selected_text(), event.globalPosition().toPoint())
+
+    def _on_selection_changed(self) -> None:
+        if not self.textCursor().hasSelection():
+            self.selection_cleared.emit()
 
     def _apply_colors(self) -> None:
         self.setStyleSheet(f"QTextBrowser {{ background: transparent; border: none; color: {PALETTE.text}; }}")
@@ -161,11 +178,41 @@ class MarkdownView(QTextBrowser):
             if 0 <= index < len(self.code_blocks):
                 if kind == "place" and self._placeable:
                     self.place_requested.emit(self.code_blocks[index])
+                elif kind == "fill" and self._placeable:
+                    self.fill_requested.emit(self.code_blocks[index])
                 elif kind == "copy":
                     QGuiApplication.clipboard().setText(self.code_blocks[index])
                     QToolTip.showText(QCursor.pos(), "Copied", self)
         elif url.scheme() in ("http", "https"):
             QDesktopServices.openUrl(url)
+
+
+class SelectionBar(QFrame):
+    """Floats over text selected in a reply: Fill a box with it, or show where it goes."""
+
+    fill_clicked = Signal()
+    place_clicked = Signal()
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setObjectName("SnipBar")
+        self.text = ""
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(4, 2, 4, 2)
+        layout.setSpacing(0)
+        for glyph, label, tip, signal in (
+            ("fill", "Fill", "Click a text box next: the selected text goes into it", self.fill_clicked),
+            ("place", "Show where", "Point at where the selected text goes on your screen", self.place_clicked),
+        ):
+            button = QToolButton()
+            set_glyph(button, glyph, "accent", 14)
+            button.setText(label)
+            button.setToolTip(tip)
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(signal)
+            layout.addWidget(button)
+        self.hide()
 
 
 class PageBadge(QFrame):
@@ -192,7 +239,8 @@ class PageBadge(QFrame):
 
 
 class MessageWidget(QFrame):
-    place_requested = Signal(str, bool)  # text, exact (a code block) or not (the whole reply: the model picks)
+    place_requested = Signal(str, bool)  # text, exact (a code block or selection) or not (the whole reply: the model picks)
+    fill_requested = Signal(str)  # a code block or selection to put into the text box the user clicks next
 
     def __init__(
         self,
@@ -255,12 +303,40 @@ class MessageWidget(QFrame):
 
         self.body = MarkdownView()
         self.body.place_requested.connect(lambda text: self.place_requested.emit(text, True))
+        self.body.fill_requested.connect(self.fill_requested)
+        self.body.selection_finished.connect(self._show_selection_bar)
+        self.body.selection_cleared.connect(self._hide_selection_bar)
         layout.addWidget(self.body)
         self.note = QLabel()
         self.note.setWordWrap(True)
         self.note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.note.setVisible(False)
         layout.addWidget(self.note)
+        self.selection_bar = SelectionBar(self)
+        self.selection_bar.fill_clicked.connect(lambda: self._use_selection(self.fill_requested.emit))
+        self.selection_bar.place_clicked.connect(lambda: self._use_selection(lambda text: self.place_requested.emit(text, True)))
+
+    def _show_selection_bar(self, text: str, global_pos: QPoint) -> None:
+        bar = self.selection_bar
+        bar.text = text
+        bar.adjustSize()
+        point = self.mapFromGlobal(global_pos)
+        x = min(max(4, point.x() - bar.width() // 2), max(4, self.width() - bar.width() - 4))
+        y = point.y() - bar.height() - 10
+        if y < 0:
+            y = point.y() + 14
+        bar.move(x, y)
+        bar.show()
+        bar.raise_()
+
+    def _hide_selection_bar(self) -> None:
+        self.selection_bar.hide()
+
+    def _use_selection(self, emit) -> None:
+        text = self.selection_bar.text
+        self.selection_bar.hide()
+        if text:
+            emit(text)
 
     def set_user_text(self, text: str) -> None:
         self.text = text

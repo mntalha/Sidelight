@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 from collections.abc import Callable
@@ -67,7 +68,8 @@ def microphones() -> list[Microphone]:
     try:
         import sounddevice as sd
 
-        return list_microphones(list(sd.query_devices()), list(sd.query_hostapis()))
+        with _portaudio:
+            return list_microphones(list(sd.query_devices()), list(sd.query_hostapis()))
     except Exception:  # noqa: BLE001 - no PortAudio, no devices
         return []
 
@@ -77,10 +79,11 @@ def default_microphone() -> str:
     try:
         import sounddevice as sd
 
-        index = sd.default.device[0]
-        if index is None or index < 0:
-            index = sd.query_hostapis(0)["default_input_device"]
-        return str(sd.query_devices(index)["name"]) if index is not None and index >= 0 else ""
+        with _portaudio:
+            index = sd.default.device[0]
+            if index is None or index < 0:
+                index = sd.query_hostapis(0)["default_input_device"]
+            return str(sd.query_devices(index)["name"]) if index is not None and index >= 0 else ""
     except Exception:  # noqa: BLE001
         return ""
 
@@ -90,17 +93,42 @@ def device_index(name: str) -> int | None:
     try:
         import sounddevice as sd
 
-        apis = sd.query_hostapis()
-        for index, device in enumerate(sd.query_devices()):
-            if (
-                device["name"] == name
-                and device["max_input_channels"] > 0
-                and apis[device["hostapi"]]["name"] == "MME"
-            ):
-                return index
+        with _portaudio:
+            apis = sd.query_hostapis()
+            for index, device in enumerate(sd.query_devices()):
+                if (
+                    device["name"] == name
+                    and device["max_input_channels"] > 0
+                    and apis[device["hostapi"]]["name"] == "MME"
+                ):
+                    return index
     except Exception:  # noqa: BLE001
         pass
     return None
+
+
+# PortAudio reads the list of devices once. Re-reading it (so a microphone plugged in later shows up) restarts
+# PortAudio, which would break open recordings: the lock and the count of open streams keep the two apart.
+_portaudio = threading.RLock()
+_open_streams = 0
+
+
+def refresh_devices() -> bool:
+    """Re-read the audio devices; skipped (False) while any microphone is being recorded or measured."""
+    try:
+        import sounddevice as sd
+    except Exception:  # noqa: BLE001 - no PortAudio
+        return False
+    with _portaudio:
+        if _open_streams:
+            return False
+        try:
+            sd._terminate()
+            sd._initialize()
+        except Exception:  # noqa: BLE001
+            log.warning("Could not re-read the audio devices", exc_info=True)
+            return False
+    return True
 
 
 def resample(audio: np.ndarray, source_rate: int, target_rate: int = SAMPLE_RATE) -> np.ndarray:
@@ -186,12 +214,14 @@ class Recorder:
     """Records mono audio from a microphone on PortAudio's callback thread.
 
     ``device`` is a microphone's name from :func:`microphones` ("" for the Windows default). When that microphone
-    isn't connected the default one is used and ``missing`` names the one that was asked for.
+    isn't connected the default one is used and ``missing`` names the one that was asked for. With ``keep=False``
+    the audio is only measured (levels), never stored.
     """
 
-    def __init__(self, on_level: Callable[[float], None], device: str = "") -> None:
+    def __init__(self, on_level: Callable[[float], None], device: str = "", *, keep: bool = True) -> None:
         self._on_level = on_level
         self._wanted = device
+        self._keep = keep
         self._stream = None
         self._chunks: list[np.ndarray] = []
         self._lock = threading.Lock()
@@ -202,42 +232,58 @@ class Recorder:
     def start(self) -> None:
         import sounddevice as sd
 
-        index = device_index(self._wanted) if self._wanted else None
-        self.missing = self._wanted if self._wanted and index is None else ""
-        self.device_name = str(sd.query_devices(index, "input")["name"]) if index is not None else default_microphone()
-        rate = SAMPLE_RATE
-        try:
-            sd.check_input_settings(device=index, samplerate=rate, channels=1, dtype="float32")
-        except Exception:  # noqa: BLE001 - fall back to the device's own rate and resample afterwards
-            rate = int(sd.query_devices(index, "input")["default_samplerate"])
-        self.rate = rate
-        self._chunks = []
-        self._stream = sd.InputStream(
-            device=index,
-            samplerate=rate,
-            channels=1,
-            dtype="float32",
-            blocksize=int(rate * BLOCK_SECONDS),
-            callback=self._callback,
-        )
-        self._stream.start()
+        global _open_streams
+        with _portaudio:
+            index = device_index(self._wanted) if self._wanted else None
+            self.missing = self._wanted if self._wanted and index is None else ""
+            self.device_name = (
+                str(sd.query_devices(index, "input")["name"]) if index is not None else default_microphone()
+            )
+            rate = SAMPLE_RATE
+            try:
+                sd.check_input_settings(device=index, samplerate=rate, channels=1, dtype="float32")
+            except Exception:  # noqa: BLE001 - fall back to the device's own rate and resample afterwards
+                rate = int(sd.query_devices(index, "input")["default_samplerate"])
+            self.rate = rate
+            self._chunks = []
+            stream = sd.InputStream(
+                device=index,
+                samplerate=rate,
+                channels=1,
+                dtype="float32",
+                blocksize=int(rate * BLOCK_SECONDS),
+                callback=self._callback,
+            )
+            try:
+                stream.start()
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    stream.close()
+                raise
+            self._stream = stream
+            _open_streams += 1
 
     def _callback(self, data, _frames, _time, status) -> None:
         if status:
             log.debug("audio input status: %s", status)
         block = data[:, 0].copy()
-        with self._lock:
-            self._chunks.append(block)
+        if self._keep:
+            with self._lock:
+                self._chunks.append(block)
         self._on_level(rms(block))
 
     def stop(self) -> np.ndarray:
-        """Stop recording; returns 16 kHz mono float32 audio."""
+        """Stop recording; returns 16 kHz mono float32 audio (nothing with ``keep=False``)."""
+        global _open_streams
         stream, self._stream = self._stream, None
         if stream is not None:
             try:
                 stream.stop()
             finally:
-                stream.close()
+                with contextlib.suppress(Exception):
+                    stream.close()
+                with _portaudio:
+                    _open_streams -= 1
         with self._lock:
             chunks, self._chunks = self._chunks, []
         audio = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
