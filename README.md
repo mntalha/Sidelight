@@ -60,19 +60,41 @@ bring it back.
   <kbd>Shift</kbd>+click replaces what's in any box. No model is involved and nothing is sent; <kbd>Esc</kbd> cancels.
 - **Show where this goes.** Not sure where a suggestion belongs? Click **Show where** on a code block in a reply or
   in the bar over text you selected, or click the target button at the top of a reply (then the model picks out the
-  part to paste). Glance first asks **which window** it goes in, or **All my screens**: picking one is your go-ahead.
-  That window comes to the front, and only it is captured. Glance numbers the text boxes, code editors and windows
-  there (in a browser, only the boxes on the page, never the address bar), asks the model which one the text belongs
-  in, and draws a line from the reply to that place, with a pulsing highlight around it. The bar next to the place
-  shows the text it will paste and offers **Put it here**, **Other place**, **Copy** and ✕. Nothing is typed until
-  you click **Put it here**, and for whole replies only text that's actually in the reply is ever offered. It uses
-  the same safety rules as filling a field. The model says whether the text replaces what's in the place (a form
-  field, or a template in a web page's code editor, such as the JSON box of a "Create collection" form) or is added
-  to it; added text goes at the end, or where you click first (the line and the bar never take the focus). Glance
-  never replaces a whole document. VS Code's editors keep their text from other apps, so there Glance only adds
-  text (unless you Shift+click with **Fill**) and tells you it couldn't double-check the result.
+  part to paste). Here's what happens, step by step:
+  1. Glance asks **which window** to look at (or **All my screens**). Picking one is your go-ahead; that window
+     comes to the front, and only it is captured.
+  2. If Glance's panel covers part of it (a maximized browser, say), Glance asks **"Make Edge smaller?"** (see
+     below).
+  3. A small note at the top of that window says what Glance is doing and for how long: "Looking at Edge…",
+     "Asking Claude Sonnet 5 where this goes… 4 s". If nothing fits, the note says why.
+  4. Glance numbers the text boxes, code editors and windows there (in a browser, only the boxes on the page,
+     never the address bar), asks the model which one the text belongs in, and draws a line from the reply to that
+     place, with a pulsing highlight around it.
+  5. The bar next to the place shows the text it will paste and offers **Put it here**, **Other place**, **Copy**
+     and ✕. Nothing is typed until you click **Put it here**.
+
+  For whole replies only text that's actually in the reply is ever offered. It uses the same safety rules as
+  filling a field. The model says whether the text replaces what's in the place (a form field, or a template in a
+  web page's code editor, such as the JSON box of a "Create collection" form) or is added to it; added text goes at
+  the end, or where you click first (the line and the bar never take the focus). Glance never replaces a whole
+  document. VS Code's editors keep their text from other apps, so there Glance only adds text (unless you
+  Shift+click with **Fill**) and tells you it couldn't double-check the result. If the page rebuilds a box while
+  it's highlighted (many web apps do), Glance finds it again when you click **Put it here**.
 
   ![Show where this goes: a line from the reply's code block to the Timeout box, with the Put it here bar](docs/guide.png)
+- **Make the window smaller, with your permission.** When the window you pick is under Glance's panel (a maximized
+  or full-screen browser, say), Glance can't point at what the panel covers, so it asks **"Make Edge smaller?"**:
+  **Yes, make it smaller** puts the window beside the panel; **Yes, and don't ask again** stops the question;
+  **No, leave it as it is** looks at the window as it is; closing the question cancels. The window stays smaller
+  while you work through the steps (nothing jumps back and forth between them), and a banner in Glance says so.
+  Click **Done, put it back** in that banner when you've finished, and the window goes back the way it was
+  (maximized again, if it was). Quitting Glance puts it back too, and a window you resize yourself in the meantime
+  is left as you made it. Change the choice later in **Settings → Capture**.
+- **Show me what to click.** For a step such as "Click the blue **Create collection** button at the top", Glance
+  points at that button (or link, tab, menu item) so you don't have to look for it: click **Show where** after the
+  step in the reply (Glance adds the link to every step that says to click something), or select the step and click
+  **Show where** in the bar that appears. The bar says **Click here** and there's nothing to paste; once you click the
+  highlighted control, the guide goes away.
 - **Read the web page.** Click the globe button in the input to attach the **full text of a page** open in your
   browser (Edge, Chrome, Firefox, Brave, Opera, Vivaldi, Arc). With more than one page open, Glance asks **which
   one** to read, listing the tabs of all your browser windows with the page you're looking at preselected. A tab
@@ -84,8 +106,9 @@ bring it back.
   image files from File Explorer onto the input.
 - **Translucent, out of the way.** The panel stays on top, fades when you work elsewhere, slides to a slim handle
   after a short delay and comes back on click or <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd>. A dot on the handle pulses while
-  an answer streams and stays lit when an unread reply arrives. Pin the panel to keep it open. The ✕ at the top right
-  quits Glance (so does **Quit Glance** in the tray menu); the arrow next to it only tucks the panel away.
+  an answer streams and stays lit when an unread reply arrives. Pin the panel to keep it open. Click the handle (the
+  three dots) or press <kbd>Esc</kbd> to tuck it away; the ✕ at the top right quits Glance (so does **Quit Glance** in
+  the tray menu).
 - **Any monitor, either edge.** Drag the panel by its header (or its tucked-away handle) to another monitor and
   drop it on the left or right half to dock it to that edge, or pick a screen from the two-monitor button in the
   header. See [Multiple monitors](#multiple-monitors).
@@ -220,8 +243,9 @@ a box (**Fill** on a code block or on selected text) sends nothing.
 
 **Show where this goes** sends one request after you pick a window: a screenshot of that window (or of your
 monitors, with **All my screens**) with the places numbered, a list of those places (their labels, the app and
-window, the start of their current text; never password fields), the text and the reply it comes from. It also
-uses a separate Copilot session.
+window, the start of their current text; never password fields; for a step that says to click something, also the
+names of the buttons, links and tabs it could mean), the text and the reply it comes from. It also uses a separate
+Copilot session.
 
 **Reading a web page** reads only the page you pick, and nothing is sent until you send your message.
 
@@ -240,8 +264,9 @@ hotkey ─► HotkeyManager (RegisterHotKey thread) ─► GlanceApp
                                                   ├─ RegionSelector ─► screenshot bar + one frozen-screenshot overlay per monitor
                                                   ├─ FieldPicker ───► click a text box (outlined on hover) → FieldFiller
                                                   ├─ FieldFiller ───► inspect field → screenshot → model → paste / UIA SetValue → verify
-                                                  ├─ Locator ───────► window picker → text boxes and editors (UIA) → numbered screenshot → model → Guide
-                                                  │                    (line + highlight + Put it here → FieldFiller)
+                                                  ├─ Locator ───────► window picker → make it smaller? → text boxes, editors and the controls a step names (UIA)
+                                                  │                    → numbered screenshot → model → Guide
+                                                  │                    (line + highlight + Put it here → FieldFiller, or "Click here")
                                                   ├─ Dictation ─────► microphone (sounddevice) → pause detection → Whisper (worker thread)
                                                   ├─ ChatSession ──► provider-neutral messages (+ screen context, page text)
                                                   └─ ChatStreamer ─► provider.stream_chat() on a worker thread
@@ -251,13 +276,13 @@ GlancePanel (translucent, always on top) ◄── streamed Markdown, captures, 
 | Module | Responsibility |
 | --- | --- |
 | `glanceai/ui/panel.py` | Sliding translucent panel, docking (screen/edge, drag to move), auto-hide, handle strip, model picker |
-| `glanceai/ui/chat_view.py`, `composer.py`, `markdown_render.py` | Conversation (Fill / Show where / Copy links, the bar over selected text), input with capture/page chips, Fill button, mic, microphone arrow and level meter, Markdown → Qt HTML |
-| `glanceai/ui/popup_list.py`, `pickers.py`, `mic_picker.py` | The "which one?" popups: the page to read, the window Show where looks at, the microphone (with live level meters) |
+| `glanceai/ui/chat_view.py`, `composer.py`, `markdown_render.py` | Conversation (Fill / Show where / Copy links, Show where after steps that say to click something, the bar over selected text), input with capture/page chips, Fill button, mic, microphone arrow and level meter, Markdown → Qt HTML |
+| `glanceai/ui/popup_list.py`, `pickers.py`, `mic_picker.py` | The "which one?" popups: the page to read, the window Show where looks at and whether to make it smaller, the microphone (with live level meters) |
 | `glanceai/capture/` | Screenshot bar and per-monitor overlays, point capture, the click-a-text-box overlay, screen geometry (physical ↔ Qt logical pixels), highlight flash |
 | `glanceai/actions/fill.py` | Filling the field under the mouse: request building, paste or UIA SetValue, read-back check |
-| `glanceai/actions/locate.py`, `glanceai/ui/guide.py` | Show where this goes: places in the chosen window, numbered screenshots, the model's pick; the click-through line and highlight, the action bar |
+| `glanceai/actions/locate.py`, `steps.py`, `glanceai/ui/guide.py` | Show where this goes: places in the chosen window, numbered screenshots, the model's pick; steps that say to click something and the controls they name; the click-through line and highlight, the action bar |
 | `glanceai/voice/` | Microphone listing and recording, silence detection, pause detection, local Whisper transcription, the dictation controller |
-| `glanceai/platform/` | Win32 bindings, global hotkeys, keyboard and mouse input (`SendInput`), UI Automation (elements, fields, code editors, browser tabs, page text), app names |
+| `glanceai/platform/` | Win32 bindings (incl. making a window smaller beside Glance and putting it back), global hotkeys, keyboard and mouse input (`SendInput`), UI Automation (elements, fields, controls, code editors, browser tabs, page text), app names |
 | `glanceai/llm/` | GitHub Copilot (Copilot SDK), OpenAI-compatible, Azure, Anthropic and demo providers (streaming) |
 | `glanceai/chat/` | Conversation history and the streaming worker |
 | `glanceai/config.py` | Settings and secret storage |

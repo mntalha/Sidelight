@@ -33,6 +33,7 @@ from glanceai.llm.copilot import CopilotModel, CopilotProvider, CopilotService, 
 from glanceai.llm.registry import create_provider, is_ready
 from glanceai.llm.types import ProviderError
 from glanceai.platform import win32
+from glanceai.platform.apps import app_label
 from glanceai.platform.hotkeys import HotkeyManager
 from glanceai.platform.input import click_at
 from glanceai.platform.uia import TAB_SWITCH_WAIT_S, BrowserTab, PlaceTarget, UIAutomationService
@@ -40,10 +41,10 @@ from glanceai.single_instance import SingleInstance
 from glanceai.ui.async_call import run_async
 from glanceai.ui.chat_view import MessageWidget
 from glanceai.ui.dialogs import attach_to, place_beside
-from glanceai.ui.guide import Guide, GuideSource
+from glanceai.ui.guide import Guide, GuideSource, ProgressNote
 from glanceai.ui.icons import app_icon, write_glyph_file
 from glanceai.ui.panel import GlancePanel
-from glanceai.ui.pickers import ALL_WINDOWS, PagePicker, WindowPicker
+from glanceai.ui.pickers import ALL_WINDOWS, ROOM_ALWAYS, ROOM_NO, PagePicker, RoomPicker, WindowPicker
 from glanceai.ui.settings_dialog import SettingsDialog
 from glanceai.ui.theme import PALETTE, resolve_theme, set_theme, stylesheet, ui_font
 from glanceai.ui.tray import Tray
@@ -59,6 +60,12 @@ MAX_WINDOW_CHOICES = 10
 PICK_SETTLE_MS = 80  # the pick layers are gone from the screen before Glance looks at what was clicked
 CARET_SETTLE_MS = 150  # an app needs a moment to move its caret after a click
 FRONT_SETTLE_MS = 200  # a window brought to the front is drawn before it's captured (under the 300 ms auto-hide)
+ROOM_SETTLE_MS = 700  # a window made smaller beside the panel lays itself out again before it's captured
+ROOM_WATCH_MS = 1000  # how often Glance checks the user hasn't resized the window it made smaller themselves
+NOTE_PROBLEM_MS = 7000  # how long the note on the window shows why Show where didn't find a place
+ROOM_GAP = 8  # logical px between a window moved aside and the panel
+MIN_ROOM_WIDTH = 480  # physical px: narrower than this isn't worth moving a window for
+MIN_COVER_PX = 24  # physical px of panel over a window that count as covering it
 COPILOT = "copilot"
 GROUP_TITLES = {"copilot": "GitHub Copilot", "demo": "Offline"}
 
@@ -68,6 +75,19 @@ def code_block(text: str) -> str:
     longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
     fence = "`" * max(3, longest + 1)
     return f"{fence}text\n{text}\n{fence}"
+
+
+def room_beside(panel: Rect, window: Rect, work: Rect, side: str, gap: int, min_width: int = MIN_ROOM_WIDTH) -> Rect | None:
+    """Where a window the panel covers can go instead (physical px): the rest of the panel's work area, on the far
+    side of the panel. None when the panel doesn't cover the window, or the room left is too narrow."""
+    covered = window.intersected(panel)
+    if covered is None or covered.w < MIN_COVER_PX or covered.h < MIN_COVER_PX:
+        return None
+    if side == "left":
+        area = Rect.from_ltrb(min(panel.right + gap, work.right), work.y, work.right, work.bottom)
+    else:
+        area = Rect.from_ltrb(work.x, work.y, max(panel.x - gap, work.x), work.bottom)
+    return area if area.w >= min_width else None
 
 
 class GlanceApp(QObject):
@@ -102,6 +122,7 @@ class GlanceApp(QObject):
         self._pick_text: str | None = None  # what Fill puts into the box being picked; None: the model writes it
         self._picking = False
         self._window_picker: WindowPicker | None = None
+        self._room_picker: RoomPicker | None = None
         self._page_picker: PagePicker | None = None
         self._place: LocateResult | None = None
         self._putting: LocateResult | None = None  # the guide whose text is being put in place right now
@@ -113,6 +134,13 @@ class GlanceApp(QObject):
         self._place_timer = QTimer(self)
         self._place_timer.setInterval(PLACE_TRACK_MS)
         self._place_timer.timeout.connect(self._track_place)
+        self._locate_pending = False  # a Show where waits for a window to come to the front or settle beside Glance
+        self._room: win32.SavedWindow | None = None  # the window made smaller beside the panel, until "Done"
+        self._room_app = ""
+        self._room_watch = QTimer(self)
+        self._room_watch.setInterval(ROOM_WATCH_MS)
+        self._room_watch.timeout.connect(self._watch_room)
+        self.note = ProgressNote()  # what Show where is doing, on the window it looks at
         self.dictation = Dictation(lambda: self.settings.voice, parent=self)
         self.hotkeys = HotkeyManager(self)
         self.tray = Tray(app_icon(), self) if enable_tray and QSystemTrayIcon.isSystemTrayAvailable() else None
@@ -130,6 +158,7 @@ class GlanceApp(QObject):
         p.region_requested.connect(self.capture_region)
         p.new_chat_requested.connect(self.new_chat)
         p.quit_requested.connect(self.quit)
+        p.room_done_requested.connect(self._room_done)
         p.settings_requested.connect(self.open_settings)
         p.model_selected.connect(self._on_model_selected)
         p.placement_changed.connect(self._on_placement_changed)
@@ -143,13 +172,14 @@ class GlanceApp(QObject):
         self.filler.progress.connect(lambda text: self.panel.show_status(text, timeout_ms=60000))
         self.filler.filled.connect(self._on_filled)
         self.filler.failed.connect(self._on_fill_failed)
-        self.locator.progress.connect(lambda text: self.panel.show_status(text, timeout_ms=60000))
+        self.locator.progress.connect(self._on_locate_progress)
         self.locator.found.connect(self._on_located)
         self.locator.failed.connect(self._on_locate_failed)
         self.guide.put_requested.connect(self._put_place)
         self.guide.next_requested.connect(self._next_place)
         self.guide.copy_requested.connect(self._copy_place)
         self.guide.closed.connect(self._close_place)
+        self.guide.target_clicked.connect(self._close_place)
         self.dictation.state_changed.connect(self._on_dictation_state)
         self.dictation.level.connect(self.panel.composer.set_level)
         self.dictation.text_ready.connect(self._on_dictated)
@@ -191,6 +221,8 @@ class GlanceApp(QObject):
             self.load_copilot_models()  # first run: detect Copilot; otherwise warm up the runtime in the background
 
     def quit(self) -> None:
+        self._restore_room()  # never leave a window squeezed beside a panel that's gone
+        self.note.close()
         self.hotkeys.stop()
         self.streamer.reset()
         self.dictation.shutdown()
@@ -706,7 +738,7 @@ class GlanceApp(QObject):
         ``exact``: ``text`` is what gets pasted (a code block); otherwise it's a whole reply and the model picks the
         part to paste. ``source`` is the widget the user clicked in: the line starts there.
         """
-        if self.locator.busy:
+        if self.locator.busy or self._locate_pending:
             self.panel.show_status("Still looking for where the last one goes…")
             return
         if self.filler.busy:
@@ -738,15 +770,110 @@ class GlanceApp(QObject):
     def _locate_in(self, hwnd: int, text: str, exact: bool, source: QWidget | None, clicked: QPoint) -> None:
         """The window picker's choice. A window that's behind others comes to the front first: only what's on show
         can be pointed at, and the screenshot of its area should show that window."""
+        if self._room is not None and self._room.hwnd != hwnd:
+            self._close_place()
+            self._restore_room()  # the window made smaller for another task goes back first, so it can't cover this one
         if hwnd == ALL_WINDOWS:
             self._start_locating(text, exact, source, clicked, None)
             return
         win32.bring_to_front(hwnd)
-        QTimer.singleShot(FRONT_SETTLE_MS, lambda: self._start_locating(text, exact, source, clicked, [hwnd]))
+        self._locate_pending = True
+        QTimer.singleShot(FRONT_SETTLE_MS, self.panel, lambda: self._ask_room(hwnd, text, exact, source, clicked))
+
+    def _app_name(self, hwnd: int) -> str:
+        return app_label(win32.process_name(win32.window_pid(hwnd))) or "the window"
+
+    def _ask_room(self, hwnd: int, text: str, exact: bool, source: QWidget | None, clicked: QPoint) -> None:
+        """When Glance's panel covers part of the window (a maximized browser, say), what's under it can't be
+        pointed at: ask whether to make the window smaller beside the panel (until the user clicks Done)."""
+        self._locate_pending = False
+
+        def start(room: Rect | None = None) -> None:
+            self._start_locating(text, exact, source, clicked, [hwnd], room=room)
+
+        if self._room is not None and self._room.hwnd == hwnd and win32.still_moved(self._room):
+            start()  # already smaller beside Glance, from earlier in this task
+            return
+        area = self._room_for(hwnd)
+        choice = self.settings.capture.make_room
+        if area is None or choice == "never":
+            start()
+            return
+        if choice == "always":
+            start(area)
+            return
+        picker = RoomPicker(self._app_name(hwnd), self.panel)
+        picker.chosen.connect(lambda answer: self._on_room_answer(answer, area, start))
+        self._room_picker = picker
+        point = QCursor.pos()
+        picker.show_near(QRect(point.x() - 6, point.y() - 6, 12, 12))
+
+    def _on_room_answer(self, answer: str, area: Rect, start: Callable[..., None]) -> None:
+        if answer == ROOM_ALWAYS:
+            self.settings.capture.make_room = "always"
+            self._save()
+        start(None if answer == ROOM_NO else area)
+
+    def _panel_rect_physical(self) -> tuple[Rect, float] | None:
+        """The opened panel's rect in physical pixels, and its screen's scale."""
+        frame = self.panel.geometry_for(1.0)
+        geom = next((g for g in screen_geoms() if g.logical.contains(frame.center())), None)
+        if geom is None:
+            return None
+
+        def x(logical: int) -> int:
+            return round(geom.physical.x + (logical - geom.logical.x()) * geom.dpr)
+
+        def y(logical: int) -> int:
+            return round(geom.physical.y + (logical - geom.logical.y()) * geom.dpr)
+
+        rect = Rect.from_ltrb(x(frame.left()), y(frame.top()), x(frame.right() + 1), y(frame.bottom() + 1))
+        return rect, geom.dpr
+
+    def _room_for(self, hwnd: int) -> Rect | None:
+        """Where window ``hwnd`` can go so the panel doesn't cover it, or None when it isn't covered."""
+        window, panel = win32.window_rect(hwnd), self._panel_rect_physical()
+        if window is None or panel is None:
+            return None
+        rect, dpr = panel
+        monitor = next((m for m in win32.monitors() if m.rect.contains(*rect.center)), None)
+        if monitor is None:
+            return None
+        return room_beside(rect, window, monitor.work, self.panel.side, round(ROOM_GAP * dpr))
+
+    def _restore_room(self) -> None:
+        """Put the window Glance made smaller back the way it was (unless the user has resized it since)."""
+        self._room_watch.stop()
+        self.panel.hide_room_banner()
+        room, self._room = self._room, None
+        if room is not None and win32.restore_window(room):
+            log.info("Put the window back the way it was")
+
+    def _room_done(self) -> None:
+        """"Done" on the banner: the task is finished, so stop pointing and put the window back."""
+        app = self._room_app
+        self._close_place()
+        self._restore_room()
+        self.panel.show_status(f"Put {app} back the way it was.", timeout_ms=6000)
+
+    def _watch_room(self) -> None:
+        """The user resized, maximized or closed the window Glance made smaller: nothing to put back any more."""
+        if self._room is not None and not win32.still_moved(self._room):
+            self._room = None
+            self._room_watch.stop()
+            self.panel.hide_room_banner()
 
     def _start_locating(
-        self, text: str, exact: bool, source: QWidget | None, clicked: QPoint, windows: list[int] | None
+        self,
+        text: str,
+        exact: bool,
+        source: QWidget | None,
+        clicked: QPoint,
+        windows: list[int] | None,
+        *,
+        room: Rect | None = None,
     ) -> None:
+        """``room``: make the (single) window smaller, there, first."""
         if self.locator.busy or self.filler.busy:
             return
         pid, provider_settings = self.settings.active_provider()
@@ -757,21 +884,60 @@ class GlanceApp(QObject):
             self.panel.show_status(str(exc), error=True)
             return
         self._close_place()
+        if self._room is not None and windows and self._room.hwnd not in windows:
+            self._restore_room()  # another window's task: it goes back first, and must not cover this one
+            if len(windows) == 1:
+                win32.bring_to_front(windows[0])
         source = source if source is not None and isValid(source) else None
         self._place_source = (source, clicked) if source is not None else None
         context = source.text if isinstance(source, MessageWidget) else ""
         self._hold_panel(True)
         self.panel.handle.set_busy(True)
+        single = windows[0] if windows and len(windows) == 1 else 0
+        app = self._app_name(single) if single else "your screens"
+        moved = False
+        if room is not None and single:
+            self.note.show_on(win32.window_rect(single), f"Making {app} smaller…")
+            saved = win32.make_room(single, room)
+            if saved is None:
+                self.panel.show_status(f"{app} keeps its own size, so Glance looks at it as it is.", timeout_ms=8000)
+            else:
+                self._room, self._room_app, moved = saved, app, True
+                self.panel.show_room_banner(app)
+                self._room_watch.start()
+        model_label = self.model_label(provider_settings, model)
 
         def begin() -> None:
+            self._locate_pending = False
             started = self.locator.start(
-                text, provider=provider, model=model, exact=exact, context=context, windows=windows
+                text,
+                provider=provider,
+                model=model,
+                exact=exact,
+                context=context,
+                windows=windows,
+                model_label=model_label,
             )
             if not started:
                 self._hold_panel(False)
                 self.panel.handle.set_busy(self.streamer.busy)
+                self.note.finish()
 
-        self._without_panel_in_capture(begin)
+        def look() -> None:
+            # The note shows before the screenshot is taken: it's kept out of screenshots once on screen.
+            self.note.show_on(win32.window_rect(single) if single else None, f"Looking at {app}…")
+            self._without_panel_in_capture(begin)
+
+        if moved:  # let the window lay itself out at its new size before it's captured
+            self._locate_pending = True
+            QTimer.singleShot(ROOM_SETTLE_MS, self.panel, look)
+        else:
+            look()
+
+    def _on_locate_progress(self, text: str) -> None:
+        self.panel.show_status(text, timeout_ms=60000)
+        if self.note.isVisible():
+            self.note.set_text(text)
 
     def _hold_panel(self, hold: bool) -> None:
         """Keep the panel open (no auto-hide) while looking and pointing: the line starts in it."""
@@ -784,11 +950,13 @@ class GlanceApp(QObject):
         if not result.ranked():
             self._hold_panel(False)
             why = result.placement.why or "Nothing on your screens looks like the right place."
+            self.note.finish(f"Couldn't find where this goes. {why}", NOTE_PROBLEM_MS)
             note = MessageWidget("assistant", "Glance · where it goes")
             note.set_markdown(f"I couldn't find the place for this on your screens. {why}", done=True)
             self.panel.chat.add_message(note)
             self.panel.show_status("No matching place on your screens.", timeout_ms=8000)
             return
+        self.note.finish()
         self._place, self._place_index = result, 0
         self._place_geoms = screen_geoms()
         self._show_place()
@@ -796,6 +964,7 @@ class GlanceApp(QObject):
     def _on_locate_failed(self, message: str) -> None:
         self.panel.handle.set_busy(self.streamer.busy)
         self._hold_panel(False)
+        self.note.finish(message, NOTE_PROBLEM_MS)
         self.panel.show_status(message, error=True, timeout_ms=10000)
 
     def _current_place(self) -> PlaceTarget | None:
@@ -820,7 +989,10 @@ class GlanceApp(QObject):
         placement = self._place.placement
         first = self._place_index % len(self._place.ranked()) == 0
         where = placement.where if first and placement.where else place.label()
-        if place.kind == "window":
+        click = placement.action == "click"
+        if click:
+            hint = "Click it yourself; Glance stops pointing once you have."
+        elif place.kind == "window":
             hint = "Click where the text should go in this window and press Ctrl+V, or use Copy."
         elif not self._place.text:
             hint = "Copy the reply, then paste the part you need here."
@@ -834,12 +1006,16 @@ class GlanceApp(QObject):
             where=where[:1].upper() + where[1:],
             why=placement.why if first else "",
             hint=hint,
-            can_put=place.kind == "field" and bool(self._place.text),
+            can_put=not click and place.kind == "field" and bool(self._place.text),
             has_next=len(self._place.ranked()) > 1,
-            preview=self._place.text,
+            preview="" if click else self._place.text,
+            click=click,
         )
         self._place_timer.start()
-        self.panel.show_status("Showing where it goes. Use the bar next to the highlight.", timeout_ms=10000)
+        if click:
+            self.panel.show_status("Showing what to click.", timeout_ms=10000)
+        else:
+            self.panel.show_status("Showing where it goes. Use the bar next to the highlight.", timeout_ms=10000)
 
     def _place_origin(self) -> GuideSource | None:
         """Where the line starts (physical pixels): the spot the user clicked, leaving the panel on the place's side."""
@@ -871,7 +1047,7 @@ class GlanceApp(QObject):
         if place is None or not self.guide.active:
             self._place_timer.stop()
             return
-        if place.kind != "field" or self._place_tracking or self.uia is None:
+        if place.kind == "window" or self._place_tracking or self.uia is None:
             return
         self._place_tracking = True
         future = self.uia.place_rect(place.token)
@@ -920,6 +1096,7 @@ class GlanceApp(QObject):
         run_async(lambda: future.result(timeout=5), done, self)
 
     def _close_place(self) -> None:
+        """Stop pointing. A window made smaller for the task stays that way until the user clicks Done."""
         self._place_timer.stop()
         self.guide.close()
         self._place = None

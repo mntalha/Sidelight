@@ -154,6 +154,7 @@ class CaptureSettings:
     images_in_history: int = 3
     read_web_pages: bool = True  # a capture of a browser also attaches the page's full text
     max_page_chars: int = 60000
+    make_room: str = "ask"  # Show where in a window Glance's panel covers: ask | always (move it aside) | never
 
 
 @dataclass

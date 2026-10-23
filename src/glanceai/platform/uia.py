@@ -13,11 +13,12 @@ import math
 import re
 import sys
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
+from glanceai.actions.steps import control_score
 from glanceai.geometry import Rect
 from glanceai.platform import win32
 from glanceai.platform.apps import is_browser
@@ -71,6 +72,23 @@ MAX_PLACE_FIELDS = 60
 PLACES_PER_WINDOW = 30
 PLACES_SCAN_LIMIT = 400  # elements looked at per window
 PLACES_BUDGET_S = 4.0
+# Controls a step can tell the user to click: button, check box, combo box, link, list item, menu item, radio
+# button, tab, tree item, split button.
+CLICKABLE_TYPES = (50000, 50002, 50003, 50005, 50007, 50011, 50013, 50019, 50024, 50031)
+MAX_PLACE_CONTROLS = 30
+CONTROLS_PER_WINDOW = 12  # the best matches for the step's words
+CONTROLS_FALLBACK = 30  # nothing matched: the first ones on show, for the model to pick from the screenshot
+CONTROLS_SCAN_LIMIT = 1500
+CONTROLS_BUDGET_S = 2.0
+REFIND_MAX_PX = 400  # a rebuilt place is looked for this close to where it was
+REFIND_RETRY_S = 5.0  # a place that wasn't found again is looked for at most this often while the guide tracks it
+REFIND_BUDGET_S = 1.5
+UIA_BOUNDING_RECTANGLE_PROPERTY = 30001
+CONTROL_WORDS = {  # how a control is called when Glance points at it
+    "Button": "button", "SplitButton": "button", "Hyperlink": "link", "TabItem": "tab", "MenuItem": "menu item",
+    "CheckBox": "check box", "RadioButton": "option", "ComboBox": "drop-down", "ListItem": "item",
+    "TreeItem": "item",
+}
 UIA_IS_VALUE_PATTERN_AVAILABLE_PROPERTY = 30043
 UIA_VALUE_IS_READ_ONLY_PROPERTY = 30046
 UIA_SELECTION_ITEM_IS_SELECTED_PROPERTY = 30079
@@ -194,9 +212,10 @@ class BrowserTab:
 
 @dataclass
 class PlaceTarget:
-    """A place on screen where text can go: a text box or editor, or (to point at only) a whole window."""
+    """A place on screen Glance can point at: a text box or editor (text goes there), a control a step tells the user
+    to click, or a whole window."""
 
-    kind: str  # field | window
+    kind: str  # field | control | window
     control_type: str
     name: str
     rect: Rect
@@ -206,7 +225,7 @@ class PlaceTarget:
     value: str = ""  # the start of the current content
     multiline: bool = False
     focused: bool = False
-    token: int = 0  # handle to the element on the UI Automation thread (fields only)
+    token: int = 0  # handle to the element on the UI Automation thread (fields and controls)
     mark: int = 0  # the number shown on the screenshots
     editor: bool = False  # a code editor on a web page
 
@@ -217,8 +236,26 @@ class PlaceTarget:
             title = title if len(title) <= 50 else title[:47] + "..."
             return f"the {app} window “{title}”" if app else f"the window “{title}”"
         name = " ".join(self.name.split())
-        name = (name if len(name) <= 50 else name[:47] + "...") or self.control_type.lower()
+        name = name if len(name) <= 50 else name[:47] + "..."
+        if self.kind == "control":
+            what = CONTROL_WORDS.get(self.control_type, self.control_type.lower())
+            named = f"the “{name}” {what}" if name else f"a {what}"
+            return f"{named} in {app}" if app else named
+        name = name or self.control_type.lower()
         return f"{name} in {app}" if app else name
+
+
+@dataclass
+class PlaceSpec:
+    """What a listed place was, to find it again when its page rebuilds it."""
+
+    hwnd: int
+    app: str
+    kind: str  # field | control
+    control_type: int
+    name: str
+    rect: Rect
+    editor: bool = False
 
 
 def _safe(fn: Callable[[], T], default: Any = None) -> T | Any:
@@ -248,6 +285,8 @@ class UIAutomationService:
         self._next_token = 0
         self._places: dict[int, Any] = {}
         self._place_editors: dict[int, Any] = {}
+        self._place_specs: dict[int, PlaceSpec] = {}
+        self._refind_failed: dict[int, float] = {}  # token -> when looking for it again last failed
         self._tabs: dict[int, tuple[Any, int]] = {}  # token -> (tab element or None, window)
 
     def inspect(
@@ -287,13 +326,14 @@ class UIAutomationService:
         """Current text of the field; resolves to a string."""
         return self._executor.submit(self._field_value, token)
 
-    def list_places(self, exclude_pid: int, windows: list[int] | None = None) -> Future:
+    def list_places(self, exclude_pid: int, windows: list[int] | None = None, steps: Sequence[str] = ()) -> Future:
         """Places on screen where text can go; resolves to a list of :class:`PlaceTarget` (marks not yet set).
 
         Covers the visible top-level windows (or only ``windows``): their unobscured, editable text boxes and
-        editors (never password fields), then the windows themselves.
+        editors (never password fields), then the windows themselves. With ``steps`` ("Click the blue Create
+        collection button") it also lists the buttons, links and tabs they name, between the two.
         """
-        return self._executor.submit(self._list_places, exclude_pid, windows)
+        return self._executor.submit(self._list_places, exclude_pid, windows, frozenset(), True, tuple(steps))
 
     def field_outlines(self, exclude_pid: int, see_through: Collection[int] = ()) -> Future:
         """The text boxes on screen, to outline while the user picks one: like :meth:`list_places`, but the places
@@ -815,7 +855,7 @@ class UIAutomationService:
         value_pattern = self._value_pattern(element) if element is not None else None
         return (_safe(lambda: value_pattern.CurrentValue, "") or "") if value_pattern else ""
 
-    # ---- places where text can go -------------------------------------------------------------------------
+    # ---- places where text can go, and controls to click ------------------------------------------------------
 
     def _list_places(
         self,
@@ -823,25 +863,22 @@ class UIAutomationService:
         windows: list[int] | None,
         see_through: frozenset[int] = frozenset(),
         register: bool = True,
+        steps: tuple[str, ...] = (),
     ) -> list[PlaceTarget]:
         uia = self._uia
         if register:
             self._places.clear()
             self._place_editors.clear()
+            self._place_specs.clear()
+            self._refind_failed.clear()
         found_windows = [w for w in win32.top_level_windows(exclude_pid=exclude_pid) if w.title]
         if windows is not None:
             found_windows = [w for w in found_windows if w.hwnd in windows]
-        # Anything with a value the user may change, of any control type: web pages build text boxes from many.
-        condition = uia.CreateAndCondition(
-            uia.CreateAndCondition(
-                uia.CreatePropertyCondition(UIA_IS_VALUE_PATTERN_AVAILABLE_PROPERTY, True),
-                uia.CreatePropertyCondition(UIA_VALUE_IS_READ_ONLY_PROPERTY, False),
-            ),
-            uia.CreatePropertyCondition(UIA_IS_OFFSCREEN_PROPERTY, False),
-        )
+        condition = self._editable_condition()
         focused = _safe(lambda: uia.GetFocusedElement())
-        deadline = time.monotonic() + PLACES_BUDGET_S
+        deadline = time.monotonic() + PLACES_BUDGET_S + (CONTROLS_BUDGET_S if steps else 0.0)
         fields: list[PlaceTarget] = []
+        controls: list[PlaceTarget] = []
         whole_windows: list[PlaceTarget] = []
         for window in found_windows[:MAX_PLACE_WINDOWS]:
             r = window.rect
@@ -852,17 +889,56 @@ class UIAutomationService:
             whole_windows.append(
                 PlaceTarget("window", "Window", window.title, window.rect, window.hwnd, app, window.title)
             )
+            if time.monotonic() >= deadline:
+                continue
+            root = self._window_root(window.hwnd, app)
+            if root is None:
+                continue
             room = MAX_PLACE_FIELDS - len(fields)
-            if room > 0 and time.monotonic() < deadline:
+            if room > 0:
                 fields += self._window_places(
-                    window, app, condition, focused, min(room, PLACES_PER_WINDOW), deadline, see_through, register
+                    window, app, root, condition, focused, min(room, PLACES_PER_WINDOW), deadline, see_through, register
                 )
-        return fields + whole_windows
+            room = MAX_PLACE_CONTROLS - len(controls)
+            if steps and room > 0 and time.monotonic() < deadline:
+                taken = [place.rect for place in fields]
+                controls += self._window_controls(
+                    window, app, root, list(steps), min(room, CONTROLS_PER_WINDOW), room, deadline, see_through, register, taken
+                )
+        return fields + controls + whole_windows
+
+    def _editable_condition(self) -> Any:
+        """Anything with a value the user may change, of any control type: web pages build text boxes from many."""
+        uia = self._uia
+        return uia.CreateAndCondition(
+            uia.CreateAndCondition(
+                uia.CreatePropertyCondition(UIA_IS_VALUE_PATTERN_AVAILABLE_PROPERTY, True),
+                uia.CreatePropertyCondition(UIA_VALUE_IS_READ_ONLY_PROPERTY, False),
+            ),
+            uia.CreatePropertyCondition(UIA_IS_OFFSCREEN_PROPERTY, False),
+        )
+
+    def _window_root(self, hwnd: int, app: str) -> Any:
+        """Where to look in a window: the page itself in a browser (never its address bar or toolbars)."""
+        uia = self._uia
+        root = _safe(lambda: uia.ElementFromHandle(hwnd))
+        if root is None or not is_browser(app):
+            return root
+        documents = self._find_all(root, uia.CreatePropertyCondition(UIA_CONTROL_TYPE_PROPERTY, DOCUMENT), retry=True)
+        return self._main_document(documents)
+
+    def _place_name(self, element: Any) -> str:
+        name = (_safe(lambda: element.CurrentName, "") or "").strip()
+        if not name:
+            labeled_by = _safe(lambda: element.CurrentLabeledBy)
+            name = (_safe(lambda: labeled_by.CurrentName, "") or "").strip() if labeled_by else ""
+        return name
 
     def _window_places(
         self,
         window: win32.WindowInfo,
         app: str,
+        root: Any,
         condition: Any,
         focused: Any,
         limit: int,
@@ -871,15 +947,6 @@ class UIAutomationService:
         register: bool = True,
     ) -> list[PlaceTarget]:
         uia = self._uia
-        root = _safe(lambda: uia.ElementFromHandle(window.hwnd))
-        if root is None:
-            return []
-        if is_browser(app):
-            # Only the page: the address bar and the browser's own boxes are never where an answer goes.
-            documents = self._find_all(root, uia.CreatePropertyCondition(UIA_CONTROL_TYPE_PROPERTY, DOCUMENT), retry=True)
-            root = self._main_document(documents)
-            if root is None:
-                return []
         found = self._find_all(root, condition, retry=window.class_name == "Chrome_WidgetWin_1")
         count = min((_safe(lambda: found.Length, 0) or 0) if found else 0, PLACES_SCAN_LIMIT)
         places: list[PlaceTarget] = []
@@ -900,10 +967,8 @@ class UIAutomationService:
             cx, cy = rect.center
             if win32.root_window_at(cx, cy, see_through) != window.hwnd:
                 continue  # covered by another window
-            name = (_safe(lambda element=element: element.CurrentName, "") or "").strip()
-            if not name:
-                labeled_by = _safe(lambda element=element: element.CurrentLabeledBy)
-                name = (_safe(lambda labeled_by=labeled_by: labeled_by.CurrentName, "") or "").strip() if labeled_by else ""
+            name = self._place_name(element)
+            kind = _safe(lambda element=element: element.CurrentControlType, 0)
             token, value = 0, ""
             if register:
                 self._next_token += 1
@@ -911,6 +976,7 @@ class UIAutomationService:
                 self._places[token] = element
                 if editor is not None:
                     self._place_editors[token] = editor
+                self._place_specs[token] = PlaceSpec(window.hwnd, app, "field", kind, name, rect, editor is not None)
             if editor is not None:
                 if register and not hides_its_text(name):  # what's in it, unless it keeps that to itself
                     value = " ".join(self._editor_text(editor, element, 400, 0.3).split())[:80]
@@ -919,7 +985,7 @@ class UIAutomationService:
             else:
                 if register:
                     value = " ".join(self._value(element).split())[:80]
-                control_type = CONTROL_TYPES.get(_safe(lambda element=element: element.CurrentControlType, 0), "Edit")
+                control_type = CONTROL_TYPES.get(kind, "Edit")
             places.append(
                 PlaceTarget(
                     "field",
@@ -939,6 +1005,76 @@ class UIAutomationService:
             )
         return places
 
+    def _clickable_condition(self, kinds: Collection[int] = CLICKABLE_TYPES) -> Any:
+        uia = self._uia
+        conditions = [uia.CreatePropertyCondition(UIA_CONTROL_TYPE_PROPERTY, kind) for kind in kinds]
+        either = conditions[0]
+        for condition in conditions[1:]:
+            either = uia.CreateOrCondition(either, condition)
+        return uia.CreateAndCondition(either, uia.CreatePropertyCondition(UIA_IS_OFFSCREEN_PROPERTY, False))
+
+    def _window_controls(
+        self,
+        window: win32.WindowInfo,
+        app: str,
+        root: Any,
+        steps: list[str],
+        limit: int,
+        fallback_limit: int,
+        deadline: float,
+        see_through: frozenset[int] = frozenset(),
+        register: bool = True,
+        taken: list[Rect] | None = None,
+    ) -> list[PlaceTarget]:
+        """The buttons, links, tabs ... that ``steps`` name, best match first; when none matches, the first ones on
+        show (up to ``fallback_limit``), for the model to pick from the screenshot."""
+        uia = self._uia
+        request = uia.CreateCacheRequest()
+        for prop in (UIA_NAME_PROPERTY, UIA_CONTROL_TYPE_PROPERTY, UIA_BOUNDING_RECTANGLE_PROPERTY):
+            request.AddProperty(prop)
+        condition = self._clickable_condition()
+        found = _safe(lambda: root.FindAllBuildCache(TREE_SCOPE_DESCENDANTS, condition, request))
+        count = min((_safe(lambda: found.Length, 0) or 0) if found else 0, CONTROLS_SCAN_LIMIT)
+        candidates: list[tuple[int, int, Any, str, int, Rect]] = []
+        for index in range(count):
+            if time.monotonic() > deadline:
+                break
+            element = _safe(lambda index=index: found.GetElement(index))
+            if element is None:
+                continue
+            r = _safe(lambda element=element: element.CachedBoundingRectangle)
+            if r is None or r.right - r.left < 6 or r.bottom - r.top < 6:
+                continue
+            name = " ".join((_safe(lambda element=element: element.CachedName, "") or "").split())
+            kind = _safe(lambda element=element: element.CachedControlType, 0) or 0
+            rect = Rect.from_ltrb(r.left, r.top, r.right, r.bottom)
+            candidates.append((control_score(name, steps), index, element, name, kind, rect))
+        matched = sorted((c for c in candidates if c[0] > 0), key=lambda c: (-c[0], c[1]))
+        chosen, cap = (matched, limit) if matched else ([c for c in candidates if c[3]], fallback_limit)
+        places: list[PlaceTarget] = []
+        for _score, _index, element, name, kind, rect in chosen:
+            if len(places) >= cap:
+                break
+            cx, cy = rect.center
+            if win32.root_window_at(cx, cy, see_through) != window.hwnd:
+                continue  # covered by another window
+            if any(rect == other for other in taken or []) or any(
+                name == place.name and (rect.intersected(place.rect) in (rect, place.rect)) for place in places
+            ):
+                continue  # a field's own box, or the same control twice (a link inside a list item)
+            token = 0
+            if register:
+                self._next_token += 1
+                token = self._next_token
+                self._places[token] = element
+                self._place_specs[token] = PlaceSpec(window.hwnd, app, "control", kind, name, rect)
+            places.append(
+                PlaceTarget(
+                    "control", CONTROL_TYPES.get(kind, "Button"), name, rect, window.hwnd, app, window.title, token=token
+                )
+            )
+        return places
+
     @staticmethod
     def _find_all(root: Any, condition: Any, *, retry: bool = False) -> Any:
         found = _safe(lambda: root.FindAll(TREE_SCOPE_DESCENDANTS, condition))
@@ -950,16 +1086,93 @@ class UIAutomationService:
     def _adopt_place(self, token: int) -> FieldInfo | None:
         element = self._places.get(token)
         editor = self._place_editors.get(token)
-        rect = self._rect(editor if editor is not None else element) if element is not None else None
+        stale = element is None or self._rect(element) is None or (editor is not None and self._rect(editor) is None)
+        if stale:
+            found = self._refind_place(token)  # the page rebuilt it (or it's gone)
+            if found is None:
+                return None
+            element, editor = found
+        rect = self._rect(editor if editor is not None else element)
         if rect is None:
             return None
         return self._field_info(element, *rect.center, 2500, editor=editor)
 
     def _place_rect(self, token: int) -> Rect | None:
         element = self._place_editors.get(token) or self._places.get(token)
-        if element is None or _safe(lambda: element.CurrentIsOffscreen, True):
+        own = self._places.get(token)
+        if element is None or own is None:
             return None
-        return self._rect(element)
+        if self._rect(own) is None:  # gone from the page: look for its new self (now and then, not on every tick)
+            failed_at = self._refind_failed.get(token)
+            if failed_at is not None and time.monotonic() - failed_at < REFIND_RETRY_S:
+                return None
+            found = self._refind_place(token)
+            if found is None:
+                self._refind_failed[token] = time.monotonic()
+                return None
+            element = found[1] if found[1] is not None else found[0]
+        if _safe(lambda: element.CurrentIsOffscreen, True):
+            return None
+        rect = self._rect(element)
+        spec = self._place_specs.get(token)
+        if rect is not None and spec is not None:
+            spec.rect = rect  # follow it as it moves: a rebuilt place is looked for where it was last
+        return rect
+
+    def _refind_place(self, token: int) -> tuple[Any, Any] | None:
+        """A listed place whose element went stale (pages often rebuild their boxes): the one element with the same
+        kind and name near where it was, now (element, code-editor area); registered under the same token. None when
+        there's nothing to tell it by (no name), or more than one candidate: then it's never a guess."""
+        spec = self._place_specs.get(token)
+        if spec is None or not spec.name or not win32.is_window(spec.hwnd):
+            return None
+        root = self._window_root(spec.hwnd, spec.app)
+        if root is None:
+            return None
+        if spec.kind == "field":
+            condition = self._editable_condition()
+        else:
+            condition = self._clickable_condition((spec.control_type,))
+        found = self._find_all(root, condition)
+        count = min((_safe(lambda: found.Length, 0) or 0) if found else 0, CONTROLS_SCAN_LIMIT)
+        deadline = time.monotonic() + REFIND_BUDGET_S
+        matches: list[tuple[Any, Any]] = []
+        cx, cy = spec.rect.center
+        for index in range(count):
+            if time.monotonic() > deadline:
+                return None
+            element = _safe(lambda index=index: found.GetElement(index))
+            if element is None:
+                continue
+            editor = None
+            if spec.kind == "field":
+                if self._field_state(element) != "editable":
+                    continue
+                editor = self._editor_area(element)
+                if (editor is not None) != spec.editor:
+                    continue
+                name = self._place_name(element)
+            else:
+                name = " ".join((_safe(lambda element=element: element.CurrentName, "") or "").split())
+            if name != spec.name:
+                continue
+            rect = self._rect(editor if editor is not None else element)
+            if rect is None:
+                continue
+            x, y = rect.center
+            if math.hypot(x - cx, y - cy) < REFIND_MAX_PX:
+                matches.append((element, editor))
+        if len(matches) != 1:
+            return None
+        element, editor = matches[0]
+        self._places[token] = element
+        if editor is not None:
+            self._place_editors[token] = editor
+        else:
+            self._place_editors.pop(token, None)
+        self._refind_failed.pop(token, None)
+        log.info("Found the place again after the page rebuilt it")
+        return element, editor
 
     # ---- browser tabs -------------------------------------------------------------------------------------
 

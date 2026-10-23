@@ -44,9 +44,11 @@ from PySide6.QtWidgets import (
     QApplication,
     QBoxLayout,
     QComboBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMenu,
+    QPushButton,
     QSizePolicy,
     QToolButton,
     QToolTip,
@@ -352,12 +354,42 @@ class Header(QWidget):
         self.pin = _tool_button("pin", "Keep open (don't auto-hide)", checkable=True)
         self.new_chat = _tool_button("add", "New chat (Ctrl+L)")
         self.settings = _tool_button("settings", "Settings (Ctrl+,)")
-        self.collapse = _tool_button("chevron_right", "Tuck away (Esc)")
-        for button in (self.snip, self.displays, self.pin, self.new_chat, self.settings, self.collapse):
+        for button in (self.snip, self.displays, self.pin, self.new_chat, self.settings):
             layout.addWidget(button)
-        self.quit = QuitButton()
+        self.quit = QuitButton()  # tucking away is the handle's job (or Esc)
         layout.addSpacing(2)
         layout.addWidget(self.quit)
+
+
+class RoomBanner(QFrame):
+    """Shown while Glance has made a window smaller beside the panel: Done puts it back the way it was."""
+
+    done_clicked = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("Chip")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(10, 6, 6, 6)
+        layout.setSpacing(8)
+        icon = QLabel()
+        set_glyph(icon, "snip_window", "accent", 16)
+        layout.addWidget(icon)
+        self.label = QLabel()
+        self.label.setWordWrap(True)
+        layout.addWidget(self.label, 1)
+        self.done = QPushButton("Done, put it back")
+        self.done.setDefault(True)  # the accent button
+        self.done.setAutoDefault(False)
+        self.done.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.done.clicked.connect(self.done_clicked)
+        layout.addWidget(self.done)
+        self.hide()
+
+    def show_for(self, app: str) -> None:
+        self.label.setText(f"{app} is smaller while Glance shows you where things go.")
+        self.done.setToolTip(f"Finished: put {app} back the way it was")
+        self.show()
 
 
 class PanelContent(QWidget):
@@ -379,10 +411,12 @@ class PanelContent(QWidget):
         self.status.setObjectName("Status")
         self.status.setWordWrap(True)
         self.status.setVisible(False)
+        self.room_banner = RoomBanner()
         self.composer = Composer()
         column.addWidget(self.header)
         column.addWidget(self.chat, 1)
         column.addWidget(self.status)
+        column.addWidget(self.room_banner)
         column.addWidget(self.composer)
         outer.addWidget(body, 1)
 
@@ -413,6 +447,7 @@ class GlancePanel(QWidget):
     region_requested = Signal()
     new_chat_requested = Signal()
     quit_requested = Signal()
+    room_done_requested = Signal()  # "Done" on the banner shown while a window is smaller beside Glance
     settings_requested = Signal()
     model_selected = Signal(str, str)
     placement_changed = Signal()  # screen, edge or follow-the-mouse choice changed (the app saves it)
@@ -463,11 +498,11 @@ class GlancePanel(QWidget):
 
         self.handle.clicked.connect(self.toggle)
         self.header.snip.clicked.connect(self.region_requested)
-        self.header.collapse.clicked.connect(lambda: self.collapse())
         self.header.pin.toggled.connect(self._on_pin_toggled)
         self.header.new_chat.clicked.connect(self.new_chat_requested)
         self.header.settings.clicked.connect(self.settings_requested)
         self.header.quit.clicked.connect(self.quit_requested)
+        self.content.room_banner.done_clicked.connect(self.room_done_requested)
         self.header.model.activated.connect(self._on_model_activated)
         self.display_menu = QMenu(self)
         self.display_menu.aboutToShow.connect(lambda: self.build_display_menu(self.display_menu))
@@ -568,9 +603,7 @@ class GlancePanel(QWidget):
             self._apply_progress(self._progress)
 
     def _apply_side(self) -> None:
-        side = self.side
-        self.content.set_side(side)
-        set_glyph(self.header.collapse, "chevron_left" if side == "left" else "chevron_right", "text_dim", 16)
+        self.content.set_side(self.side)
 
     def dock(self, screen: QScreen | None = None, side: str | None = None) -> None:
         """Place the panel on ``screen`` (default: where it is) at the ``side`` edge (default: unchanged)."""
@@ -908,6 +941,13 @@ class GlancePanel(QWidget):
         label.setText(text)
         label.setVisible(True)
         self._status_timer.start(timeout_ms)
+
+    def show_room_banner(self, app: str) -> None:
+        """``app``'s window is smaller beside Glance until the user clicks Done."""
+        self.content.room_banner.show_for(app)
+
+    def hide_room_banner(self) -> None:
+        self.content.room_banner.hide()
 
     def set_models(
         self,

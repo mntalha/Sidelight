@@ -21,10 +21,16 @@ from pygments.lexers import TextLexer, get_lexer_by_name
 from pygments.styles import get_style_by_name
 from pygments.util import ClassNotFound
 
+from glanceai.actions.steps import click_steps
 from glanceai.ui.theme import MONO_CSS, PALETTE
 
 _FENCE_OPEN = re.compile(r"^[ \t]{0,3}(?P<fence>`{3,}|~{3,})[ \t]*(?P<info>[^\n]*)$")
 _INDENTED_CODE = re.compile(r'<pre><code(?: class="language-(?P<lang>[^"]*)")?>(?P<code>.*?)</code></pre>', re.S)
+# A paragraph or list item, up to its end or a nested list (a loose list item's <p> is part of the match).
+_STEP_BLOCK = re.compile(r"<(li|p)>(.*?)(?=</li>|</p>|<ul>|<ol>)", re.S)
+_TAG = re.compile(r"<[^>]+>")
+_BREAK = re.compile(r"<br\s*/?>", re.IGNORECASE)
+MAX_STEP_LINKS = 12
 
 
 def _table_open() -> str:
@@ -39,20 +45,21 @@ class Rendered:
     html: str
     code_blocks: list[str] = field(default_factory=list)
     action_key: str = ""  # the key in this render's own action links
+    steps: list[str] = field(default_factory=list)  # paragraphs and list items that say to click something
 
 
 def action_href(key: str, action: str, index: int) -> str:
-    """Address of a link Glance adds itself (``copy``, ``fill`` or ``place`` a code block):
-    ``glance:<key>:<action>:<index>``."""
+    """Address of a link Glance adds itself (``copy``, ``fill`` or ``place`` a code block, or show where a ``step``
+    is): ``glance:<key>:<action>:<index>``."""
     return f"glance:{key}:{action}:{index}"
 
 
 def parse_action(href: str, key: str) -> tuple[str, int] | None:
-    """(action, code block index) for one of this render's own links; None for anything else, e.g. a model's link."""
+    """(action, index) for one of this render's own links; None for anything else, e.g. a model's link."""
     parts = href.split(":")
     if len(parts) != 4 or parts[0] != "glance" or not key or not secrets.compare_digest(parts[1], key):
         return None
-    if parts[2] not in ("copy", "fill", "place") or not parts[3].isdigit():
+    if parts[2] not in ("copy", "fill", "place", "step") or not parts[3].isdigit():
         return None
     return parts[2], int(parts[3])
 
@@ -141,9 +148,28 @@ def code_block_html(code: str, lang: str, index: int, placeable: bool = False, k
     )
 
 
+def step_links(prose: str, steps: list[str], key: str) -> str:
+    """Add a "Show where" link after each paragraph or list item that tells the user to click something
+    ("Click the blue Create collection button"); its plain text goes to ``steps``."""
+    style = f'style="color: {PALETTE.text_dim}; text-decoration: none; font-size: 8.5pt;"'
+
+    def add(match: re.Match) -> str:
+        inner = match.group(2)
+        plain = " ".join(html.unescape(_TAG.sub("", _BREAK.sub(" ", inner))).split())
+        if len(steps) >= MAX_STEP_LINKS or not click_steps(plain):
+            return match.group(0)
+        steps.append(plain)
+        href = action_href(key, "step", len(steps) - 1)
+        return f'<{match.group(1)}>{inner}&nbsp;&nbsp;<a href="{href}" {style}>Show where</a>'
+
+    return _STEP_BLOCK.sub(add, prose)
+
+
 def render_markdown(text: str, placeable: bool = False) -> Rendered:
-    """``placeable`` adds "Fill" and "Show where" links to every code block (next to "Copy")."""
+    """``placeable`` adds "Fill" and "Show where" links to every code block (next to "Copy"), and a "Show where"
+    link to each step that says to click something."""
     code_blocks: list[str] = []
+    steps: list[str] = []
     key = secrets.token_hex(8)
 
     def add_code(code: str, lang: str) -> str:
@@ -158,8 +184,10 @@ def render_markdown(text: str, placeable: bool = False) -> Rendered:
         md = _markdown()
         md.reset()
         prose = md.convert(content)
+        if placeable:
+            prose = step_links(prose, steps, key)
         prose = _INDENTED_CODE.sub(
             lambda m: add_code(html.unescape(m.group("code")).rstrip("\n"), m.group("lang") or ""), prose
         )
         parts.append(prose.replace("<table>", _table_open()))
-    return Rendered("".join(parts), code_blocks, key)
+    return Rendered("".join(parts), code_blocks, key, steps)

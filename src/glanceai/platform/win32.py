@@ -29,7 +29,10 @@ DWMWA_EXTENDED_FRAME_BOUNDS = 9
 DWMWA_CLOAKED = 14
 GA_ROOT = 2
 GW_HWNDNEXT = 2
-SW_RESTORE = 9
+SW_SHOWNORMAL, SW_SHOWMAXIMIZED, SW_RESTORE = 1, 3, 9
+SWP_NOZORDER, SWP_NOACTIVATE, SWP_NOOWNERZORDER = 0x0004, 0x0010, 0x0200
+VK_LBUTTON, VK_RBUTTON, SM_SWAPBUTTON = 0x01, 0x02, 23
+MOVED_TOLERANCE_PX = 24  # a window more than this away from where Glance put it was moved by the user
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 WDA_NONE = 0x00
 WDA_EXCLUDEFROMCAPTURE = 0x11
@@ -55,6 +58,17 @@ class WindowInfo:
     minimized: bool = False
 
 
+@dataclass
+class SavedWindow:
+    """A window Glance moved aside (:func:`make_room`), and how to put it back (:func:`restore_window`)."""
+
+    hwnd: int
+    placement: bytes  # its WINDOWPLACEMENT before
+    outer: Rect  # its window rect before
+    maximized: bool
+    moved_to: Rect | None = None  # its window rect once Glance had moved it
+
+
 if IS_WINDOWS:
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -71,6 +85,16 @@ if IS_WINDOWS:
             ("rcWork", wt.RECT),
             ("dwFlags", wt.DWORD),
             ("szDevice", wt.WCHAR * 32),
+        ]
+
+    class WINDOWPLACEMENT(ctypes.Structure):
+        _fields_ = [
+            ("length", wt.UINT),
+            ("flags", wt.UINT),
+            ("showCmd", wt.UINT),
+            ("ptMinPosition", wt.POINT),
+            ("ptMaxPosition", wt.POINT),
+            ("rcNormalPosition", wt.RECT),
         ]
 
     def _sig(fn, restype, *argtypes):
@@ -98,6 +122,12 @@ if IS_WINDOWS:
     _sig(user32.WindowFromPoint, wt.HWND, wt.POINT)
     _sig(user32.GetWindow, wt.HWND, wt.HWND, wt.UINT)
     _sig(user32.ShowWindow, wt.BOOL, wt.HWND, ctypes.c_int)
+    _sig(user32.IsZoomed, wt.BOOL, wt.HWND)
+    _sig(user32.GetWindowPlacement, wt.BOOL, wt.HWND, ctypes.POINTER(WINDOWPLACEMENT))
+    _sig(user32.SetWindowPlacement, wt.BOOL, wt.HWND, ctypes.POINTER(WINDOWPLACEMENT))
+    _sig(user32.SetWindowPos, wt.BOOL, wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT)
+    _sig(user32.GetAsyncKeyState, ctypes.c_short, ctypes.c_int)
+    _sig(user32.GetSystemMetrics, ctypes.c_int, ctypes.c_int)
     _sig(user32.IsWindow, wt.BOOL, wt.HWND)
     _sig(user32.GetAncestor, wt.HWND, wt.HWND, wt.UINT)
     _sig(user32.GetForegroundWindow, wt.HWND)
@@ -292,6 +322,11 @@ def root_window_at(x: int, y: int, see_through: Collection[int] = ()) -> int:
     return 0
 
 
+def is_window(hwnd: int) -> bool:
+    """Whether ``hwnd`` is (still) a window."""
+    return IS_WINDOWS and bool(hwnd) and bool(user32.IsWindow(hwnd))
+
+
 def root_of(hwnd: int) -> int:
     """The top-level window that ``hwnd`` belongs to."""
     if not IS_WINDOWS or not hwnd:
@@ -337,6 +372,109 @@ def bring_to_front(hwnd: int) -> bool:
     if user32.IsIconic(hwnd):
         user32.ShowWindow(hwnd, SW_RESTORE)
     return force_foreground(hwnd)
+
+
+def outer_rect(hwnd: int) -> Rect | None:
+    """The window rect Windows moves and sizes, invisible resize borders included (unlike :func:`window_rect`)."""
+    if not IS_WINDOWS or not hwnd:
+        return None
+    r = wt.RECT()
+    if not user32.GetWindowRect(hwnd, ctypes.byref(r)):
+        return None
+    return Rect.from_ltrb(r.left, r.top, r.right, r.bottom)
+
+
+def _work_origin() -> tuple[int, int]:
+    """Where "workspace" coordinates (a normal window's position in WINDOWPLACEMENT) start: the main work area."""
+    primary = next((m for m in monitors() if m.primary), None)
+    return (primary.work.x, primary.work.y) if primary is not None else (0, 0)
+
+
+def make_room(hwnd: int, area: Rect) -> SavedWindow | None:
+    """Show a window with its visible frame filling ``area`` (physical pixels), out of maximized or full-screen state.
+
+    Returns what :func:`restore_window` needs to put it back, or None when the window can't be moved (an elevated
+    app, or one that keeps its own size); then it is left as it was.
+    """
+    if not IS_WINDOWS or not hwnd or not user32.IsWindow(hwnd):
+        return None
+    placement = WINDOWPLACEMENT()
+    placement.length = ctypes.sizeof(WINDOWPLACEMENT)
+    before = outer_rect(hwnd)
+    if before is None or not user32.GetWindowPlacement(hwnd, ctypes.byref(placement)):
+        return None
+    saved = SavedWindow(hwnd, bytes(placement), before, bool(user32.IsZoomed(hwnd)))
+    flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER
+    if saved.maximized:  # one step out of maximized, straight to the area (no detour via its old size)
+        normal = WINDOWPLACEMENT.from_buffer_copy(saved.placement)
+        dx, dy = _work_origin()
+        normal.showCmd = SW_SHOWNORMAL
+        normal.rcNormalPosition = wt.RECT(area.x - dx, area.y - dy, area.right - dx, area.bottom - dy)
+        user32.SetWindowPlacement(hwnd, ctypes.byref(normal))
+    else:
+        user32.SetWindowPos(hwnd, None, area.x, area.y, area.w, area.h, flags)
+    outer, visible = outer_rect(hwnd), window_rect(hwnd)
+    if outer is not None and visible is not None:  # make up for the invisible resize borders
+        left, top = visible.x - outer.x, visible.y - outer.y
+        right, bottom = outer.right - visible.right, outer.bottom - visible.bottom
+        user32.SetWindowPos(
+            hwnd, None, area.x - left, area.y - top, area.w + left + right, area.h + top + bottom, flags
+        )
+    visible = window_rect(hwnd)
+    if visible is None or abs(visible.x - area.x) > MOVED_TOLERANCE_PX or abs(visible.right - area.right) > MOVED_TOLERANCE_PX:
+        restore_window(saved, force=True)  # it didn't go where it should: leave it as it was
+        return None
+    saved.moved_to = outer_rect(hwnd)
+    return saved
+
+
+def still_moved(saved: SavedWindow) -> bool:
+    """Whether a window from :func:`make_room` is still where Glance put it (not moved, resized, maximized,
+    minimized or closed by the user since)."""
+    hwnd, there = saved.hwnd, saved.moved_to
+    if not IS_WINDOWS or not hwnd or there is None or not user32.IsWindow(hwnd):
+        return False
+    now = outer_rect(hwnd)
+    if now is None or user32.IsIconic(hwnd) or user32.IsZoomed(hwnd):
+        return False
+    return max(abs(now.x - there.x), abs(now.y - there.y), abs(now.w - there.w), abs(now.h - there.h)) <= MOVED_TOLERANCE_PX
+
+
+def restore_window(saved: SavedWindow, *, force: bool = False) -> bool:
+    """Put a window from :func:`make_room` back the way it was, maximized again if it was.
+
+    Unless ``force``, a window the user has moved, resized, maximized or minimized since is left alone.
+    """
+    hwnd = saved.hwnd
+    if not IS_WINDOWS or not hwnd or not user32.IsWindow(hwnd):
+        return False
+    if not force and not still_moved(saved):
+        return False
+    foreground = int(user32.GetForegroundWindow() or 0)
+    if saved.maximized:
+        placement = WINDOWPLACEMENT.from_buffer_copy(saved.placement)
+        user32.SetWindowPlacement(hwnd, ctypes.byref(placement))
+    else:
+        o = saved.outer
+        user32.SetWindowPos(hwnd, None, o.x, o.y, o.w, o.h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER)
+    if foreground and foreground != hwnd and int(user32.GetForegroundWindow() or 0) != foreground:
+        force_foreground(foreground)  # maximizing a window activates it: the focus stays where it was
+    return True
+
+
+def left_button_down() -> bool:
+    """Whether the primary mouse button is down right now (the right one for left-handed settings)."""
+    return mouse_button_state()[0]
+
+
+def mouse_button_state() -> tuple[bool, bool]:
+    """(down now, pressed since the last call) for the primary mouse button. The second catches a click that went
+    down and up between two calls (a quick tap)."""
+    if not IS_WINDOWS:
+        return False, False
+    key = VK_RBUTTON if user32.GetSystemMetrics(SM_SWAPBUTTON) else VK_LBUTTON
+    state = int(user32.GetAsyncKeyState(key))
+    return bool(state & 0x8000), bool(state & 0x0001)
 
 
 def set_capture_excluded(hwnd: int, excluded: bool) -> bool:

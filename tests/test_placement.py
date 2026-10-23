@@ -56,12 +56,11 @@ def test_left_dock_geometry_and_content(panel, qtbot):
     qtbot.waitUntil(lambda: panel.width() == 20, timeout=3000)
     assert panel.content.x() == 20 - panel.content.width()  # only the handle (now on the right) shows
     assert panel.handle.side == "left" and panel.handle.geometry().right() == panel.content.width() - 1
-    assert panel.header.collapse.property("glanceGlyph").startswith("chevron_left")
     panel.dock(side="right")
     panel.expand()
     qtbot.waitUntil(lambda: panel.width() == 420, timeout=3000)
     assert panel.content.x() == 0 and panel.handle.x() == 0
-    assert panel.header.collapse.property("glanceGlyph").startswith("chevron_right")
+    assert not hasattr(panel.header, "collapse")  # the handle tucks the panel away; the header's ✕ quits
 
 
 def test_drag_header_to_the_left_half_docks_left(panel, qtbot):

@@ -1,8 +1,10 @@
 """Showing where a reply's text goes: marks on the screenshots, the model's answer, the guide and the app flow."""
 
 import json
+import time
 from concurrent.futures import Future
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QPoint, QRect, QRectF, QSize, QUrl
@@ -14,20 +16,22 @@ from glanceai.actions.locate import (
     LocateResult,
     Locator,
     Placement,
+    describe_place,
     locate_request,
     mark_image,
     parse_placement,
 )
+from glanceai.app import room_beside
 from glanceai.capture.screens import ScreenGeom
 from glanceai.config import CaptureSettings, MemorySecretStore, ProviderSettings, Settings
 from glanceai.geometry import Rect
 from glanceai.llm.base import ChatProvider
-from glanceai.platform.uia import FieldInfo, PlaceTarget
-from glanceai.platform.win32 import WindowInfo
+from glanceai.platform.uia import FieldInfo, PlaceSpec, PlaceTarget, UIAutomationService
+from glanceai.platform.win32 import SavedWindow, WindowInfo
 from glanceai.ui.chat_view import MessageWidget
 from glanceai.ui.guide import Guide, GuideSource, bar_origin, curve, edge_point, guide_path, preview_text
 from glanceai.ui.markdown_render import action_href
-from glanceai.ui.pickers import ALL_WINDOWS
+from glanceai.ui.pickers import ALL_WINDOWS, ROOM_ALWAYS, ROOM_NO, ROOM_ONCE
 
 
 def done(value) -> Future:
@@ -119,8 +123,9 @@ class FakePlacesUIA:
         self.places = places
         self.calls: list[tuple] = []
 
-    def list_places(self, exclude_pid, windows=None):
+    def list_places(self, exclude_pid, windows=None, steps=()):
         self.calls.append(("list", windows))
+        self.steps = list(steps)
         return done([replace(place) for place in self.places])
 
 
@@ -359,7 +364,7 @@ def test_show_where_needs_a_real_model(glance):
 def test_show_where_asks_which_window_and_only_looks_there(glance, qtbot, monkeypatch):
     windows = [WindowInfo(11, Rect(0, 0, 800, 600), "Settings", "C", 101), WindowInfo(22, Rect(0, 0, 9, 9), "Shell", "C", 102)]
     monkeypatch.setattr("glanceai.app.win32.top_level_windows", lambda exclude_pid=None, include_minimized=False: windows)
-    monkeypatch.setattr("glanceai.app.win32.process_name", lambda pid: {101: "settings.exe", 102: "WindowsTerminal.exe"}[pid])
+    monkeypatch.setattr("glanceai.app.win32.process_name", lambda pid: {101: "settings.exe", 102: "WindowsTerminal.exe"}.get(pid, ""))
     starts = []
     monkeypatch.setattr(glance.locator, "start", lambda text, **kwargs: starts.append((text, kwargs)) or True)
     fronted = []
@@ -482,3 +487,305 @@ def test_replies_from_the_model_can_show_where(glance, qtbot):
         glance.send("hello", [])
     reply = glance.panel.chat.messages()[-1]
     assert reply.placeable and reply.place_button.isVisibleTo(reply)
+
+
+# ---- making room beside Glance -------------------------------------------------------------------------------------
+
+
+def test_room_beside_the_panel():
+    work = Rect(0, 0, 1920, 1040)
+    full = Rect(0, 0, 1920, 1040)  # a maximized window
+    assert room_beside(Rect(1460, 12, 448, 1016), full, work, "right", 8) == Rect.from_ltrb(0, 0, 1452, 1040)
+    assert room_beside(Rect(12, 12, 448, 1016), full, work, "left", 8) == Rect.from_ltrb(468, 0, 1920, 1040)
+    assert room_beside(Rect(1460, 12, 448, 1016), Rect(0, 0, 1200, 1040), work, "right", 8) is None  # not covered
+    assert room_beside(Rect(400, 12, 448, 1016), full, work, "right", 8) is None  # too little room left
+
+
+@pytest.fixture
+def room(glance, monkeypatch):
+    """A maximized Edge window (11) that Glance's panel covers; records what Glance does to it."""
+    calls = {"made": [], "restored": [], "starts": [], "area": Rect.from_ltrb(0, 0, 1452, 1040)}
+    monkeypatch.setattr("glanceai.app.win32.bring_to_front", lambda hwnd: True)
+    monkeypatch.setattr("glanceai.app.win32.window_pid", lambda hwnd: 101)
+    monkeypatch.setattr("glanceai.app.win32.process_name", lambda pid: "msedge.exe")
+    monkeypatch.setattr(glance, "_room_for", lambda hwnd: calls["area"])
+
+    def make_room(hwnd, area):
+        calls["made"].append((hwnd, area))
+        return SavedWindow(hwnd, b"", Rect(-8, -8, 1936, 1056), True, moved_to=area)
+
+    monkeypatch.setattr("glanceai.app.win32.make_room", make_room)
+    monkeypatch.setattr("glanceai.app.win32.restore_window", lambda saved: calls["restored"].append(saved.hwnd) or True)
+    monkeypatch.setattr("glanceai.app.win32.still_moved", lambda saved: True)
+    monkeypatch.setattr(glance.locator, "start", lambda text, **kwargs: calls["starts"].append((text, kwargs)) or True)
+    monkeypatch.setattr(glance.guide, "show", lambda rect, **kwargs: calls.setdefault("shown", []).append(kwargs))
+    return calls
+
+
+def ask_room(glance, qtbot, text="30", exact=True):
+    glance._room_picker = None
+    glance._locate_in(11, text, exact, None, QPoint())
+    qtbot.waitUntil(lambda: glance._room_picker is not None, timeout=3000)
+    return glance._room_picker
+
+
+def banner(glance):
+    return glance.panel.content.room_banner
+
+
+def test_a_covered_window_is_made_smaller_with_permission_until_done(glance, qtbot, room):
+    picker = ask_room(glance, qtbot)
+    assert picker.title.text() == "Make Edge smaller?" and not room["made"] and not room["starts"]
+    assert [row.value for row in picker.rows] == [ROOM_ONCE, ROOM_ALWAYS, ROOM_NO]
+    assert picker.rows[0].title == "Yes, make it smaller"
+    picker.rows[0].click()
+    assert room["made"] == [(11, room["area"])] and not room["starts"]
+    assert banner(glance).isVisibleTo(glance.panel) and "Edge is smaller" in banner(glance).label.text()
+    qtbot.waitUntil(lambda: bool(room["starts"]), timeout=3000)  # once the window has settled at its new size
+    assert room["starts"][0][1]["windows"] == [11] and glance.settings.capture.make_room == "ask"
+    assert room["starts"][0][1]["model_label"]  # named in the note on the window
+    glance._on_located(located([field_place(1, hwnd=11)], Placement([1])))
+    glance.guide.closed.emit()  # ✕ on the bar: stops pointing, the window stays smaller for the task
+    assert not room["restored"] and glance._room is not None and banner(glance).isVisibleTo(glance.panel)
+    banner(glance).done.click()  # Done: back the way it was
+    assert room["restored"] == [11] and glance._room is None and not banner(glance).isVisibleTo(glance.panel)
+    assert glance.panel.content.status.text() == "Put Edge back the way it was."
+
+
+def test_make_room_always_no_or_close(glance, qtbot, room):
+    ask_room(glance, qtbot).rows[1].click()  # Yes, and don't ask again
+    qtbot.waitUntil(lambda: bool(room["starts"]), timeout=3000)
+    assert glance.settings.capture.make_room == "always" and len(room["made"]) == 1
+    glance._room_done()
+    glance._room_picker = None
+    glance._locate_in(11, "30", True, None, QPoint())  # from now on without asking
+    qtbot.waitUntil(lambda: len(room["starts"]) == 2, timeout=3000)
+    assert glance._room_picker is None and len(room["made"]) == 2
+    glance._room_done()
+    glance.settings.capture.make_room = "ask"
+    ask_room(glance, qtbot).rows[2].click()  # No, leave it as it is
+    qtbot.waitUntil(lambda: len(room["starts"]) == 3, timeout=3000)  # looks at the window as it is
+    assert len(room["made"]) == 2 and not banner(glance).isVisibleTo(glance.panel)
+    glance._close_place()
+    ask_room(glance, qtbot).close()  # closing it is a no to the whole Show where
+    qtbot.wait(400)
+    assert len(room["starts"]) == 3 and len(room["made"]) == 2
+
+
+def test_a_window_the_panel_does_not_cover_is_left_alone(glance, qtbot, room, monkeypatch):
+    monkeypatch.setattr(glance, "_room_for", lambda hwnd: None)
+    glance._locate_in(11, "30", True, None, QPoint())
+    qtbot.waitUntil(lambda: bool(room["starts"]), timeout=3000)
+    assert glance._room_picker is None and not room["made"]
+
+
+def test_the_window_stays_smaller_through_the_task_until_done(glance, qtbot, room):
+    ask_room(glance, qtbot, "Click the blue Create collection button", exact=False).rows[0].click()
+    qtbot.waitUntil(lambda: bool(room["starts"]), timeout=3000)
+    button = control_place(1)
+    glance._on_located(located([button], Placement([1], where="the blue Create collection button", action="click"), ""))
+    glance.guide.target_clicked.emit()  # the user clicked the button
+    assert glance._place is None and not room["restored"]
+    glance._room_picker = None
+    glance._locate_in(11, "30", True, None, QPoint())  # the next step, in the same window: no question this time
+    qtbot.waitUntil(lambda: len(room["starts"]) == 2, timeout=3000)
+    assert len(room["made"]) == 1 and glance._room_picker is None
+    glance._on_located(located([field_place(1, hwnd=11)], Placement([1])))
+    glance._putting = glance._place
+    glance._on_filled(FillResult(FieldInfo(point=(0, 0), name="Timeout"), "30", "msedge.exe", "paste", True, kind="put"))
+    assert glance._place is None and not room["restored"]  # filled, and still smaller for the next step
+    glance._room_done()
+    assert room["restored"] == [11]
+
+
+def test_a_window_the_user_resized_is_left_alone(glance, room, monkeypatch):
+    glance._room = SavedWindow(11, b"", Rect(-8, -8, 1936, 1056), True, moved_to=room["area"])
+    glance.panel.show_room_banner("Edge")
+    monkeypatch.setattr("glanceai.app.win32.still_moved", lambda saved: False)  # they maximized it themselves
+    glance._watch_room()
+    assert glance._room is None and not banner(glance).isVisibleTo(glance.panel) and not room["restored"]
+
+
+def test_glance_never_quits_with_a_window_made_smaller(glance, room, monkeypatch):
+    glance._room = SavedWindow(11, b"", Rect(-8, -8, 1936, 1056), True, moved_to=room["area"])
+    monkeypatch.setattr("glanceai.app.QApplication.quit", lambda: None)
+    glance.quit()
+    assert room["restored"] == [11]
+
+
+def test_another_windows_task_puts_the_last_window_back_first(glance, qtbot, room, monkeypatch):
+    order = []
+    monkeypatch.setattr("glanceai.app.win32.restore_window", lambda saved: order.append(("back", saved.hwnd)) or True)
+    monkeypatch.setattr("glanceai.app.win32.bring_to_front", lambda hwnd: order.append(("front", hwnd)) or True)
+    glance._room = SavedWindow(22, b"", Rect(-8, -8, 1936, 1056), True, moved_to=room["area"])
+    glance._locate_in(11, "30", True, None, QPoint())
+    assert order[:2] == [("back", 22), ("front", 11)] and glance._room is None
+    qtbot.waitUntil(lambda: glance._room_picker is not None, timeout=3000)  # then the question for window 11
+    glance._room_picker.close()
+
+
+def test_the_note_on_the_window_says_what_glance_is_doing(glance, qtbot, room):
+    glance.note.show_on(Rect(0, 0, 800, 600), "Looking at Edge…")
+    assert glance.note.isVisible() and glance.note.label.text() == "Looking at Edge…"
+    glance._on_locate_progress("Asking Claude Sonnet 5 where this goes…")
+    assert glance.note.label.text().startswith("Asking Claude Sonnet 5 where this goes…")
+    glance._on_locate_failed("quota exceeded")
+    assert glance.note.isVisible() and glance.note.label.text() == "quota exceeded"  # shown for a few seconds
+    glance.note.show_on(None, "Looking at your screens…")
+    glance._on_located(located([field_place(1)], Placement([1])))
+    assert not glance.note.isVisible()  # the guide takes over
+
+
+# ---- steps to click ------------------------------------------------------------------------------------------------
+
+
+def control_place(mark: int = 1, **overrides) -> PlaceTarget:
+    values = dict(kind="control", control_type="Button", name="Create collection", rect=Rect(500, 40, 140, 32), hwnd=11,
+                  app="msedge.exe", window_title="GeoCatalog", token=7, mark=mark)
+    values.update(overrides)
+    return PlaceTarget(**values)
+
+
+def test_a_step_to_click_points_at_the_control_and_pastes_nothing(qtbot, screen):
+    uia = FakePlacesUIA([field_place(0), control_place(0)])
+    locator = Locator(uia, lambda: CaptureSettings(), grab=lambda: white_screen(screen))
+    answer = {"marks": [2], "where": "the blue Create collection button at the top", "action": "click", "text": "x"}
+    provider = ScriptedProvider(json.dumps(answer))
+    step = "1. Click the blue **Create collection** button at the top."
+    kind, result = run_locator(locator, qtbot, text=step, provider=provider, model="m", exact=False)
+    assert kind == "found" and uia.steps == ["Click the blue Create collection button at the top."]
+    assert result.placement.action == "click" and result.text == "" and result.ranked()[0].kind == "control"
+    assert '[2] Button "Create collection" to click, in msedge.exe' in provider.messages[1].text
+    assert describe_place(control_place(3, name="")) == '[3] Button (no label) to click, in msedge.exe, window "GeoCatalog"'
+    assert control_place().label() == "the “Create collection” button in msedge"
+    assert parse_placement('{"marks": [1], "action": "click"}', {1}).action == "click"
+
+
+def test_text_to_paste_never_becomes_a_click(qtbot, screen):
+    uia = FakePlacesUIA([field_place(0)])
+    locator = Locator(uia, lambda: CaptureSettings(), grab=lambda: white_screen(screen))
+    provider = ScriptedProvider('{"marks": [1], "action": "click"}')
+    kind, result = run_locator(locator, qtbot, text="30", provider=provider, model="m", exact=True)
+    assert uia.steps == [] and result.placement.action == "" and result.text == "30"  # a code block: no controls
+
+
+def test_the_app_shows_what_to_click(glance, room):
+    glance._on_located(located([control_place(1)], Placement([1], where="the blue Create collection button", action="click"), ""))
+    options = room["shown"][-1]
+    assert options["click"] and not options["can_put"] and options["preview"] == ""
+    assert options["where"] == "The blue Create collection button" and "Click it yourself" in options["hint"]
+    assert glance.panel.content.status.text() == "Showing what to click."
+
+
+def test_a_click_here_guide_stops_once_the_control_is_clicked(qtbot, screen, monkeypatch):
+    guide = Guide(geoms=lambda: [screen])
+    mouse = {"state": (False, False), "at": (10, 10)}
+    monkeypatch.setattr("glanceai.ui.guide.win32.mouse_button_state", lambda: mouse["state"])
+    monkeypatch.setattr("glanceai.ui.guide.win32.cursor_pos", lambda: mouse["at"])
+
+    def mouse_does(*states):  # (down now, pressed since the last look), one per tick of the guide
+        for state in states:
+            mouse["state"] = state
+            guide._tick()
+        mouse["state"] = (False, False)
+
+    def point_at_button():
+        guide.show(Rect(300, 200, 160, 30), source=None, where="The Create collection button", can_put=False, click=True)
+
+    point_at_button()
+    bar = guide.bar
+    assert bar.title.text() == "Click here: The Create collection button"
+    assert not bar.put_button.isVisibleTo(bar) and not bar.copy_button.isVisibleTo(bar)
+    mouse_does((True, True), (False, False))  # a click somewhere else
+    assert guide.active
+    mouse["at"] = (320, 210)
+    with qtbot.waitSignal(guide.target_clicked):
+        mouse_does((True, True), (True, False), (False, False))  # pressed, held and released on it
+    assert not guide.active and not bar.isVisible()
+    point_at_button()
+    with qtbot.waitSignal(guide.target_clicked):
+        mouse_does((False, True))  # a quick tap: down and up between two looks
+    assert not guide.active
+
+
+# ---- listing controls, and finding a place again --------------------------------------------------------------------
+
+
+class Cached:
+    def __init__(self, name, kind, rect):
+        self.CachedName, self.CachedControlType = name, kind
+        self.CachedBoundingRectangle = SimpleNamespace(left=rect[0], top=rect[1], right=rect[0] + rect[2], bottom=rect[1] + rect[3])
+
+
+class Found:
+    def __init__(self, items):
+        self.items, self.Length = items, len(items)
+
+    def GetElement(self, index):
+        return self.items[index]
+
+
+def test_controls_named_by_the_steps_are_listed_best_first(monkeypatch):
+    service = UIAutomationService()
+    request = SimpleNamespace(AddProperty=lambda prop: None)
+    service._uia = SimpleNamespace(
+        CreateCacheRequest=lambda: request,
+        CreatePropertyCondition=lambda *args: args,
+        CreateOrCondition=lambda a, b: (a, b),
+        CreateAndCondition=lambda a, b: (a, b),
+    )
+    items = [
+        Cached("Delete collection", 50000, (10, 10, 120, 30)),
+        Cached("Create collection", 50000, (300, 10, 140, 30)),
+        Cached("Help", 50005, (500, 10, 40, 20)),
+        Cached("", 50000, (600, 10, 30, 30)),
+    ]
+    root = SimpleNamespace(FindAllBuildCache=lambda scope, condition, request: Found(items))
+    monkeypatch.setattr("glanceai.platform.uia.win32.root_window_at", lambda x, y, see_through=(): 11)
+    window = WindowInfo(11, Rect(0, 0, 1200, 800), "GeoCatalog", "Chrome_WidgetWin_1", 7)
+    deadline = time.monotonic() + 5
+    places = service._window_controls(window, "msedge.exe", root, ["Click the blue Create collection button"], 12, 30, deadline)
+    assert [place.name for place in places] == ["Create collection", "Delete collection"]
+    assert places[0].kind == "control" and service._place_specs[places[0].token].name == "Create collection"
+    others = service._window_controls(window, "msedge.exe", root, ["Click the gear icon"], 12, 30, deadline)
+    assert [place.name for place in others] == ["Delete collection", "Create collection", "Help"]  # for the model
+    service.shutdown()
+
+
+def test_a_place_the_page_rebuilt_is_found_again(monkeypatch):
+    service = UIAutomationService()
+
+    def element(name, top):
+        rect = SimpleNamespace(left=100, top=top, right=400, bottom=top + 30)
+        return SimpleNamespace(CurrentBoundingRectangle=rect, CurrentName=name, CurrentIsOffscreen=False)
+
+    rebuilt, twin, other = element("Collection name", 200), element("Collection name", 400), element("Notes", 205)
+    page = {"elements": [other, rebuilt], "searches": 0}
+
+    def find_all(scope, condition):
+        page["searches"] += 1
+        return Found(page["elements"])
+
+    def listed(token, name="Collection name"):
+        service._places[token] = SimpleNamespace()  # stale: no rect any more
+        service._place_specs[token] = PlaceSpec(11, "msedge.exe", "field", 50004, name, Rect(100, 190, 300, 30))
+
+    monkeypatch.setattr("glanceai.platform.uia.win32.is_window", lambda hwnd: True)
+    monkeypatch.setattr(service, "_window_root", lambda hwnd, app: SimpleNamespace(FindAll=find_all))
+    monkeypatch.setattr(service, "_editable_condition", lambda: None)
+    monkeypatch.setattr(service, "_field_state", lambda element: "editable")
+    monkeypatch.setattr(service, "_editor_area", lambda element: None)
+    adopted = []
+    monkeypatch.setattr(service, "_field_info", lambda element, x, y, chars, editor=None: adopted.append((element, x, y)) or "info")
+    listed(5)
+    assert service._adopt_place(5) == "info" and adopted == [(rebuilt, 250, 215)] and service._places[5] is rebuilt
+    assert service._place_rect(5) == Rect(100, 200, 300, 30) and service._place_specs[5].rect == Rect(100, 200, 300, 30)
+    page["elements"] = [rebuilt, twin]  # two boxes like it (a list's rows): never a guess
+    listed(6)
+    assert service._adopt_place(6) is None
+    listed(7, name="")  # nothing to tell it by
+    assert service._adopt_place(7) is None
+    page["elements"], page["searches"] = [], 0  # really gone: the guide's tracking doesn't search on every tick
+    listed(8)
+    assert service._place_rect(8) is None and service._place_rect(8) is None and page["searches"] == 1
+    service.shutdown()

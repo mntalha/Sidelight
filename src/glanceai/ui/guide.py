@@ -1,5 +1,6 @@
 """Point at where something goes: a pulsing highlight around the place, a line to it from Glance, and a small bar
-to act on it (Put it here / Other place / Copy / close).
+to act on it (Put it here / Other place / Copy / close). For a step such as "Click the Create collection button" it
+points at that button instead ("Click here"), and stops once the user has clicked it.
 
 The drawing layer is one click-through window per monitor that never takes focus and is kept out of screenshots, so
 the user can keep working (and click into the highlighted place) while it is shown. The bar doesn't take focus
@@ -14,7 +15,17 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtGui import (
+    QColor,
+    QCursor,
+    QFont,
+    QFontMetrics,
+    QGuiApplication,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPolygonF,
+)
 from PySide6.QtWidgets import (
     QFrame,
     QGraphicsDropShadowEffect,
@@ -37,6 +48,7 @@ DRAW_IN_MS = 420
 PULSE_S = 1.4
 TICK_MS = 40
 BAR_WIDTH = 360
+NOTE_MAX_WIDTH = 420
 
 
 def edge_point(rect: Rect, toward: tuple[float, float], margin: float = 0.0) -> tuple[float, float]:
@@ -316,17 +328,27 @@ class GuideBar(QWidget):
         self.setFixedWidth(BAR_WIDTH)
 
     def set_content(
-        self, *, where: str, why: str, hint: str, can_put: bool, has_next: bool, preview: str = ""
+        self,
+        *,
+        where: str,
+        why: str,
+        hint: str,
+        can_put: bool,
+        has_next: bool,
+        preview: str = "",
+        click: bool = False,
     ) -> None:
-        self.title.setText(f"Goes here: {where}")
+        """``click``: the place is a control to click, so there's nothing to put there or copy."""
+        self.title.setText(f"{'Click here' if click else 'Goes here'}: {where}")
         self.why.setText(why)
         self.why.setVisible(bool(why))
         self.hint.setText(hint)
         self.hint.setVisible(bool(hint))
         self.preview.setText(preview_text(preview))
-        self.preview.setVisible(bool(preview.strip()) and can_put)
-        self.put_button.setVisible(can_put)
+        self.preview.setVisible(bool(preview.strip()) and can_put and not click)
+        self.put_button.setVisible(can_put and not click)
         self.next_button.setVisible(has_next)
+        self.copy_button.setVisible(not click)
         self.copy_button.setDefault(not can_put)
         self.adjustSize()
 
@@ -342,11 +364,113 @@ def preview_text(text: str, lines: int = 3, chars: int = 180) -> str:
     return shown
 
 
+class ProgressNote(QWidget):
+    """A small note at the top of the window Glance is looking at: what it's doing, and for how long. It takes no
+    focus or clicks and stays out of screenshots, so it never ends up in what the model sees."""
+
+    def __init__(self, *, geoms: Callable[[], list[ScreenGeom]] = screen_geoms) -> None:
+        super().__init__(
+            None,
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+            | Qt.WindowType.WindowTransparentForInput,
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self._geoms = geoms
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 10, 14, 18)  # room for the shadow
+        frame = QFrame()
+        frame.setObjectName("SnipBar")
+        outer.addWidget(frame)
+        shadow = QGraphicsDropShadowEffect(frame)
+        shadow.setBlurRadius(24)
+        shadow.setOffset(0, 3)
+        shadow.setColor(QColor(0, 0, 0, 80))
+        frame.setGraphicsEffect(shadow)
+        row = QHBoxLayout(frame)
+        row.setContentsMargins(12, 8, 14, 8)
+        row.setSpacing(8)
+        icon = QLabel()
+        set_glyph(icon, "place", "accent", 16)
+        row.addWidget(icon, 0, Qt.AlignmentFlag.AlignTop)
+        self.label = QLabel()
+        self.label.setTextFormat(Qt.TextFormat.PlainText)
+        self.label.setWordWrap(True)
+        self.label.setMaximumWidth(NOTE_MAX_WIDTH)
+        row.addWidget(self.label, 1)
+        self._text = ""
+        self._area: Rect | None = None
+        self._started = 0.0
+        self._ticker = QTimer(self)
+        self._ticker.setInterval(1000)
+        self._ticker.timeout.connect(self._refresh)
+        self._hider = QTimer(self)
+        self._hider.setSingleShot(True)
+        self._hider.timeout.connect(self.hide)
+
+    def show_on(self, area: Rect | None, text: str) -> None:
+        """Show ``text`` at the top of ``area`` (a window, physical pixels; None: the screen with the mouse), with the
+        seconds since the note first showed."""
+        self._hider.stop()
+        if not self.isVisible():
+            self._started = time.monotonic()
+        self._area = area
+        self._ticker.start()
+        self.set_text(text)
+        if not self.isVisible():
+            self.show()
+            win32.set_capture_excluded(int(self.winId()), True)
+
+    def set_text(self, text: str) -> None:
+        self._text = text
+        self._refresh()
+
+    def finish(self, text: str = "", ms: int = 0) -> None:
+        """Done: hide, or show ``text`` (a problem) for ``ms`` first."""
+        self._ticker.stop()
+        if not text or not ms:
+            self.hide()
+            return
+        self._text = text
+        self.label.setText(text)
+        self._fit()
+        if not self.isVisible():
+            self.show()
+            win32.set_capture_excluded(int(self.winId()), True)
+        self._hider.start(ms)
+
+    def _refresh(self) -> None:
+        seconds = int(time.monotonic() - self._started)
+        busy = self._ticker.isActive() and seconds >= 2
+        self.label.setText(f"{self._text}  {seconds} s" if busy else self._text)
+        self._fit()
+
+    def _fit(self) -> None:
+        self.adjustSize()
+        area = self._area
+        geom = geom_for_physical_point(*area.center, self._geoms()) if area is not None else None
+        if geom is not None:
+            box = geom.to_logical_rect(area)
+            available = geom.screen.availableGeometry()
+            x, y = round(box.center().x() - self.width() / 2), round(box.top()) + 4
+        else:
+            screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+            available = screen.availableGeometry()
+            x, y = available.center().x() - self.width() // 2, available.top() + 8
+        x = min(max(x, available.left()), available.right() - self.width())
+        y = min(max(y, available.top()), available.bottom() - self.height())
+        self.move(x, y)
+
+
 class Guide(QObject):
     put_requested = Signal()
     next_requested = Signal()
     copy_requested = Signal()
     closed = Signal()  # the user dismissed it
+    target_clicked = Signal()  # the user clicked the control a "click here" guide points at
 
     def __init__(self, parent: QObject | None = None, *, geoms: Callable[[], list[ScreenGeom]] = screen_geoms) -> None:
         super().__init__(parent)
@@ -361,6 +485,9 @@ class Guide(QObject):
         self._source: Callable[[], GuideSource | None] | None = None
         self._source_value: GuideSource | None = None
         self._started = 0.0
+        self._click = False  # pointing at a control: watch for the user's click on it
+        self._button_down = False
+        self._pressed_on_target = False
         self._timer = QTimer(self)
         self._timer.setInterval(TICK_MS)
         self._timer.timeout.connect(self._tick)
@@ -380,17 +507,24 @@ class Guide(QObject):
         can_put: bool = True,
         has_next: bool = False,
         preview: str = "",
+        click: bool = False,
     ) -> None:
         """Point from ``source()`` (what the user clicked, or None: no line) to ``target`` (physical pixels).
 
-        ``preview`` is the text "Put it here" pastes; the bar shows its start.
+        ``preview`` is the text "Put it here" pastes; the bar shows its start. With ``click`` the target is a control
+        to click: the bar says so, and :attr:`target_clicked` fires once the user has clicked it.
         """
         self.scene.target = target
         self._source = source
         self._source_value = source() if source is not None else None
         self._started = time.monotonic()
         self.scene.progress = 0.0 if self._source_value is not None else 1.0
-        self.bar.set_content(where=where, why=why, hint=hint, can_put=can_put, has_next=has_next, preview=preview)
+        self._click = click
+        self._button_down = win32.mouse_button_state()[0]  # also forgets clicks from before, e.g. on "Show where"
+        self._pressed_on_target = False
+        self.bar.set_content(
+            where=where, why=why, hint=hint, can_put=can_put, has_next=has_next, preview=preview, click=click
+        )
         self._layout()
         self._timer.start()
 
@@ -460,6 +594,8 @@ class Guide(QObject):
     def _tick(self) -> None:
         if not self.active:
             return
+        if self._click and self._watch_click():
+            return
         elapsed = time.monotonic() - self._started
         drawing = self.scene.progress < 1.0
         self.scene.progress = min(1.0, elapsed * 1000 / DRAW_IN_MS)
@@ -472,3 +608,19 @@ class Guide(QObject):
         for canvas in self.canvases.values():
             region = None if drawing else canvas.pulse_region()
             canvas.update() if region is None else canvas.update(region)
+
+    def _watch_click(self) -> bool:
+        """The user pressed and released the mouse on the control: done pointing. True when the guide closed."""
+        down, pressed = win32.mouse_button_state()
+        if (down or pressed) and not self._button_down:  # a new press, maybe already released (a quick tap)
+            self._pressed_on_target = self.scene.target.contains(*win32.cursor_pos())
+        released = (self._button_down or pressed) and not down
+        self._button_down = down
+        if released and self._pressed_on_target:
+            self._pressed_on_target = False
+            self.close()
+            self.target_clicked.emit()
+            return True
+        if released:
+            self._pressed_on_target = False
+        return False

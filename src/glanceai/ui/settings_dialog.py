@@ -49,6 +49,11 @@ HOTKEY_LABELS = {
     "toggle": "Show / tuck away the panel",
 }
 MIC_TEST_MS = 20000
+MAKE_ROOM_CHOICES = {  # CaptureSettings.make_room
+    "ask": "Ask before making it smaller",
+    "always": "Make it smaller without asking",
+    "never": "Leave it as it is",
+}
 
 
 class MicTest(QObject):
@@ -374,6 +379,16 @@ class SettingsDialog(QDialog):
         self.page_chars_spin = _spin(c.max_page_chars, 5000, 400000, 5000, " chars")
         form.addRow("", self.pages_check)
         form.addRow("Max page text", self.page_chars_spin)
+        self.room_combo = QComboBox()
+        for value, label in MAKE_ROOM_CHOICES.items():
+            self.room_combo.addItem(label, value)
+        self.room_combo.setCurrentIndex(max(0, self.room_combo.findData(c.make_room)))
+        self.room_combo.setToolTip(
+            "Show where can only point at what's on show. When Glance's panel covers part of the window you pick "
+            "(a full-screen browser, say), Glance can make that window smaller beside the panel; Done in the panel "
+            "puts it back."
+        )
+        form.addRow("When Glance covers the window", self.room_combo)
         return page
 
     def _build_voice_tab(self) -> QWidget:
@@ -557,6 +572,7 @@ class SettingsDialog(QDialog):
         s.capture.exclude_panel_from_capture = self.exclude_check.isChecked()
         s.capture.read_web_pages = self.pages_check.isChecked()
         s.capture.max_page_chars = self.page_chars_spin.value()
+        s.capture.make_room = self.room_combo.currentData() or "ask"
         s.voice.model = self.voice_model_combo.currentData() or "small"
         s.voice.language = self.voice_language_combo.currentData() or ""
         s.voice.device = self.mic_combo.currentData() or ""

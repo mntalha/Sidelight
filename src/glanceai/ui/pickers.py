@@ -1,4 +1,4 @@
-"""The two "which one?" popups: the web page to read, and the window "Show where" looks at."""
+"""The "which one?" popups: the web page to read, the window "Show where" looks at, and whether it may make room."""
 
 from __future__ import annotations
 
@@ -64,9 +64,39 @@ class WindowPicker(PopupList):
 
     def __init__(self, windows: list[WindowInfo], process_name, model_label: str, parent=None) -> None:
         super().__init__(
-            "Where should this go?",
+            "Which window should Glance look at?",
             parent,
             footer=f"Glance takes a screenshot of the window you pick and sends it, with the text boxes in it, to "
             f"{model_label}. Nothing is typed until you click Put it here.",
         )
         self.set_rows(window_rows(windows, process_name))
+
+
+ROOM_ONCE, ROOM_ALWAYS, ROOM_NO = "once", "always", "no"
+
+
+def room_rows(app: str) -> list[ChoiceRow]:
+    return [
+        ChoiceRow(
+            ROOM_ONCE,
+            "Yes, make it smaller",
+            f"{app} moves beside Glance. Click Done in Glance to put it back",
+            glyph="snip_window",
+        ),
+        ChoiceRow(ROOM_ALWAYS, "Yes, and don't ask again", "You can change this in Settings → Capture", glyph="check"),
+        ChoiceRow(ROOM_NO, "No, leave it as it is", "Glance can't point at what its panel covers", glyph="close"),
+    ]
+
+
+class RoomPicker(PopupList):
+    """Ask before making a window Glance's panel covers smaller; ``chosen(ROOM_ONCE | ROOM_ALWAYS | ROOM_NO)``.
+    Closing it is a no to the whole Show where."""
+
+    def __init__(self, app: str, parent=None) -> None:
+        super().__init__(
+            f"Make {app} smaller?",
+            parent,
+            footer=f"Glance's panel covers part of {app}, and Glance can only point at what it can see.",
+        )
+        rows = room_rows(app)
+        self.set_rows(rows, focus=rows[0])

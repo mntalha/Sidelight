@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from glanceai.actions.steps import looks_like_instruction
 from glanceai.capture.models import ScreenCapture, WebPage
 from glanceai.ui.dialogs import attach_to
 from glanceai.ui.icons import logo_pixmap, set_glyph
@@ -94,6 +95,7 @@ class MarkdownView(QTextBrowser):
 
     place_requested = Signal(str)  # "Show where" on a code block: its text
     fill_requested = Signal(str)  # "Fill" on a code block: its text
+    step_requested = Signal(str)  # "Show where" after a step that says to click something: the step
     selection_finished = Signal(str, QPoint)  # text selected with the mouse in a finished reply, where it ended
     selection_cleared = Signal()
 
@@ -111,6 +113,7 @@ class MarkdownView(QTextBrowser):
         self.anchorClicked.connect(self._on_anchor)
         self.selectionChanged.connect(self._on_selection_changed)
         self.code_blocks: list[str] = []
+        self.steps: list[str] = []
         self.action_key = ""
         self._source: tuple[str, str] = ("plain", "")
         self._placeable = False
@@ -148,6 +151,7 @@ class MarkdownView(QTextBrowser):
         self._placeable = placeable
         rendered = render_markdown(text, placeable)
         self.code_blocks = rendered.code_blocks
+        self.steps = rendered.steps
         self.action_key = rendered.action_key
         self.setHtml(rendered.html)
         self._fit()
@@ -155,6 +159,7 @@ class MarkdownView(QTextBrowser):
     def set_plain(self, text: str) -> None:
         self._source = ("plain", text)
         self.code_blocks = []
+        self.steps = []
         self.action_key = ""
         self.setPlainText(text)
         self._fit()
@@ -175,7 +180,10 @@ class MarkdownView(QTextBrowser):
         action = parse_action(url.toString(), self.action_key)  # links in the model's own text never match
         if action is not None:
             kind, index = action
-            if 0 <= index < len(self.code_blocks):
+            if kind == "step":
+                if self._placeable and 0 <= index < len(self.steps):
+                    self.step_requested.emit(self.steps[index])
+            elif 0 <= index < len(self.code_blocks):
                 if kind == "place" and self._placeable:
                     self.place_requested.emit(self.code_blocks[index])
                 elif kind == "fill" and self._placeable:
@@ -303,6 +311,7 @@ class MessageWidget(QFrame):
 
         self.body = MarkdownView()
         self.body.place_requested.connect(lambda text: self.place_requested.emit(text, True))
+        self.body.step_requested.connect(lambda text: self.place_requested.emit(text, False))  # the model reads the step
         self.body.fill_requested.connect(self.fill_requested)
         self.body.selection_finished.connect(self._show_selection_bar)
         self.body.selection_cleared.connect(self._hide_selection_bar)
@@ -314,7 +323,11 @@ class MessageWidget(QFrame):
         layout.addWidget(self.note)
         self.selection_bar = SelectionBar(self)
         self.selection_bar.fill_clicked.connect(lambda: self._use_selection(self.fill_requested.emit))
-        self.selection_bar.place_clicked.connect(lambda: self._use_selection(lambda text: self.place_requested.emit(text, True)))
+        # Selected text that says what to do ("Click …", "Set the timeout to 30") isn't what gets pasted: the model
+        # picks that out of it (or the control to click). Anything else is pasted as selected.
+        self.selection_bar.place_clicked.connect(
+            lambda: self._use_selection(lambda text: self.place_requested.emit(text, not looks_like_instruction(text)))
+        )
 
     def _show_selection_bar(self, text: str, global_pos: QPoint) -> None:
         bar = self.selection_bar
