@@ -20,6 +20,7 @@ from shiboken6 import isValid
 from sidelight import __version__
 from sidelight.actions.fill import FieldFiller, FillResult
 from sidelight.actions.locate import LocateResult, Locator
+from sidelight.actions.snippets import request_body
 from sidelight.capture.field_pick import FieldPicker, PickTarget
 from sidelight.capture.models import ScreenCapture, WebPage, is_browser
 from sidelight.capture.overlay import RegionSelector
@@ -665,6 +666,8 @@ class SidelightApp(QObject):
             self.panel.show_status("Click a text box in another app, not in Sidelight.", error=True)
             return
         app, title = win32.describe_window(hwnd)
+        if is_browser(app):
+            text = request_body(text) or text  # a web page's box takes the body, never a request's headers
         future = self.uia.inspect_field(x, y)
         self.panel.handle.set_busy(True)
         self.panel.begin_capture()  # balanced by _end_fill
@@ -1000,6 +1003,8 @@ class SidelightApp(QObject):
             hint = "It's added at the end. To put it elsewhere, click there first." if place.value else ""
         else:
             hint = "It replaces what's in the box now." if place.value else ""
+        if self._place.trimmed and not click and place.kind == "field":
+            hint = " ".join(filter(None, ["Only this part of the block goes in.", hint]))
         self.guide.show(
             place.rect,
             source=self._place_origin,

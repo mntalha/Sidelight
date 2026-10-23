@@ -196,6 +196,39 @@ def test_without_the_models_text_only_a_single_code_block_is_pasted(qtbot, scree
     assert kind == "found" and result.text == expected
 
 
+HTTP_BODY = '{\n  "type": "Collection",\n  "id": "my-new-collection",\n  "links": []\n}'
+HTTP_REQUEST = (
+    "POST https://<your-geocatalog-endpoint>/stac/collections?api-version=2025-04-30-preview\n"
+    "Authorization: Bearer <token>\nContent-Type: application/json\n\n" + HTTP_BODY
+)
+
+
+@pytest.mark.parametrize(
+    ("app", "model_text", "expected"),
+    [
+        ("msedge.exe", '{"type": "Collection", "id": "my-new-collection", "links": []}', HTTP_BODY),  # the model's pick
+        ("msedge.exe", "", HTTP_BODY),  # a web page's box never gets the request line and headers
+        ("Code.exe", "", HTTP_REQUEST),  # e.g. a .http file in VS Code: all of it, as the model said
+        ("Code.exe", '{"id": "made-up"}', HTTP_REQUEST),  # not part of the block: ignored
+    ],
+)
+def test_only_the_part_of_a_block_that_belongs_in_the_box_goes_in(qtbot, screen, app, model_text, expected):
+    editor = field_place(0, control_type="Code editor", editor=True, multiline=True, app=app)
+    locator = Locator(FakePlacesUIA([editor]), lambda: CaptureSettings(), grab=lambda: white_screen(screen))
+    provider = ScriptedProvider(json.dumps({"marks": [1], "action": "replace", "text": model_text}))
+    kind, result = run_locator(locator, qtbot, text=HTTP_REQUEST, provider=provider, model="m", exact=True)
+    assert kind == "found" and result.text == expected and result.trimmed is (expected != HTTP_REQUEST)
+    assert "just the JSON body of an HTTP request" in provider.messages[1].text
+
+
+def test_a_browser_window_gets_only_the_body_too(qtbot, screen):
+    edge = PlaceTarget("window", "Window", "GeoCatalog", Rect(0, 0, 800, 600), 11, "msedge.exe", "GeoCatalog")
+    locator = Locator(FakePlacesUIA([edge]), lambda: CaptureSettings(), grab=lambda: white_screen(screen))
+    provider = ScriptedProvider('{"marks": [1], "text": ""}')
+    kind, result = run_locator(locator, qtbot, text=HTTP_REQUEST, provider=provider, model="m", exact=True)
+    assert kind == "found" and result.text == HTTP_BODY  # what Copy gives you, to paste into the page yourself
+
+
 def test_locator_can_stick_to_some_windows(qtbot, screen):
     uia = FakePlacesUIA([field_place(0, rect=Rect(10, 320, 200, 24), hwnd=22), window_place(0)])
     locator = Locator(uia, lambda: CaptureSettings(), grab=lambda: white_screen(screen))
@@ -425,6 +458,18 @@ def test_no_place_found_explains_why(sidelight):
     sidelight._hold_panel(True)
     sidelight._on_located(located([field_place(1)], Placement([], why="Open the Settings dialog first.")))
     assert "Open the Settings dialog first." in sidelight.panel.chat.messages()[-1].text and not sidelight._place_guard
+
+
+def test_the_bar_says_when_only_part_of_the_block_goes_in(sidelight, monkeypatch):
+    shown = []
+    monkeypatch.setattr(sidelight.guide, "show", lambda rect, **kwargs: shown.append(kwargs))
+    editor = field_place(1, control_type="Code editor", editor=True, multiline=True, app="msedge.exe", value="{ }")
+    places = {1: editor}
+    sidelight._on_located(LocateResult(HTTP_BODY, Placement([1], action="replace"), places, HTTP_REQUEST, trimmed=True))
+    assert shown[-1]["preview"] == HTTP_BODY and shown[-1]["hint"].startswith("Only this part of the block goes in.")
+    sidelight._on_located(LocateResult(HTTP_BODY, Placement([1], action="replace"), places, HTTP_BODY))
+    assert "Only this part" not in shown[-1]["hint"]
+    sidelight._close_place()
 
 
 def test_put_it_here_fills_the_place(sidelight, qtbot, monkeypatch):

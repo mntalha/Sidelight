@@ -74,9 +74,12 @@ the screen edge; click the handle to bring it back.
   5. The bar next to the place shows the text it will paste and offers **Put it here**, **Other place**, **Copy**
      and ✕. Nothing is typed until you click **Put it here**.
 
-  For whole replies only text that's actually in the reply is ever offered. It uses the same safety rules as
-  filling a field. The model says whether the text replaces what's in the place (a form field, or a template in a
-  web page's code editor, such as the JSON box of a "Create collection" form) or is added to it; added text goes at
+  For whole replies only text that's actually in the reply is ever offered. Only the part of a code block that
+  belongs in the place goes in, exactly as the block has it: a JSON box gets just the JSON of an HTTP request or curl
+  command, never its request line, URL or `Authorization` header (the bar then says "Only this part of the block
+  goes in", and the preview shows it). On a web page that's always the rule, with **Fill** too. It uses the same
+  safety rules as filling a field. The model says whether the text replaces what's in the place (a form field, or a
+  template in a web page's code editor, such as the JSON box of a "Create collection" form) or is added to it; added text goes at
   the end, or where you click first (the line and the bar never take the focus). Sidelight never replaces a whole
   document. VS Code's editors keep their text from other apps, so there Sidelight only adds text (unless you
   Shift+click with **Fill**) and tells you it couldn't double-check the result. If the page rebuilds a box while

@@ -253,6 +253,24 @@ def test_single_line_boxes_get_replaced_and_misses_are_reported(sidelight, qtbot
     assert sidelight.panel._capture_guard == 0
 
 
+def test_fill_puts_only_the_body_of_an_http_request_into_a_web_page(sidelight, qtbot, put_calls, monkeypatch):
+    calls, _clicks = put_calls
+    body = '{\n  "type": "Collection",\n  "id": "my-new-collection"\n}'
+    request = "POST https://<endpoint>/stac/collections\nAuthorization: Bearer <token>\n\n" + body
+    box = FieldInfo(point=(0, 0), name="Collection JSON", rect=Rect(100, 100, 400, 200), multiline=True, token=3)
+    sidelight.uia = FieldUIA(box)
+    monkeypatch.setattr("sidelight.app.win32.describe_window", lambda hwnd: ("msedge.exe", "GeoCatalog"))
+    sidelight.fill_with(request)
+    sidelight.field_picker.pick(150, 160, True)
+    qtbot.waitUntil(lambda: bool(calls), timeout=3000)
+    assert calls[0][1] == body  # never the request line and the Authorization header
+    monkeypatch.setattr("sidelight.app.win32.describe_window", lambda hwnd: ("Code.exe", "requests.http"))
+    sidelight.fill_with(request)
+    sidelight.field_picker.pick(150, 160, True)
+    qtbot.waitUntil(lambda: len(calls) == 2, timeout=3000)
+    assert calls[1][1] == request  # outside a browser (e.g. a .http file) it's all of it
+
+
 def test_fill_button_picks_a_box_for_the_model(sidelight, qtbot, monkeypatch):
     sidelight.panel.composer.fill_button.click()
     assert "needs a real model" in sidelight.panel.content.status.text() and not sidelight.field_picker.active
