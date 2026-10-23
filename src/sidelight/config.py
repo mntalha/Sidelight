@@ -68,14 +68,18 @@ def migrate_legacy_home() -> Path | None:
     if os.environ.get(HOME_ENV):
         return None
     home = app_home()
-    if home.exists():
-        return None
+    if (home / "settings.json").exists():
+        return None  # Sidelight has its own settings already
     for name in LEGACY_APP_DIR_NAMES:
         old = home.parent / name
         if not old.is_dir():
             continue
         try:
-            old.rename(home)  # the same folder under the new name: instant, and nothing is left behind
+            if home.exists():  # made before the first start (e.g. an icon cache): bring everything into it
+                shutil.copytree(old, home, dirs_exist_ok=True)
+                shutil.rmtree(old, ignore_errors=True)
+            else:
+                old.rename(home)  # the same folder under the new name: instant, and nothing is left behind
         except OSError:
             try:
                 shutil.copytree(old, home, dirs_exist_ok=True)  # a file in it is in use: copy instead

@@ -2,16 +2,25 @@
 
     python scripts/render_preview.py docs/preview.png [--theme light|dark] [--snip | --guide | --displays]
 
-Nothing is shown on screen: widgets are laid out with WA_DontShowOnScreen and painted into an image.
+Nothing is shown on screen: widgets are laid out with WA_DontShowOnScreen and painted into an image. Nothing is
+written to your settings folder either: the script uses a temporary one.
 """
 
-# ruff: noqa: I001 - import order matters here: sidelight must be imported before PySide6
+# ruff: noqa: I001, E402 - order matters here: a temporary settings folder, then sidelight before PySide6
 
 from __future__ import annotations
 
 import argparse
+import atexit
+import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
+
+_HOME = tempfile.mkdtemp(prefix="sidelight-preview-")
+os.environ.setdefault("SIDELIGHT_HOME", _HOME)
+atexit.register(shutil.rmtree, _HOME, ignore_errors=True)
 
 import sidelight  # noqa: F401 - Qt runtime fix before PySide6 loads
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt

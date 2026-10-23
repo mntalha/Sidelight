@@ -96,7 +96,18 @@ def test_the_old_settings_folder_is_taken_over_once(tmp_path, monkeypatch):
     assert not old.exists() and (tmp_path / "Sidelight" / "logs").is_dir()
     assert (Settings.load().provider, Settings.load().model) == ("copilot", "claude-opus-5.5")
     old.mkdir()
-    assert migrate_legacy_home() is None and old.exists()  # once Sidelight has its own folder, it keeps it
+    assert migrate_legacy_home() is None and old.exists()  # once Sidelight has its own settings, it keeps them
+
+
+def test_the_old_settings_come_over_even_if_something_made_the_folder_first(tmp_path, monkeypatch):
+    monkeypatch.delenv("SIDELIGHT_HOME", raising=False)
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    old = tmp_path / "GlanceAI"
+    old.mkdir()
+    (old / "settings.json").write_text('{"provider": "copilot"}', encoding="utf-8")
+    (tmp_path / "Sidelight" / "cache").mkdir(parents=True)  # e.g. an icon cache, before the first start
+    assert migrate_legacy_home() == old
+    assert not old.exists() and Settings.load().provider == "copilot" and (tmp_path / "Sidelight" / "cache").is_dir()
 
 
 def test_the_old_default_prompt_becomes_the_new_one_but_an_edited_one_stays():
