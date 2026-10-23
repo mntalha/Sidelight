@@ -37,8 +37,10 @@ bring it back.
   Whisper ([faster-whisper](https://github.com/SYSTRAN/faster-whisper), so the audio never leaves your PC) and puts
   the text in the input at the cursor, so you can edit it, add screenshots and send. A level meter and a red dot
   on the handle show that Glance is listening; click the mic again to stop early. The language is detected
-  automatically, or pick one in **Settings → Voice**, where you can also choose the model size, the pause length
-  and "send right after dictating". The first use downloads the speech model (about 460 MB for *Small*).
+  automatically, or pick one in **Settings → Voice**, where you can also choose the **microphone** (**Test** shows
+  which one hears you), the model size, the pause length and "send right after dictating". If the microphone only
+  delivers silence (muted, switched off, or held by another app), Glance says so and names it. The first use
+  downloads the speech model (about 460 MB for *Small*).
 - **Fill a field for me.** Point at a text box (or its label) in any app or web page and press
   <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd>. Glance reads the field (its label, placeholder, current text and the form
   around it), takes a screenshot with the field outlined, reads the page when it's a browser, and asks the model

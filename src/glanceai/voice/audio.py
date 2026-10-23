@@ -1,10 +1,11 @@
-"""Microphone capture and pause detection."""
+"""Microphone capture, the list of microphones, and pause detection."""
 
 from __future__ import annotations
 
 import logging
 import threading
 from collections.abc import Callable
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -12,10 +13,94 @@ log = logging.getLogger(__name__)
 
 SAMPLE_RATE = 16000  # what Whisper expects
 BLOCK_SECONDS = 0.05
+SILENT_LEVEL = 0.005  # a recording whose loudest 50 ms never gets above this (about -46 dBFS) heard nobody
 
 
 def rms(block: np.ndarray) -> float:
     return float(np.sqrt(np.mean(np.square(block, dtype=np.float64)))) if block.size else 0.0
+
+
+def meter_level(level: float) -> float:
+    """A block's RMS as 0..1 for a level meter: speech fills it, room noise barely moves it."""
+    return min(1.0, (max(float(level), 0.0) / 0.12) ** 0.6)
+
+
+def loudest_block(audio: np.ndarray, rate: int = SAMPLE_RATE, block_s: float = BLOCK_SECONDS) -> float:
+    """The RMS of the loudest 50 ms of ``audio`` (a single click doesn't count as sound, speech does)."""
+    size = max(1, int(rate * block_s))
+    usable = audio[: audio.size // size * size]
+    if usable.size == 0:
+        return rms(audio)
+    blocks = usable.reshape(-1, size).astype(np.float64)
+    return float(np.sqrt(np.mean(np.square(blocks), axis=1)).max())
+
+
+def is_silent(audio: np.ndarray, rate: int = SAMPLE_RATE) -> bool:
+    """Whether a recording of at least half a second never got louder than :data:`SILENT_LEVEL`."""
+    return audio.size >= rate // 2 and loudest_block(audio, rate) < SILENT_LEVEL
+
+
+@dataclass(frozen=True)
+class Microphone:
+    name: str  # the device's name in PortAudio's default (MME) host API: what the settings store
+    label: str  # the full name for menus (MME cuts names at 31 characters)
+
+
+def list_microphones(devices: list[dict], hostapis: list[dict]) -> list[Microphone]:
+    """The input devices of the MME host API, the one recordings use, without the "sound mapper" PortAudio lists
+    first (its name is localised; it is the Windows default device). Full names come from the other host APIs."""
+    api_names = [api.get("name", "") for api in hostapis]
+    inputs = [d for d in devices if d.get("max_input_channels", 0) > 0]
+    mme = [d for d in inputs if api_names[d["hostapi"]] == "MME"]
+    full_names = [d["name"] for d in inputs if api_names[d["hostapi"]] != "MME"]
+    mics: list[Microphone] = []
+    for device in mme[1:] if len(mme) > 1 else mme:
+        name = device["name"]
+        if any(mic.name == name for mic in mics):
+            continue
+        label = next((full for full in full_names if full.startswith(name) and len(full) > len(name)), name)
+        mics.append(Microphone(name, label))
+    return mics
+
+
+def microphones() -> list[Microphone]:
+    try:
+        import sounddevice as sd
+
+        return list_microphones(list(sd.query_devices()), list(sd.query_hostapis()))
+    except Exception:  # noqa: BLE001 - no PortAudio, no devices
+        return []
+
+
+def default_microphone() -> str:
+    """The name of the Windows default microphone, or ""."""
+    try:
+        import sounddevice as sd
+
+        index = sd.default.device[0]
+        if index is None or index < 0:
+            index = sd.query_hostapis(0)["default_input_device"]
+        return str(sd.query_devices(index)["name"]) if index is not None and index >= 0 else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def device_index(name: str) -> int | None:
+    """PortAudio's index of the MME microphone called ``name``; None when it isn't connected."""
+    try:
+        import sounddevice as sd
+
+        apis = sd.query_hostapis()
+        for index, device in enumerate(sd.query_devices()):
+            if (
+                device["name"] == name
+                and device["max_input_channels"] > 0
+                and apis[device["hostapi"]]["name"] == "MME"
+            ):
+                return index
+    except Exception:  # noqa: BLE001
+        pass
+    return None
 
 
 def resample(audio: np.ndarray, source_rate: int, target_rate: int = SAMPLE_RATE) -> np.ndarray:
@@ -98,28 +183,37 @@ class SpeechGate:
 
 
 class Recorder:
-    """Records mono audio from the default microphone on PortAudio's callback thread."""
+    """Records mono audio from a microphone on PortAudio's callback thread.
 
-    def __init__(self, on_level: Callable[[float], None], device: int | str | None = None) -> None:
+    ``device`` is a microphone's name from :func:`microphones` ("" for the Windows default). When that microphone
+    isn't connected the default one is used and ``missing`` names the one that was asked for.
+    """
+
+    def __init__(self, on_level: Callable[[float], None], device: str = "") -> None:
         self._on_level = on_level
-        self._device = device
+        self._wanted = device
         self._stream = None
         self._chunks: list[np.ndarray] = []
         self._lock = threading.Lock()
         self.rate = SAMPLE_RATE
+        self.device_name = ""  # the microphone actually used
+        self.missing = ""
 
     def start(self) -> None:
         import sounddevice as sd
 
+        index = device_index(self._wanted) if self._wanted else None
+        self.missing = self._wanted if self._wanted and index is None else ""
+        self.device_name = str(sd.query_devices(index, "input")["name"]) if index is not None else default_microphone()
         rate = SAMPLE_RATE
         try:
-            sd.check_input_settings(device=self._device, samplerate=rate, channels=1, dtype="float32")
+            sd.check_input_settings(device=index, samplerate=rate, channels=1, dtype="float32")
         except Exception:  # noqa: BLE001 - fall back to the device's own rate and resample afterwards
-            rate = int(sd.query_devices(self._device, "input")["default_samplerate"])
+            rate = int(sd.query_devices(index, "input")["default_samplerate"])
         self.rate = rate
         self._chunks = []
         self._stream = sd.InputStream(
-            device=self._device,
+            device=index,
             samplerate=rate,
             channels=1,
             dtype="float32",

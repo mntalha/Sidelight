@@ -136,6 +136,7 @@ class HotkeySettings:
 class VoiceSettings:
     model: str = "small"  # faster-whisper model: tiny | base | small | medium | large-v3-turbo
     language: str = ""  # "" detects the language; otherwise an ISO code such as "en" or "tr"
+    device: str = ""  # microphone name (see voice.audio.microphones); "" is the Windows default
     auto_stop: bool = True  # stop listening after a pause
     pause_s: float = 1.6
     max_seconds: int = 120

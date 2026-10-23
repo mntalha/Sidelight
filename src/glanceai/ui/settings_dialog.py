@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import os
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -33,8 +34,10 @@ from glanceai.llm.registry import KIND_LABELS, PROVIDER_CLASSES, resolve_api_key
 from glanceai.llm.types import Message
 from glanceai.platform.hotkeys import HotkeyError, parse_hotkey
 from glanceai.ui.async_call import run_async
+from glanceai.ui.composer import LevelMeter
 from glanceai.ui.panel import screen_id, screen_label, screens_left_to_right
 from glanceai.ui.theme import THEME_CHOICES
+from glanceai.voice.audio import Recorder, default_microphone, meter_level, microphones
 from glanceai.voice.whisper import LANGUAGES as WHISPER_LANGUAGES
 from glanceai.voice.whisper import MODELS as WHISPER_MODELS
 
@@ -45,6 +48,38 @@ HOTKEY_LABELS = {
     "dictate": "Start / stop dictation",
     "toggle": "Show / tuck away the panel",
 }
+MIC_TEST_MS = 20000
+
+
+class MicTest(QObject):
+    """Listens on a microphone for a little while, only to show its level (nothing is kept)."""
+
+    level = Signal(float)
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._recorder: Recorder | None = None
+
+    @property
+    def running(self) -> bool:
+        return self._recorder is not None
+
+    def start(self, device: str) -> str:
+        """Listen on ``device`` ("" = the Windows default); returns an error message, or ""."""
+        self.stop()
+        recorder = Recorder(lambda value: self.level.emit(meter_level(value)), device)
+        try:
+            recorder.start()
+        except Exception as exc:  # noqa: BLE001 - no PortAudio, device busy or unplugged, privacy setting
+            return f"Couldn't open the microphone ({exc})."
+        self._recorder = recorder
+        return ""
+
+    def stop(self) -> None:
+        recorder, self._recorder = self._recorder, None
+        if recorder is not None:
+            with contextlib.suppress(Exception):
+                recorder.stop()
 
 
 def _percent_slider(value: float, minimum: int = 20) -> QSlider:
@@ -363,6 +398,11 @@ class SettingsDialog(QDialog):
         self.send_after_check.setChecked(v.send_after)
         form.addRow("Speech model", self.voice_model_combo)
         form.addRow("Language", self.voice_language_combo)
+        form.addRow("Microphone", self._build_mic_row(v.device))
+        self.mic_note = QLabel("Click Test and speak: the bars move when Glance hears you.")
+        self.mic_note.setObjectName("Faint")
+        self.mic_note.setWordWrap(True)
+        form.addRow("", self.mic_note)
         form.addRow("", self.auto_stop_check)
         form.addRow("Pause length", self.pause_spin)
         form.addRow("", self.send_after_check)
@@ -374,6 +414,62 @@ class SettingsDialog(QDialog):
         note.setWordWrap(True)
         form.addRow("", note)
         return page
+
+    def _build_mic_row(self, device: str) -> QWidget:
+        self.mic_combo = QComboBox()
+        default = default_microphone()
+        self.mic_combo.addItem(f"Windows default ({default})" if default else "Windows default", "")
+        for mic in microphones():
+            self.mic_combo.addItem(mic.label, mic.name)
+        if device and self.mic_combo.findData(device) < 0:
+            self.mic_combo.addItem(f"{device} (not connected)", device)
+        self.mic_combo.setCurrentIndex(max(0, self.mic_combo.findData(device)))
+        self.mic_meter = LevelMeter()
+        self.mic_test_button = QPushButton("Test")
+        self.mic_test_button.setCheckable(True)
+        self.mic_test_button.setToolTip("Listen on this microphone for a few seconds and show its level")
+        self._mic_test = MicTest(self)
+        self._mic_test.level.connect(self.mic_meter.set_level)
+        self._mic_timer = QTimer(self)
+        self._mic_timer.setSingleShot(True)
+        self._mic_timer.timeout.connect(lambda: self.mic_test_button.setChecked(False))
+        self.mic_test_button.toggled.connect(self._on_mic_test)
+        self.mic_combo.currentIndexChanged.connect(
+            lambda _index: self._on_mic_test(True) if self.mic_test_button.isChecked() else None
+        )
+        self.finished.connect(lambda _result: self._stop_mic_test())
+        row = QWidget()
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.mic_combo, 1)
+        layout.addWidget(self.mic_meter)
+        layout.addWidget(self.mic_test_button)
+        return row
+
+    def _on_mic_test(self, on: bool) -> None:
+        if not on:
+            self._stop_mic_test()
+            return
+        error = self._mic_test.start(self.mic_combo.currentData() or "")
+        if error:
+            self.mic_note.setText(error)
+            self.mic_test_button.blockSignals(True)
+            self.mic_test_button.setChecked(False)
+            self.mic_test_button.blockSignals(False)
+            return
+        self.mic_note.setText("Listening… speak now. Pick the microphone whose bars move.")
+        self._mic_timer.start(MIC_TEST_MS)
+
+    def _stop_mic_test(self) -> None:
+        self._mic_timer.stop()
+        self._mic_test.stop()
+        self.mic_meter.level = 0.0
+        self.mic_meter.update()
+        if self.mic_test_button.isChecked():
+            self.mic_test_button.blockSignals(True)
+            self.mic_test_button.setChecked(False)
+            self.mic_test_button.blockSignals(False)
+        self.mic_note.setText("Click Test and speak: the bars move when Glance hears you.")
 
     def _build_hotkey_tab(self) -> QWidget:
         page = QWidget()
@@ -462,6 +558,7 @@ class SettingsDialog(QDialog):
         s.capture.ask_before_locating = self.ask_locate_check.isChecked()
         s.voice.model = self.voice_model_combo.currentData() or "small"
         s.voice.language = self.voice_language_combo.currentData() or ""
+        s.voice.device = self.mic_combo.currentData() or ""
         s.voice.auto_stop = self.auto_stop_check.isChecked()
         s.voice.pause_s = round(self.pause_spin.value(), 1)
         s.voice.send_after = self.send_after_check.isChecked()

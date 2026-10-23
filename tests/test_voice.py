@@ -7,7 +7,17 @@ from PySide6.QtGui import QTextCursor
 from glanceai.config import VoiceSettings
 from glanceai.ui.composer import PLACEHOLDER, Composer
 from glanceai.voice import dictation as dictation_module
-from glanceai.voice.audio import SAMPLE_RATE, SpeechGate, resample, rms
+from glanceai.voice.audio import (
+    SAMPLE_RATE,
+    Microphone,
+    SpeechGate,
+    is_silent,
+    list_microphones,
+    loudest_block,
+    meter_level,
+    resample,
+    rms,
+)
 from glanceai.voice.dictation import IDLE, LISTENING, TRANSCRIBING, Dictation
 
 
@@ -61,9 +71,12 @@ def test_gate_calibrates_even_when_speech_starts_at_once():
 
 
 class FakeRecorder:
-    def __init__(self, on_level, fail: bool = False) -> None:
+    def __init__(self, on_level, fail: bool = False, silent: bool = False, missing: str = "") -> None:
         self.on_level = on_level
         self.fail = fail
+        self.silent = silent
+        self.missing = missing
+        self.device_name = "Microphone (2- ME6S)"
         self.started = self.stopped = False
 
     def start(self) -> None:
@@ -73,7 +86,7 @@ class FakeRecorder:
 
     def stop(self) -> np.ndarray:
         self.stopped = True
-        return np.full(SAMPLE_RATE, 0.1, dtype=np.float32)
+        return np.zeros(SAMPLE_RATE, dtype=np.float32) if self.silent else np.full(SAMPLE_RATE, 0.1, dtype=np.float32)
 
 
 class FakeTranscriber:
@@ -95,12 +108,12 @@ def make_dictation(qtbot, monkeypatch):
     monkeypatch.setattr(dictation_module, "is_cached", lambda model: True)
     created = []
 
-    def factory(text="hello from the microphone", fail=False, settings=None, engine=True):
+    def factory(text="hello from the microphone", fail=False, settings=None, engine=True, silent=False, missing=""):
         settings = settings or VoiceSettings(pause_s=0.5)
         recorders = []
 
         def make_recorder(on_level):
-            recorders.append(FakeRecorder(on_level, fail))
+            recorders.append(FakeRecorder(on_level, fail, silent, missing))
             return recorders[-1]
 
         transcriber = FakeTranscriber(text)
@@ -159,6 +172,106 @@ def test_dictation_reports_problems(make_dictation, qtbot):
     with qtbot.waitSignal(silent.failed, timeout=5000) as blocker:
         silent.stop()
     assert "Didn't catch that" in blocker.args[0] and silent.state == IDLE
+
+
+def test_a_silent_microphone_is_reported_by_name(make_dictation, qtbot):
+    dictation, _, transcriber = make_dictation(silent=True)
+    dictation.start()
+    with qtbot.waitSignal(dictation.failed, timeout=3000) as blocker:
+        dictation.stop()
+    message = blocker.args[0]
+    assert "only heard silence from “Microphone (2- ME6S)”" in message and "Settings → Voice" in message
+    assert transcriber.calls == [] and dictation.state == IDLE  # Whisper never runs on silence
+
+
+def test_a_missing_microphone_falls_back_with_a_note(make_dictation, qtbot):
+    dictation, _, _ = make_dictation(missing="Old USB mic")
+    with qtbot.waitSignal(dictation.note, timeout=3000) as blocker:
+        dictation.start()
+    assert "“Old USB mic” isn't connected" in blocker.args[0] and "“Microphone (2- ME6S)”" in blocker.args[0]
+    dictation.cancel()
+
+
+def test_microphones_come_from_mme_with_their_full_names():
+    apis = [{"name": "MME"}, {"name": "Windows WASAPI"}]
+    devices = [
+        {"name": "Microsoft Ses Eşleyicisi - Giriş", "hostapi": 0, "max_input_channels": 2},  # the mapper, localised
+        {"name": "Microphone (2- ME6S)", "hostapi": 0, "max_input_channels": 1},
+        {"name": "Microphone (HD Webcam eMeet C96", "hostapi": 0, "max_input_channels": 1},
+        {"name": "Microphone (HD Webcam eMeet C96", "hostapi": 0, "max_input_channels": 1},
+        {"name": "Speakers (Realtek)", "hostapi": 0, "max_input_channels": 0},
+        {"name": "Microphone (HD Webcam eMeet C960)", "hostapi": 1, "max_input_channels": 1},
+    ]
+    assert [(mic.name, mic.label) for mic in list_microphones(devices, apis)] == [
+        ("Microphone (2- ME6S)", "Microphone (2- ME6S)"),
+        ("Microphone (HD Webcam eMeet C96", "Microphone (HD Webcam eMeet C960)"),
+    ]
+    assert list_microphones([], apis) == []
+
+
+def test_silence_and_meter_levels():
+    assert is_silent(np.zeros(SAMPLE_RATE, np.float32)) and is_silent(np.full(SAMPLE_RATE, 0.001, np.float32))
+    clicks = np.zeros(SAMPLE_RATE, np.float32)
+    clicks[::4000] = 0.05  # a dead microphone's clicks: loud samples, but no loud stretch
+    assert is_silent(clicks)
+    assert not is_silent(np.full(SAMPLE_RATE, 0.1, np.float32))
+    speech = np.zeros(SAMPLE_RATE, np.float32)
+    speech[8000:8800] = 0.03 * np.sin(np.arange(800) / 3)  # 50 ms of quiet speech is enough
+    assert not is_silent(speech)
+    assert not is_silent(np.zeros(100, np.float32))  # too short to judge
+    assert loudest_block(np.full(SAMPLE_RATE, 0.2, np.float32)) == pytest.approx(0.2, rel=1e-6)
+    assert meter_level(0) == 0 and meter_level(0.12) == 1.0 and meter_level(1.0) == 1.0 and 0 < meter_level(0.01) < 0.5
+
+
+def test_a_microphone_that_delivers_nothing_is_reported(make_dictation, qtbot, monkeypatch):
+    dictation, recorders, transcriber = make_dictation()
+    dictation.start()
+    recorders[0].silent = None  # no audio at all, e.g. a webcam microphone another app holds
+    monkeypatch.setattr(recorders[0], "stop", lambda: np.zeros(0, np.float32))
+    dictation._started_at -= 2.0  # listened for a while
+    with qtbot.waitSignal(dictation.failed, timeout=3000) as blocker:
+        dictation.stop()
+    assert "only heard silence" in blocker.args[0] and transcriber.calls == []
+
+
+def test_settings_pick_and_test_a_microphone(qtbot, monkeypatch):
+    from glanceai.config import MemorySecretStore, Settings
+    from glanceai.ui import settings_dialog as module
+
+    mics = [Microphone("Mic A", "Mic A (full name)"), Microphone("Mic B", "Mic B")]
+    monkeypatch.setattr(module, "microphones", lambda: mics)
+    monkeypatch.setattr(module, "default_microphone", lambda: "Mic A")
+    events = []
+
+    class FakeTestRecorder:
+        def __init__(self, on_level, device):
+            self.on_level, self.device = on_level, device
+
+        def start(self):
+            events.append(("start", self.device))
+            self.on_level(0.12)
+
+        def stop(self):
+            events.append(("stop", self.device))
+
+    monkeypatch.setattr(module, "Recorder", FakeTestRecorder)
+    settings = Settings()
+    settings.voice.device = "Gone mic"
+    dialog = module.SettingsDialog(settings, MemorySecretStore())
+    qtbot.addWidget(dialog)
+    combo = dialog.mic_combo
+    assert [combo.itemText(i) for i in range(combo.count())] == [
+        "Windows default (Mic A)", "Mic A (full name)", "Mic B", "Gone mic (not connected)"
+    ]
+    assert combo.currentData() == "Gone mic"
+    combo.setCurrentIndex(2)
+    dialog.mic_test_button.setChecked(True)
+    qtbot.waitUntil(lambda: dialog.mic_meter.level > 0.9, timeout=3000)
+    combo.setCurrentIndex(0)  # switching while testing listens on the new one
+    assert events == [("start", "Mic B"), ("stop", "Mic B"), ("start", "")]
+    dialog._on_save()
+    assert ("stop", "") in events and not dialog.mic_test_button.isChecked()  # closing stops the test
+    assert dialog.result_settings().voice.device == ""
 
 
 def test_composer_dictation_states_and_text_insertion(qtbot):

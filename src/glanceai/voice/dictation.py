@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 
-from glanceai.voice.audio import BLOCK_SECONDS, Recorder, SpeechGate
+from glanceai.voice.audio import BLOCK_SECONDS, Recorder, SpeechGate, is_silent, meter_level
 from glanceai.voice.whisper import WhisperTranscriber, available, is_cached
 
 log = logging.getLogger(__name__)
 
 IDLE, LISTENING, TRANSCRIBING = "idle", "listening", "transcribing"
+DEAD_MIC_S = 1.0  # listening this long without a single block of audio: the microphone isn't delivering any
 
 
 class Dictation(QObject):
@@ -38,7 +40,7 @@ class Dictation(QObject):
     ) -> None:
         super().__init__(parent)
         self._settings = settings  # callable -> VoiceSettings
-        self._recorder_factory = recorder_factory or (lambda on_level: Recorder(on_level))
+        self._recorder_factory = recorder_factory or (lambda on_level: Recorder(on_level, self._settings().device))
         self._transcriber = transcriber or WhisperTranscriber()
         self._engine_available = engine_available
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="glance-whisper")
@@ -47,6 +49,8 @@ class Dictation(QObject):
         self._generation = 0
         self.state = IDLE
         self.elapsed = 0.0
+        self._started_at = 0.0
+        self.microphone = ""  # the microphone in use (for messages)
         queued = Qt.ConnectionType.QueuedConnection
         self._block.connect(self._on_block, queued)
         self._done.connect(self._on_done, queued)
@@ -76,7 +80,13 @@ class Dictation(QObject):
         self._recorder = recorder
         self._gate = SpeechGate(pause_s=settings.pause_s, max_s=float(settings.max_seconds))
         self.elapsed = 0.0
+        self._started_at = time.monotonic()
+        self.microphone = getattr(recorder, "device_name", "") or ""
         self._set_state(LISTENING)
+        missing = getattr(recorder, "missing", "")
+        if missing:
+            using = f"“{self.microphone}”" if self.microphone else "the Windows default microphone"
+            self.note.emit(f"“{missing}” isn't connected, so Glance is listening on {using}.")
         self._worker.submit(self._preload, settings.model)
 
     def stop(self) -> None:
@@ -84,6 +94,17 @@ class Dictation(QObject):
         if self.state != LISTENING:
             return
         audio = self._stop_recorder()
+        listened = time.monotonic() - self._started_at
+        # Nothing came in at all, or nothing louder than a dead microphone's hiss: say so instead of running
+        # Whisper on silence.
+        if is_silent(audio) or (audio.size == 0 and listened >= DEAD_MIC_S):
+            self._set_state(IDLE)
+            mic = f"“{self.microphone}”" if self.microphone else "the microphone"
+            self.failed.emit(
+                f"Glance only heard silence from {mic}. Check that it's switched on and not muted, "
+                "or pick another microphone in Settings → Voice."
+            )
+            return
         self._set_state(TRANSCRIBING)
         settings = self._settings()
         generation = self._generation
@@ -120,7 +141,7 @@ class Dictation(QObject):
         if self.state != LISTENING or self._gate is None:
             return
         self.elapsed += BLOCK_SECONDS
-        self.level.emit(min(1.0, (level / 0.12) ** 0.6))
+        self.level.emit(meter_level(level))
         decision = self._gate.push(level)
         if decision == "limit" or (decision and self._settings().auto_stop):
             QTimer.singleShot(0, self.stop)
