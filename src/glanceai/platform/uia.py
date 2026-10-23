@@ -62,6 +62,11 @@ PAGE_WALK_NODES = 20000
 ES_MULTILINE = 0x0004
 MULTILINE_MIN_HEIGHT = 80  # physical px; taller single-purpose fields are treated as multi-line
 NEAREST_FIELD_PX = 160
+MAX_PLACE_WINDOWS = 12
+MAX_PLACE_FIELDS = 60
+PLACES_PER_WINDOW = 30
+PLACES_SCAN_LIMIT = 400  # elements looked at per window
+PLACES_BUDGET_S = 4.0
 
 
 def tidy_text(text: str) -> str:
@@ -132,6 +137,34 @@ class FieldInfo:
         return text if len(text) <= 60 else text[:57] + "..."
 
 
+@dataclass
+class PlaceTarget:
+    """A place on screen where text can go: a text box or editor, or (to point at only) a whole window."""
+
+    kind: str  # field | window
+    control_type: str
+    name: str
+    rect: Rect
+    hwnd: int
+    app: str = ""
+    window_title: str = ""
+    value: str = ""  # the start of the current content
+    multiline: bool = False
+    focused: bool = False
+    token: int = 0  # handle to the element on the UI Automation thread (fields only)
+    mark: int = 0  # the number shown on the screenshots
+
+    def label(self) -> str:
+        app = self.app[:-4] if self.app.lower().endswith(".exe") else self.app
+        if self.kind == "window":
+            title = " ".join(self.window_title.split())
+            title = title if len(title) <= 50 else title[:47] + "..."
+            return f"the {app} window “{title}”" if app else f"the window “{title}”"
+        name = " ".join(self.name.split())
+        name = (name if len(name) <= 50 else name[:47] + "...") or self.control_type.lower()
+        return f"{name} in {app}" if app else name
+
+
 def _safe(fn: Callable[[], T], default: Any = None) -> T | Any:
     try:
         return fn()
@@ -156,6 +189,7 @@ class UIAutomationService:
         self._mod: Any = None
         self._fields: dict[int, Any] = {}
         self._next_token = 0
+        self._places: dict[int, Any] = {}
 
     def inspect(
         self,
@@ -177,9 +211,13 @@ class UIAutomationService:
         """Find the editable field at (or next to) physical point (x, y); resolves to a :class:`FieldInfo` or None."""
         return self._executor.submit(self._inspect_field, x, y, max_context_chars)
 
-    def prepare_fill(self, token: int, select_all: bool) -> Future:
-        """Focus the field (and select its content); resolves to ``{"focused": bool, "selected": bool}``."""
-        return self._executor.submit(self._prepare_fill, token, select_all)
+    def prepare_fill(self, token: int, select_all: bool, insert: bool = False) -> Future:
+        """Focus the field (and select its content); resolves to ``{"focused": bool, "selected": bool}``.
+
+        With ``insert`` nothing gets selected: when the field already had the focus (the user clicked where the text
+        should go) the caret stays where it is, otherwise it goes to the end of the text.
+        """
+        return self._executor.submit(self._prepare_fill, token, select_all, insert)
 
     def set_field_value(self, token: int, text: str) -> Future:
         """Replace the field's content through UI Automation; resolves to True on success."""
@@ -188,6 +226,22 @@ class UIAutomationService:
     def field_value(self, token: int) -> Future:
         """Current text of the field; resolves to a string."""
         return self._executor.submit(self._field_value, token)
+
+    def list_places(self, exclude_pid: int, windows: list[int] | None = None) -> Future:
+        """Places on screen where text can go; resolves to a list of :class:`PlaceTarget` (marks not yet set).
+
+        Covers the visible top-level windows (or only ``windows``): their unobscured, editable text boxes and
+        editors (never password fields), then the windows themselves.
+        """
+        return self._executor.submit(self._list_places, exclude_pid, windows)
+
+    def adopt_place(self, token: int) -> Future:
+        """Turn a field from :meth:`list_places` into a :class:`FieldInfo` that can be filled; resolves to it or None."""
+        return self._executor.submit(self._adopt_place, token)
+
+    def place_rect(self, token: int) -> Future:
+        """Where a listed field is now (it may have moved or scrolled); resolves to a Rect, or None when it's gone."""
+        return self._executor.submit(self._place_rect, token)
 
     def shutdown(self) -> None:
         self._executor.shutdown(wait=False, cancel_futures=True)
@@ -581,19 +635,31 @@ class UIAutomationService:
             return False
         return outer.intersected(inner) == inner or inner.intersected(outer) == outer
 
-    def _prepare_fill(self, token: int, select_all: bool) -> dict[str, bool]:
+    def _prepare_fill(self, token: int, select_all: bool, insert: bool = False) -> dict[str, bool]:
         element = self._fields.get(token)
         if element is None:
             return {"focused": False, "selected": False}
+        clicked_into = insert and self._has_focus(element)  # the user put the caret there before clicking Put
         _safe(lambda: element.SetFocus())
         time.sleep(0.12)
         focused = self._has_focus(element)
         selected = False
-        if focused and select_all:
+        if focused and (select_all or insert):
             text_pattern = self._text_pattern(element)
-            if text_pattern is not None:
+            if text_pattern is not None and select_all:
                 selected = bool(_safe(lambda: (text_pattern.DocumentRange.Select(), True)[1], False))
+            elif text_pattern is not None and not clicked_into:
+                self._caret_to_end(text_pattern)
         return {"focused": focused, "selected": selected}
+
+    @staticmethod
+    def _caret_to_end(text_pattern: Any) -> None:
+        """Put the caret after the text (no selection): an insert the user didn't aim adds to the end."""
+        document = _safe(lambda: text_pattern.DocumentRange)
+        end = _safe(lambda: document.Clone()) if document is not None else None
+        if end is not None:
+            _safe(lambda: end.MoveEndpointByRange(ENDPOINT_START, end, ENDPOINT_END))
+            _safe(lambda: end.Select())
 
     def _set_field_value(self, token: int, text: str) -> bool:
         element = self._fields.get(token)
@@ -606,3 +672,100 @@ class UIAutomationService:
         element = self._fields.get(token)
         value_pattern = self._value_pattern(element) if element is not None else None
         return (_safe(lambda: value_pattern.CurrentValue, "") or "") if value_pattern else ""
+
+    # ---- places where text can go -------------------------------------------------------------------------
+
+    def _list_places(self, exclude_pid: int, windows: list[int] | None) -> list[PlaceTarget]:
+        uia = self._uia
+        self._places.clear()
+        found_windows = [w for w in win32.top_level_windows(exclude_pid=exclude_pid) if w.title]
+        if windows is not None:
+            found_windows = [w for w in found_windows if w.hwnd in windows]
+        kinds = [uia.CreatePropertyCondition(UIA_CONTROL_TYPE_PROPERTY, kind) for kind in (EDIT, DOCUMENT, COMBO_BOX, SPINNER)]
+        condition = uia.CreateAndCondition(
+            uia.CreateOrCondition(uia.CreateOrCondition(kinds[0], kinds[1]), uia.CreateOrCondition(kinds[2], kinds[3])),
+            uia.CreatePropertyCondition(UIA_IS_OFFSCREEN_PROPERTY, False),
+        )
+        focused = _safe(lambda: uia.GetFocusedElement())
+        deadline = time.monotonic() + PLACES_BUDGET_S
+        fields: list[PlaceTarget] = []
+        whole_windows: list[PlaceTarget] = []
+        for window in found_windows[:MAX_PLACE_WINDOWS]:
+            r = window.rect
+            probes = [(r.x + r.w // 2, r.y + min(24, r.h // 2)), r.center]  # title bar, middle
+            if not any(win32.root_window_at(x, y) == window.hwnd for x, y in probes):
+                continue  # hidden behind other windows
+            app = win32.process_name(window.pid)
+            whole_windows.append(
+                PlaceTarget("window", "Window", window.title, window.rect, window.hwnd, app, window.title)
+            )
+            room = MAX_PLACE_FIELDS - len(fields)
+            if room > 0 and time.monotonic() < deadline:
+                fields += self._window_places(window, app, condition, focused, min(room, PLACES_PER_WINDOW), deadline)
+        return fields + whole_windows
+
+    def _window_places(
+        self, window: win32.WindowInfo, app: str, condition: Any, focused: Any, limit: int, deadline: float
+    ) -> list[PlaceTarget]:
+        uia = self._uia
+        root = _safe(lambda: uia.ElementFromHandle(window.hwnd))
+        if root is None:
+            return []
+        found = _safe(lambda: root.FindAll(TREE_SCOPE_DESCENDANTS, condition))
+        if not (_safe(lambda: found.Length, 0) if found else 0) and window.class_name == "Chrome_WidgetWin_1":
+            time.sleep(0.3)  # Chromium builds its accessibility tree on the first request
+            found = _safe(lambda: root.FindAll(TREE_SCOPE_DESCENDANTS, condition))
+        count = min((_safe(lambda: found.Length, 0) or 0) if found else 0, PLACES_SCAN_LIMIT)
+        places: list[PlaceTarget] = []
+        for index in range(count):
+            if len(places) >= limit or time.monotonic() > deadline:
+                break
+            element = _safe(lambda index=index: found.GetElement(index))
+            if element is None or self._field_state(element) != "editable":
+                continue
+            if _safe(lambda element=element: element.CurrentIsPassword, False):
+                continue
+            rect = self._rect(element)
+            if rect is None or rect.w < 16 or rect.h < 10:
+                continue
+            if any(rect.intersected(place.rect) == rect for place in places):
+                continue  # inside a field already listed, e.g. the text box of a combo box
+            cx, cy = rect.center
+            if win32.root_window_at(cx, cy) != window.hwnd:
+                continue  # covered by another window
+            name = (_safe(lambda element=element: element.CurrentName, "") or "").strip()
+            if not name:
+                labeled_by = _safe(lambda element=element: element.CurrentLabeledBy)
+                name = (_safe(lambda labeled_by=labeled_by: labeled_by.CurrentName, "") or "").strip() if labeled_by else ""
+            self._next_token += 1
+            self._places[self._next_token] = element
+            places.append(
+                PlaceTarget(
+                    "field",
+                    CONTROL_TYPES.get(_safe(lambda element=element: element.CurrentControlType, 0), "Edit"),
+                    name,
+                    rect,
+                    window.hwnd,
+                    app,
+                    window.title,
+                    value=" ".join(self._value(element).split())[:80],
+                    multiline=self._multiline(element, rect),
+                    focused=focused is not None
+                    and bool(_safe(lambda element=element: uia.CompareElements(focused, element), False)),
+                    token=self._next_token,
+                )
+            )
+        return places
+
+    def _adopt_place(self, token: int) -> FieldInfo | None:
+        element = self._places.get(token)
+        rect = self._rect(element) if element is not None else None
+        if rect is None:
+            return None
+        return self._field_info(element, *rect.center, 2500)
+
+    def _place_rect(self, token: int) -> Rect | None:
+        element = self._places.get(token)
+        if element is None or _safe(lambda: element.CurrentIsOffscreen, True):
+            return None
+        return self._rect(element)

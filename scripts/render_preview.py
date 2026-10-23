@@ -14,8 +14,8 @@ import sys
 from pathlib import Path
 
 import glanceai  # noqa: F401 - Qt runtime fix before PySide6 loads
-from PySide6.QtCore import QPoint, QRect, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QApplication, QWidget
 
 from glanceai.app import apply_theme
@@ -26,6 +26,7 @@ from glanceai.config import PanelSettings
 from glanceai.geometry import Rect
 from glanceai.platform.uia import PointedElement, UIElementInfo
 from glanceai.ui.chat_view import MessageWidget
+from glanceai.ui.guide import GuideBar, GuideCanvas, GuideScene, GuideSource, bar_origin, guide_path
 from glanceai.ui.panel import PanelContent
 
 TERMINAL_LINES = [
@@ -105,12 +106,14 @@ def render_panel(width: int, height: int) -> QImage:
     return image
 
 
-def main(out: Path, theme: str, *, snip: bool = False) -> None:
+def main(out: Path, theme: str, *, snip: bool = False, guide: bool = False) -> None:
     app = QApplication(sys.argv[:1])
     apply_theme(app, theme)
     width, height, panel_w, panel_h = 1280, 820, 440, 780
     if snip:
         image = render_snip(desktop(width, height, 1.0))
+    elif guide:
+        image = render_guide(width, height, panel_w, panel_h)
     else:
         image = desktop(width, height, 2.0)
         painter = QPainter(image)
@@ -122,7 +125,7 @@ def main(out: Path, theme: str, *, snip: bool = False) -> None:
     app.quit()
 
 
-def desktop(width: int, height: int, dpr: float) -> QImage:
+def desktop(width: int, height: int, dpr: float, *, terminal: bool = True) -> QImage:
     canvas = QImage(round(width * dpr), round(height * dpr), QImage.Format.Format_ARGB32_Premultiplied)
     canvas.setDevicePixelRatio(dpr)
     painter = QPainter(canvas)
@@ -131,9 +134,112 @@ def desktop(width: int, height: int, dpr: float) -> QImage:
     gradient.setColorAt(0.0, QColor("#1d2b64"))
     gradient.setColorAt(1.0, QColor("#5a3f8c"))
     painter.fillRect(QRectF(0, 0, width, height), gradient)
-    draw_terminal(painter, QRectF(60, 150, 900, 300), "Windows Terminal")
+    if terminal:
+        draw_terminal(painter, QRectF(60, 150, 900, 300), "Windows Terminal")
     painter.end()
     return canvas
+
+
+SETTINGS_FIELDS = [("Server address", "https://sync.contoso.com"), ("Timeout (seconds)", ""), ("Retries", "3")]
+GUIDE_QUESTION = "Uploads keep failing on hotel Wi-Fi. What timeout should I use?"
+GUIDE_ANSWER = (
+    "Slow networks need more time per request. Give each one **30 seconds** before it times out:\n\n"
+    "```text\n30\n```\n\nRetries can stay at 3."
+)
+
+
+def draw_settings_window(painter: QPainter, rect: QRectF) -> dict[str, QRectF]:
+    """A mock app settings dialog; returns the text boxes by label."""
+    path = QPainterPath()
+    path.addRoundedRect(rect, 8, 8)
+    painter.fillPath(path.translated(0, 6), QColor(0, 0, 0, 60))
+    painter.fillPath(path, QColor("#ffffff"))
+    painter.fillRect(QRectF(rect.x(), rect.y() + 8, rect.width(), 34), QColor("#f3f3f3"))
+    painter.fillRect(QRectF(rect.x() + 8, rect.y(), rect.width() - 16, 8), QColor("#f3f3f3"))
+    painter.setPen(QColor("#333333"))
+    painter.setFont(QFont("Segoe UI", 10))
+    painter.drawText(QRectF(rect.x() + 16, rect.y(), rect.width(), 42), Qt.AlignmentFlag.AlignVCenter, "Contoso Sync · Settings")
+    painter.setFont(QFont("Segoe UI", 14, QFont.Weight.DemiBold))
+    painter.drawText(QPointF(rect.x() + 28, rect.y() + 82), "Connection")
+    fields = {}
+    for row, (label, value) in enumerate(SETTINGS_FIELDS):
+        y = rect.y() + 110 + row * 70
+        painter.setPen(QColor("#444444"))
+        painter.setFont(QFont("Segoe UI", 10))
+        painter.drawText(QPointF(rect.x() + 28, y + 18), label)
+        box = QRectF(rect.x() + 28, y + 26, rect.width() - 56, 32)
+        painter.setPen(QPen(QColor("#8a8a8a"), 1))
+        painter.setBrush(QColor("#ffffff"))
+        painter.drawRoundedRect(box, 4, 4)
+        painter.setPen(QColor("#1f1f1f"))
+        painter.drawText(box.adjusted(10, 0, 0, 0), Qt.AlignmentFlag.AlignVCenter, value)
+        fields[label] = box
+    for index, (text, primary) in enumerate((("Save", True), ("Cancel", False))):
+        button = QRectF(rect.right() - 220 + index * 104, rect.bottom() - 52, 92, 32)
+        painter.setPen(QPen(QColor("#0f6cbd" if primary else "#8a8a8a"), 1))
+        painter.setBrush(QColor("#0f6cbd" if primary else "#ffffff"))
+        painter.drawRoundedRect(button, 4, 4)
+        painter.setPen(QColor("#ffffff" if primary else "#1f1f1f"))
+        painter.drawText(button, Qt.AlignmentFlag.AlignCenter, text)
+    return fields
+
+
+def render_guide(width: int, height: int, panel_w: int, panel_h: int) -> QImage:
+    """"Show where this goes": the line from a reply's code block to the box it belongs in, with the action bar."""
+    image = desktop(width, height, 2.0, terminal=False)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    target = draw_settings_window(painter, QRectF(70, 150, 560, 420))["Timeout (seconds)"]
+
+    host = QWidget()
+    host.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    host.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+    host.resize(panel_w, panel_h)
+    content = PanelContent(PanelSettings(width=panel_w), host)
+    content.setFixedSize(panel_w, panel_h)
+    content.header.model.addItem("Claude Sonnet 5")
+    user = MessageWidget("user", "You")
+    user.set_user_text(GUIDE_QUESTION)
+    content.chat.add_message(user)
+    reply = MessageWidget("assistant", "Claude Sonnet 5", placeable=True)
+    reply.set_markdown(GUIDE_ANSWER, done=True)
+    content.chat.add_message(reply)
+    content.composer.set_hotkeys({"region": "Ctrl+Alt+R", "point": "Ctrl+Alt+P", "dictate": "Ctrl+Alt+D"})
+    content.status.setText("Showing where it goes. Use the bar next to the highlight.")
+    content.status.setVisible(True)
+    host.show()
+    for _ in range(10):
+        QApplication.processEvents()
+    panel_origin = QPoint(width - panel_w - 12, 20)
+    content.render(painter, panel_origin, renderFlags=QWidget.RenderFlag.DrawChildren)
+    link = reply.body.document().find("Show where")
+    link.setPosition(link.selectionStart())
+    anchor = reply.body.viewport().mapTo(content, reply.body.cursorRect(link).center()) + panel_origin
+    host.hide()
+
+    geom = ScreenGeom(QApplication.primaryScreen(), QRect(0, 0, width, height), Rect(0, 0, width, height), 1.0)
+    place = Rect(round(target.x()), round(target.y()), round(target.width()), round(target.height()))
+    source = GuideSource((anchor.x() - 6, anchor.y()), (panel_origin.x() - 3, anchor.y()))
+    scene = GuideScene(place, guide_path(source, place), progress=1.0, pulse=0.3)
+    canvas = GuideCanvas(geom, scene)
+    canvas.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    canvas.render(painter, QPoint(0, 0), renderFlags=QWidget.RenderFlag.DrawChildren)
+    bar = GuideBar()
+    bar.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    bar.set_content(
+        where="The Timeout (seconds) box in Contoso Sync",
+        why="It sets how long each request may take, in seconds.",
+        hint="",
+        can_put=True,
+        has_next=True,
+        preview="30",
+    )
+    bar.adjustSize()
+    bar.render(painter, bar_origin(QRectF(target), bar.size(), QRect(0, 0, width, height), gap=4))
+    painter.end()
+    canvas.close()
+    bar.close()
+    return image
 
 
 def render_snip(snapshot: QImage) -> QImage:
@@ -158,5 +264,6 @@ if __name__ == "__main__":
     parser.add_argument("out", nargs="?", default="docs/preview.png")
     parser.add_argument("--theme", choices=["light", "dark"], default="light")
     parser.add_argument("--snip", action="store_true", help="render the screenshot bar instead of the panel")
+    parser.add_argument("--guide", action="store_true", help='render "Show where this goes" pointing at a text box')
     args = parser.parse_args()
-    main(Path(args.out), args.theme, snip=args.snip)
+    main(Path(args.out), args.theme, snip=args.snip, guide=args.guide)

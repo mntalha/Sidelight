@@ -43,6 +43,7 @@ GLYPHS = {
     "mic_on": "\uec71",
     "globe": "\ue774",
     "fill": "\ue932",
+    "place": "\ue707",  # see FLUENT_ONLY
     "displays": "\uebc6",
     "move": "\ue7c2",
     "snip_rect": "\uf407",
@@ -55,6 +56,15 @@ GLYPHS = {
     "person": "\ue77b",
     "refresh": "\ue72c",
 }
+# Glyphs that only Segoe Fluent Icons (Windows 11) has, with a Segoe MDL2 Assets (Windows 10) stand-in.
+FLUENT_ONLY = {"place": ("\uf272", "\ue707")}  # target with an arrow / map pin
+
+
+def glyph_char(name: str) -> str:
+    if name in FLUENT_ONLY:
+        fluent, mdl2 = FLUENT_ONLY[name]
+        return fluent if icon_family() == "Segoe Fluent Icons" else mdl2
+    return GLYPHS[name]
 
 
 @lru_cache(maxsize=1)
@@ -77,7 +87,7 @@ def glyph_pixmap(name: str, color: str | None = None, size: int = 16, dpr: float
         font.setPixelSize(size)
         painter.setFont(font)
         painter.setPen(QColor(color))
-        painter.drawText(QRectF(0, 0, size, size), Qt.AlignmentFlag.AlignCenter, GLYPHS[name])
+        painter.drawText(QRectF(0, 0, size, size), Qt.AlignmentFlag.AlignCenter, glyph_char(name))
         painter.end()
     return pixmap
 

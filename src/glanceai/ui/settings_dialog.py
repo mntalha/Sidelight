@@ -331,6 +331,12 @@ class SettingsDialog(QDialog):
         self.page_chars_spin = _spin(c.max_page_chars, 5000, 400000, 5000, " chars")
         form.addRow("", self.pages_check)
         form.addRow("Max page text", self.page_chars_spin)
+        self.ask_locate_check = QCheckBox("Ask before looking at my screens to show where something goes")
+        self.ask_locate_check.setToolTip(
+            "“Show where this goes” sends screenshots of your screens and the text boxes on them to the model."
+        )
+        self.ask_locate_check.setChecked(c.ask_before_locating)
+        form.addRow("", self.ask_locate_check)
         return page
 
     def _build_voice_tab(self) -> QWidget:
@@ -453,6 +459,7 @@ class SettingsDialog(QDialog):
         s.capture.exclude_panel_from_capture = self.exclude_check.isChecked()
         s.capture.read_web_pages = self.pages_check.isChecked()
         s.capture.max_page_chars = self.page_chars_spin.value()
+        s.capture.ask_before_locating = self.ask_locate_check.isChecked()
         s.voice.model = self.voice_model_combo.currentData() or "small"
         s.voice.language = self.voice_language_combo.currentData() or ""
         s.voice.auto_stop = self.auto_stop_check.isChecked()

@@ -92,6 +92,12 @@ def shows_fill(value: str, text: str) -> bool:
     return bool(wanted) and " ".join(value.split()) == wanted
 
 
+def shows_insert(value: str, text: str, before: str) -> bool:
+    """Whether the field changed and now contains the inserted text (line breaks and runs of spaces don't count)."""
+    now, wanted = " ".join(value.split()), " ".join(text.split())
+    return bool(wanted) and wanted in now and now != " ".join(before.split())
+
+
 def fill_request(
     target: FieldInfo, *, app: str, window_title: str, page: WebPage | None, instructions: str, history: str
 ) -> str:
@@ -152,6 +158,8 @@ class FillJob:
     screenshot: bytes = b""
     text: str = ""
     paste: Paste | None = None
+    insert: bool = False  # add the text at the cursor instead of replacing the field's content
+    kind: str = "fill"  # fill (the model's suggestion) | put (text the user chose a place for)
     cancel: threading.Event = field(default_factory=threading.Event)
 
 
@@ -163,6 +171,7 @@ class FillResult:
     method: str  # paste | value | unchanged (the field already said it)
     verified: bool
     instructions: str = ""
+    kind: str = "fill"  # fill | put
 
 
 def _outcome(future: Future) -> tuple[Any, BaseException | None]:
@@ -226,6 +235,31 @@ class FieldFiller(QObject):
         self._job = job
         self.progress.emit("Looking at the field under the mouse…")
         self._watch(self._uia.inspect_field(x, y), self._inspected, job)
+        return True
+
+    def put(self, target: FieldInfo, text: str, *, hwnd: int, app: str, window_title: str, insert: bool) -> bool:
+        """Put ``text`` the user approved into ``target`` (from the place finder) without asking the model.
+
+        With ``insert`` it goes in at the cursor (editors, longer texts); otherwise it becomes the field's content.
+        """
+        if self._job is not None or self._uia is None:
+            self.failed.emit("Still filling the previous field…" if self._job is not None else "Filling needs Windows UI Automation.")
+            return False
+        if target.is_password:
+            self.failed.emit("Glance doesn't fill password fields.")
+            return False
+        if target.read_only:
+            self.failed.emit(f"“{target.label()}” is read-only or disabled, so Glance won't change it.")
+            return False
+        x, y = target.point
+        job = FillJob(x, y, "", "", None, "", None, None, hwnd, app, window_title, target=target, insert=insert, kind="put")
+        job.text = text if (insert or target.multiline) else " ".join(text.split())  # single-line fields: one line
+        if not job.text.strip():
+            self.failed.emit("There's no text to put there.")
+            return False
+        self._job = job
+        self.progress.emit(f"Putting it into “{target.label()}”…")
+        self._when_keys_released(job, lambda: self._focus_field(job), 0)
         return True
 
     def cancel(self) -> None:
@@ -357,7 +391,8 @@ class FieldFiller(QObject):
     def _focus_field(self, job: FillJob) -> None:
         if job.hwnd and win32.foreground_window() != job.hwnd:
             win32.force_foreground(job.hwnd)
-        self._watch(self._uia.prepare_fill(job.target.token, bool(job.target.value.strip())), self._prepared, job)
+        replace = bool(job.target.value.strip()) and not job.insert
+        self._watch(self._uia.prepare_fill(job.target.token, replace, job.insert), self._prepared, job)
 
     @staticmethod
     def _in_front(job: FillJob) -> bool:
@@ -369,11 +404,18 @@ class FieldFiller(QObject):
             return
         state = state or {}
         if state.get("focused") and self._in_front(job):
-            select_all = bool(job.target.value.strip()) and not state.get("selected")
+            select_all = bool(job.target.value.strip()) and not state.get("selected") and not job.insert
             job.paste = self._keyboard.paste(job.text, select_all=select_all, allowed=lambda: self._in_front(job))
             if job.paste is not None:
                 QTimer.singleShot(VERIFY_DELAY_MS, lambda: self._verify(job, "paste"))
                 return
+        if job.insert and job.target.value.strip():
+            # Setting the value would replace everything in the field, not add the text at the cursor.
+            self._fail(
+                f"Couldn't paste into “{job.target.label()}”: its window isn't in front, or the clipboard holds "
+                "files or Office content. Click Copy and paste it yourself."
+            )
+            return
         # Never send keystrokes to whatever else has the focus, and don't borrow a clipboard that couldn't be put
         # back exactly: set the value through UI Automation instead.
         self._set_value(job)
@@ -398,14 +440,19 @@ class FieldFiller(QObject):
     def _on_checked(self, job: FillJob, value: str | None, error: BaseException | None, method: str, attempt: int) -> None:
         if job is not self._job:
             return
-        verified = shows_fill(value or "", job.text)
+        if job.insert:
+            verified = shows_insert(value or "", job.text, job.target.value)
+        else:
+            verified = shows_fill(value or "", job.text)
         if not verified and attempt < VERIFY_ATTEMPTS:  # a busy app may show the new text a moment later
             QTimer.singleShot(VERIFY_RETRY_MS, lambda: self._verify(job, method, attempt + 1))
             return
         if method == "paste":
-            if not verified:
+            if verified:
+                job.paste.restore()  # the field shows the text, so the paste is done and the clipboard can go back
+            elif not job.insert or not job.target.value.strip():
                 self._set_value(job)  # the app ignored the paste (or changed what was pasted)
                 return
-            job.paste.restore()  # the field shows the text, so the paste is done and the clipboard can go back
+            # An insert that can't be confirmed stays as it is: setting the value would wipe the rest of the field.
         self._job = None
-        self.filled.emit(FillResult(job.target, job.text, job.app, method, verified, job.instructions))
+        self.filled.emit(FillResult(job.target, job.text, job.app, method, verified, job.instructions, job.kind))

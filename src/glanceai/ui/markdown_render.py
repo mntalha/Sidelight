@@ -1,14 +1,16 @@
 """Markdown -> the HTML subset Qt's rich-text engine understands, with Pygments syntax highlighting.
 
 Fenced code blocks are handled here (not by Python-Markdown) so that half-streamed responses with an unclosed
-fence still render as code, and so every block gets a header with a "Copy" link (``copy:<index>``).
-Raw HTML and images in model output are not rendered.
+fence still render as code, and so every block gets a header with a "Copy" link and, for finished replies, a "Show
+where" link. Those links carry a key that is new for every render (see :func:`action_href`), so a link written in the
+model's text can never trigger them. Raw HTML and images in model output are not rendered.
 """
 
 from __future__ import annotations
 
 import html
 import re
+import secrets
 from dataclasses import dataclass, field
 from functools import lru_cache
 
@@ -36,6 +38,22 @@ def _table_open() -> str:
 class Rendered:
     html: str
     code_blocks: list[str] = field(default_factory=list)
+    action_key: str = ""  # the key in this render's own action links
+
+
+def action_href(key: str, action: str, index: int) -> str:
+    """Address of a link Glance adds itself (``copy`` or ``place`` a code block): ``glance:<key>:<action>:<index>``."""
+    return f"glance:{key}:{action}:{index}"
+
+
+def parse_action(href: str, key: str) -> tuple[str, int] | None:
+    """(action, code block index) for one of this render's own links; None for anything else, e.g. a model's link."""
+    parts = href.split(":")
+    if len(parts) != 4 or parts[0] != "glance" or not key or not secrets.compare_digest(parts[1], key):
+        return None
+    if parts[2] not in ("copy", "place") or not parts[3].isdigit():
+        return None
+    return parts[2], int(parts[3])
 
 
 def split_fences(text: str) -> list[tuple[str, str, str]]:
@@ -99,28 +117,33 @@ def _lexer(lang: str):
     return TextLexer(stripnl=False)
 
 
-def code_block_html(code: str, lang: str, index: int) -> str:
+def code_block_html(code: str, lang: str, index: int, placeable: bool = False, key: str = "") -> str:
     p = PALETTE
     body = highlight(code, _lexer(lang), _formatter(p.pygments_style)).rstrip("\n") if code else "&nbsp;"
     label = html.escape(lang or "text")
+    link = f'style="color: {p.text_dim}; text-decoration: none; font-size: 8.5pt;"'
+    actions = f'<a href="{action_href(key, "copy", index)}" {link}>Copy</a>'
+    if placeable:
+        actions = f'<a href="{action_href(key, "place", index)}" {link}>Show where</a>&nbsp;&nbsp;&nbsp;' + actions
     return (
         f'<table width="100%" cellspacing="0" cellpadding="6" style="margin-top: 2px; margin-bottom: 10px;">'
         f'<tr><td style="background-color: {p.code_header};"><span style="color: {p.text_faint}; '
         f'font-size: 8.5pt;">{label}</span></td>'
-        f'<td align="right" style="background-color: {p.code_header};"><a href="copy:{index}" '
-        f'style="color: {p.text_dim}; text-decoration: none; font-size: 8.5pt;">Copy</a></td></tr>'
+        f'<td align="right" style="background-color: {p.code_header};">{actions}</td></tr>'
         f'<tr><td colspan="2" style="background-color: {p.code_bg};">'
         f'<pre style="white-space: pre-wrap; font-family: {MONO_CSS}; font-size: 9pt; margin: 0px;">'
         f"{body}</pre></td></tr></table>"
     )
 
 
-def render_markdown(text: str) -> Rendered:
+def render_markdown(text: str, placeable: bool = False) -> Rendered:
+    """``placeable`` adds a "Show where" link to every code block (next to "Copy")."""
     code_blocks: list[str] = []
+    key = secrets.token_hex(8)
 
     def add_code(code: str, lang: str) -> str:
         code_blocks.append(code)
-        return code_block_html(code, lang, len(code_blocks) - 1)
+        return code_block_html(code, lang, len(code_blocks) - 1, placeable, key)
 
     parts: list[str] = []
     for kind, content, lang in split_fences(text):
@@ -134,4 +157,4 @@ def render_markdown(text: str) -> Rendered:
             lambda m: add_code(html.unescape(m.group("code")).rstrip("\n"), m.group("lang") or ""), prose
         )
         parts.append(prose.replace("<table>", _table_open()))
-    return Rendered("".join(parts), code_blocks)
+    return Rendered("".join(parts), code_blocks, key)

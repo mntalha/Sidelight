@@ -12,28 +12,33 @@ import sys
 from collections.abc import Callable
 from logging.handlers import RotatingFileHandler
 
-from PySide6.QtCore import QObject, Qt, QTimer
+from PySide6.QtCore import QObject, QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QCursor, QGuiApplication
-from PySide6.QtWidgets import QApplication, QDialog, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QDialog, QSystemTrayIcon, QWidget
+from shiboken6 import isValid
 
 from glanceai import __version__
 from glanceai.actions.fill import FieldFiller, FillResult
+from glanceai.actions.locate import LocateResult, Locator
 from glanceai.capture.models import ScreenCapture, WebPage, is_browser
 from glanceai.capture.overlay import RegionSelector
 from glanceai.capture.pointer import PointCapturer
+from glanceai.capture.screens import ScreenGeom, screen_geoms
 from glanceai.chat.session import ChatSession
 from glanceai.chat.streamer import ChatStreamer
 from glanceai.config import ProviderSettings, SecretStore, Settings, app_home
+from glanceai.geometry import Rect
 from glanceai.llm.copilot import CopilotModel, CopilotProvider, CopilotService, default_model, sdk_available
 from glanceai.llm.registry import create_provider, is_ready
 from glanceai.llm.types import ProviderError
 from glanceai.platform import win32
 from glanceai.platform.hotkeys import HotkeyManager
-from glanceai.platform.uia import UIAutomationService
+from glanceai.platform.uia import PlaceTarget, UIAutomationService
 from glanceai.single_instance import SingleInstance
 from glanceai.ui.async_call import run_async
 from glanceai.ui.chat_view import MessageWidget
 from glanceai.ui.dialogs import attach_to, place_beside
+from glanceai.ui.guide import Guide, GuideSource, ask_place_permission
 from glanceai.ui.icons import app_icon, write_glyph_file
 from glanceai.ui.panel import GlancePanel
 from glanceai.ui.settings_dialog import SettingsDialog
@@ -46,6 +51,7 @@ log = logging.getLogger(__name__)
 CAPTURE_HIDE_DELAY_MS = 90  # time for DWM to drop the panel from captures before grabbing the screen
 STREAM_RENDER_INTERVAL_MS = 50
 PAGE_READ_TIMEOUT_S = 15
+PLACE_TRACK_MS = 600  # how often the guide checks whether the place moved
 COPILOT = "copilot"
 GROUP_TITLES = {"copilot": "GitHub Copilot", "demo": "Offline"}
 
@@ -83,6 +89,18 @@ class GlanceApp(QObject):
         self.region = RegionSelector(lambda: self.settings.capture, self)
         self.pointer = PointCapturer(lambda: self.settings.capture, self, uia=self.uia)
         self.filler = FieldFiller(self.uia, lambda: self.settings.capture, parent=self)
+        self.locator = Locator(self.uia, lambda: self.settings.capture, parent=self)
+        self.guide = Guide(self)
+        self._place: LocateResult | None = None
+        self._putting: LocateResult | None = None  # the guide whose text is being put in place right now
+        self._place_index = 0
+        self._place_source: tuple[QWidget, QPoint] | None = None
+        self._place_geoms: list[ScreenGeom] = []
+        self._place_guard = False
+        self._place_tracking = False
+        self._place_timer = QTimer(self)
+        self._place_timer.setInterval(PLACE_TRACK_MS)
+        self._place_timer.timeout.connect(self._track_place)
         self.dictation = Dictation(lambda: self.settings.voice, parent=self)
         self.hotkeys = HotkeyManager(self)
         self.tray = Tray(app_icon(), self) if enable_tray and QSystemTrayIcon.isSystemTrayAvailable() else None
@@ -107,6 +125,13 @@ class GlanceApp(QObject):
         self.filler.progress.connect(lambda text: self.panel.show_status(text, timeout_ms=60000))
         self.filler.filled.connect(self._on_filled)
         self.filler.failed.connect(self._on_fill_failed)
+        self.locator.progress.connect(lambda text: self.panel.show_status(text, timeout_ms=60000))
+        self.locator.found.connect(self._on_located)
+        self.locator.failed.connect(self._on_locate_failed)
+        self.guide.put_requested.connect(self._put_place)
+        self.guide.next_requested.connect(self._next_place)
+        self.guide.copy_requested.connect(self._copy_place)
+        self.guide.closed.connect(self._close_place)
         self.dictation.state_changed.connect(self._on_dictation_state)
         self.dictation.level.connect(self.panel.composer.set_level)
         self.dictation.text_ready.connect(self._on_dictated)
@@ -152,6 +177,8 @@ class GlanceApp(QObject):
         self.streamer.reset()
         self.dictation.shutdown()
         self.filler.cancel()
+        self.locator.cancel()
+        self.guide.close()
         self.pointer.shutdown()
         if self.uia is not None:
             self.uia.shutdown()
@@ -455,26 +482,245 @@ class GlanceApp(QObject):
         if result.method == "unchanged":
             self.panel.show_status(f"“{result.target.label()}” already says that, so Glance left it as it is.", timeout_ms=8000)
             return
+        put = result.kind == "put"
+        if put and self._place is not None and self._place is self._putting:
+            self._close_place()  # only the guide this text was put from; a newer one stays
+        self._putting = None
         composer = self.panel.composer
         if result.instructions and composer.input.toPlainText().strip() == result.instructions:
             composer.input.clear()  # the typed instructions have been used
         app = result.app[:-4] if result.app.lower().endswith(".exe") else result.app
         caveat = "" if result.verified else " I couldn't confirm it took effect, so please check the field."
-        body = f"Filled **{result.target.label()}** in {app or 'the app'}.{caveat}\n\n{code_block(result.text)}"
+        done = "Put the text into" if put else "Filled"
+        body = f"{done} **{result.target.label()}** in {app or 'the app'}.{caveat}\n\n{code_block(result.text)}"
         previous = result.target.value.strip()
         if previous and result.method == "value":  # set directly, which most apps can't undo
             body += f"\n\nIt replaced this text:\n\n{code_block(previous)}"
-        message = MessageWidget("assistant", "Glance · filled a field")
+        message = MessageWidget("assistant", "Glance · put it there" if put else "Glance · filled a field")
         message.set_markdown(body, done=True)
         self.panel.chat.add_message(message)
         undo = " Press Ctrl+Z in the field to undo." if result.method == "paste" else ""
-        self.panel.show_status(f"Filled “{result.target.label()}”.{undo}", timeout_ms=8000)
+        status = "Put it into" if put else "Filled"
+        self.panel.show_status(f"{status} “{result.target.label()}”.{undo}", timeout_ms=8000)
         self.panel.notify_reply_ready()
 
     def _on_fill_failed(self, message: str) -> None:
         self._end_fill()
+        self._putting = None  # the guide stays, so the user can still copy the text
         self.panel.expand(activate=False, screen=self._target_screen())
         self.panel.show_status(message, error=True, timeout_ms=10000)
+
+    # ---- showing where something goes ---------------------------------------------------------------------------
+
+    def show_where(
+        self, text: str, *, exact: bool, source: QWidget | None = None, windows: list[int] | None = None
+    ) -> None:
+        """Point at the place on screen where ``text`` from a reply goes (after asking), then offer to put it there.
+
+        ``exact``: ``text`` is what gets pasted (a code block); otherwise it's a whole reply and the model picks the
+        part to paste. ``source`` is the widget the user clicked in: the line starts there.
+        """
+        if self.locator.busy:
+            self.panel.show_status("Still looking for where the last one goes…")
+            return
+        if self.filler.busy:
+            self.panel.show_status("Still filling the last field…")
+            return
+        if self.uia is None:
+            self.panel.show_status("Showing where things go needs Windows UI Automation.", error=True)
+            return
+        pid, provider_settings = self.settings.active_provider()
+        if provider_settings.kind == "demo":
+            self.panel.show_status(
+                "Showing where things go needs a real model. Pick one in the model menu (e.g. GitHub Copilot).",
+                error=True,
+            )
+            return
+        model = self.settings.model or (provider_settings.models[0] if provider_settings.models else "")
+        clicked = source.mapFromGlobal(QCursor.pos()) if source is not None else QPoint()
+        if self.settings.capture.ask_before_locating:
+            allowed, remember = ask_place_permission(
+                self.panel,
+                self.model_label(provider_settings, model),
+                screen=self.panel.current_screen(),
+                side=self.panel.side,
+            )
+            if not allowed:
+                return
+            if remember:
+                self.settings.capture.ask_before_locating = False
+                self._save()
+        try:
+            provider = create_provider(pid, provider_settings, self.secrets)
+        except ProviderError as exc:
+            self.panel.show_status(str(exc), error=True)
+            return
+        self._close_place()
+        self._place_source = (source, clicked) if source is not None else None
+        context = source.text if isinstance(source, MessageWidget) else ""
+        self._hold_panel(True)
+        self.panel.handle.set_busy(True)
+
+        def begin() -> None:
+            started = self.locator.start(
+                text, provider=provider, model=model, exact=exact, context=context, windows=windows
+            )
+            if not started:
+                self._hold_panel(False)
+                self.panel.handle.set_busy(self.streamer.busy)
+
+        self._without_panel_in_capture(begin)
+
+    def _hold_panel(self, hold: bool) -> None:
+        """Keep the panel open (no auto-hide) while looking and pointing: the line starts in it."""
+        if hold != self._place_guard:
+            self._place_guard = hold
+            (self.panel.begin_capture if hold else self.panel.end_capture)()
+
+    def _on_located(self, result: LocateResult) -> None:
+        self.panel.handle.set_busy(self.streamer.busy)
+        if not result.ranked():
+            self._hold_panel(False)
+            why = result.placement.why or "Nothing on your screens looks like the right place."
+            note = MessageWidget("assistant", "Glance · where it goes")
+            note.set_markdown(f"I couldn't find the place for this on your screens. {why}", done=True)
+            self.panel.chat.add_message(note)
+            self.panel.show_status("No matching place on your screens.", timeout_ms=8000)
+            return
+        self._place, self._place_index = result, 0
+        self._place_geoms = screen_geoms()
+        self._show_place()
+
+    def _on_locate_failed(self, message: str) -> None:
+        self.panel.handle.set_busy(self.streamer.busy)
+        self._hold_panel(False)
+        self.panel.show_status(message, error=True, timeout_ms=10000)
+
+    def _current_place(self) -> PlaceTarget | None:
+        if self._place is None:
+            return None
+        places = self._place.ranked()
+        return places[self._place_index % len(places)] if places else None
+
+    def _place_inserts(self, place: PlaceTarget) -> bool:
+        """Whether "Put it here" adds the text at the cursor rather than replacing the place's content."""
+        if place.control_type == "Document":
+            return True  # editors: never replace the whole document
+        action = self._place.placement.action if self._place is not None else ""
+        return action == "insert" if action else place.multiline
+
+    def _show_place(self) -> None:
+        place = self._current_place()
+        if place is None:
+            return
+        placement = self._place.placement
+        first = self._place_index % len(self._place.ranked()) == 0
+        where = placement.where if first and placement.where else place.label()
+        if place.kind == "window":
+            hint = "Click where the text should go in this window and press Ctrl+V, or use Copy."
+        elif not self._place.text:
+            hint = "Copy the reply, then paste the part you need here."
+        elif self._place_inserts(place):
+            hint = "It's added at the end. To put it elsewhere, click there first." if place.value else ""
+        else:
+            hint = "It replaces what's in the box now." if place.value else ""
+        self.guide.show(
+            place.rect,
+            source=self._place_origin,
+            where=where[:1].upper() + where[1:],
+            why=placement.why if first else "",
+            hint=hint,
+            can_put=place.kind == "field" and bool(self._place.text),
+            has_next=len(self._place.ranked()) > 1,
+            preview=self._place.text,
+        )
+        self._place_timer.start()
+        self.panel.show_status("Showing where it goes. Use the bar next to the highlight.", timeout_ms=10000)
+
+    def _place_origin(self) -> GuideSource | None:
+        """Where the line starts (physical pixels): the spot the user clicked, leaving the panel on the place's side."""
+        if self._place_source is None or self.panel.is_collapsed or not self.panel.isVisible():
+            return None
+        widget, clicked = self._place_source
+        if not isValid(widget) or not widget.isVisible():
+            return None
+        point = widget.mapToGlobal(clicked)
+        viewport = self.panel.chat.viewport()
+        view = QRect(viewport.mapToGlobal(QPoint(0, 0)), viewport.size())  # scrolled out of view: its edge
+        x = min(max(point.x(), view.left()), view.right())
+        y = min(max(point.y(), view.top()), view.bottom())
+        geom = next((g for g in self._place_geoms if g.logical.contains(x, y)), None)
+        if geom is None:
+            return None
+
+        def physical_x(logical_x: float) -> float:
+            return geom.physical.x + (logical_x - geom.logical.x()) * geom.dpr
+
+        py = geom.physical.y + (y - geom.logical.y()) * geom.dpr
+        frame, place = self.panel.frameGeometry(), self._current_place()
+        leftwards = place is None or place.rect.center[0] < physical_x(x)
+        exit_x = physical_x(frame.left() - 3 if leftwards else frame.right() + 3)
+        return GuideSource((physical_x(x), py), (exit_x, py))
+
+    def _track_place(self) -> None:
+        place = self._current_place()
+        if place is None or not self.guide.active:
+            self._place_timer.stop()
+            return
+        if place.kind != "field" or self._place_tracking or self.uia is None:
+            return
+        self._place_tracking = True
+        future = self.uia.place_rect(place.token)
+
+        def done(rect: Rect | None, _error: BaseException | None) -> None:
+            self._place_tracking = False
+            if rect is not None and self._current_place() is place:
+                place.rect = rect
+                self.guide.set_target(rect)
+
+        run_async(lambda: future.result(timeout=3), done, self)
+
+    def _next_place(self) -> None:
+        if self._place is not None:
+            self._place_index += 1
+            self._show_place()
+
+    def _copy_place(self) -> None:
+        if self._place is not None:
+            QGuiApplication.clipboard().setText(self._place.text or self._place.original)
+            self.panel.show_status("Copied. Click into the highlighted place and press Ctrl+V.", timeout_ms=10000)
+
+    def _put_place(self) -> None:
+        place = self._current_place()
+        if place is None or place.kind != "field" or self.uia is None or not self._place.text:
+            return
+        if self.filler.busy:
+            self.panel.show_status("Still filling the previous field…")
+            return
+        text, insert = self._place.text, self._place_inserts(place)
+        future = self.uia.adopt_place(place.token)
+        self._putting = self._place
+        self.panel.handle.set_busy(True)
+        self.panel.begin_capture()  # balanced by _end_fill
+
+        def done(info, error: BaseException | None) -> None:
+            if info is None:
+                self._end_fill()
+                self._putting = None
+                log.info("Could not reach the place: %s", error)
+                self.panel.show_status("That place is gone. Click Show where again.", error=True)
+                return
+            # A refusal (password or read-only field) is reported through filler.failed, which ends the fill.
+            self.filler.put(info, text, hwnd=place.hwnd, app=place.app, window_title=place.window_title, insert=insert)
+
+        run_async(lambda: future.result(timeout=5), done, self)
+
+    def _close_place(self) -> None:
+        self._place_timer.stop()
+        self.guide.close()
+        self._place = None
+        self._place_source = None
+        self._hold_panel(False)
 
     # ---- models --------------------------------------------------------------------------------------------------
 
@@ -565,7 +811,9 @@ class GlanceApp(QObject):
         user = MessageWidget("user", "You", captures)
         user.set_user_text(text)
         self.panel.chat.add_message(user)
-        self._assistant = MessageWidget("assistant", self.model_label(provider_settings, model))
+        reply = MessageWidget("assistant", self.model_label(provider_settings, model), placeable=True)
+        reply.place_requested.connect(lambda text, exact, w=reply: self.show_where(text, exact=exact, source=w))
+        self._assistant = reply
         self._assistant.set_markdown("")
         self.panel.chat.add_message(self._assistant)
         self._assistant_text, self._assistant_model = "", model
@@ -611,6 +859,8 @@ class GlanceApp(QObject):
         self.streamer.reset()
         self._render_timer.stop()
         self._assistant = None
+        self.locator.cancel()
+        self._close_place()
         self.panel.set_busy(False)
         self.session.clear()
         self.panel.chat.clear()

@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 from glanceai.capture.models import ScreenCapture, WebPage
 from glanceai.ui.dialogs import attach_to
 from glanceai.ui.icons import logo_pixmap, set_glyph
-from glanceai.ui.markdown_render import render_markdown
+from glanceai.ui.markdown_render import parse_action, render_markdown
 from glanceai.ui.theme import PALETTE, document_css
 
 
@@ -92,6 +92,8 @@ class CaptureThumb(QLabel):
 class MarkdownView(QTextBrowser):
     """Read-only rich text that grows to fit its content (the surrounding list scrolls, not this)."""
 
+    place_requested = Signal(str)  # "Show where" on a code block: its text
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setOpenLinks(False)
@@ -105,7 +107,9 @@ class MarkdownView(QTextBrowser):
         self.document().documentLayout().documentSizeChanged.connect(self._fit)
         self.anchorClicked.connect(self._on_anchor)
         self.code_blocks: list[str] = []
+        self.action_key = ""
         self._source: tuple[str, str] = ("plain", "")
+        self._placeable = False
         self._apply_colors()
         self.setFixedHeight(20)
 
@@ -118,20 +122,23 @@ class MarkdownView(QTextBrowser):
         self._apply_colors()
         kind, text = self._source
         if kind == "markdown":
-            self.set_markdown(text)
+            self.set_markdown(text, placeable=self._placeable)
         else:
             self.set_plain(text)
 
-    def set_markdown(self, text: str) -> None:
+    def set_markdown(self, text: str, *, placeable: bool = False) -> None:
         self._source = ("markdown", text)
-        rendered = render_markdown(text)
+        self._placeable = placeable
+        rendered = render_markdown(text, placeable)
         self.code_blocks = rendered.code_blocks
+        self.action_key = rendered.action_key
         self.setHtml(rendered.html)
         self._fit()
 
     def set_plain(self, text: str) -> None:
         self._source = ("plain", text)
         self.code_blocks = []
+        self.action_key = ""
         self.setPlainText(text)
         self._fit()
 
@@ -148,12 +155,15 @@ class MarkdownView(QTextBrowser):
         event.ignore()  # let the conversation scroll
 
     def _on_anchor(self, url: QUrl) -> None:
-        target = url.toString()
-        if target.startswith("copy:"):
-            index = int(target.split(":", 1)[1] or -1)
+        action = parse_action(url.toString(), self.action_key)  # links in the model's own text never match
+        if action is not None:
+            kind, index = action
             if 0 <= index < len(self.code_blocks):
-                QGuiApplication.clipboard().setText(self.code_blocks[index])
-                QToolTip.showText(QCursor.pos(), "Copied", self)
+                if kind == "place" and self._placeable:
+                    self.place_requested.emit(self.code_blocks[index])
+                elif kind == "copy":
+                    QGuiApplication.clipboard().setText(self.code_blocks[index])
+                    QToolTip.showText(QCursor.pos(), "Copied", self)
         elif url.scheme() in ("http", "https"):
             QDesktopServices.openUrl(url)
 
@@ -182,12 +192,21 @@ class PageBadge(QFrame):
 
 
 class MessageWidget(QFrame):
+    place_requested = Signal(str, bool)  # text, exact (a code block) or not (the whole reply: the model picks)
+
     def __init__(
-        self, role: str, author: str, captures: list | None = None, parent: QWidget | None = None
+        self,
+        role: str,
+        author: str,
+        captures: list | None = None,
+        parent: QWidget | None = None,
+        *,
+        placeable: bool = False,
     ) -> None:
         super().__init__(parent)
         self.role = role
         self.text = ""
+        self.placeable = placeable  # a model's reply: offer "Show where this goes" once it's complete
         self.setObjectName("UserMessage" if role == "user" else "AssistantMessage")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(*((10, 8, 10, 8) if role == "user" else (2, 2, 2, 2)))
@@ -205,6 +224,12 @@ class MessageWidget(QFrame):
         name.setObjectName("Author")
         header.addWidget(name)
         header.addStretch(1)
+        self.place_button = QToolButton()
+        set_glyph(self.place_button, "place", "text_faint", 14)
+        self.place_button.setToolTip("Show where this goes on your screen")
+        self.place_button.clicked.connect(lambda: self.place_requested.emit(self.text, False))
+        self.place_button.setVisible(False)
+        header.addWidget(self.place_button)
         self.copy_button = QToolButton()
         set_glyph(self.copy_button, "copy", "text_faint", 14)
         self.copy_button.setToolTip("Copy response")
@@ -229,6 +254,7 @@ class MessageWidget(QFrame):
             layout.addWidget(PageBadge(page))
 
         self.body = MarkdownView()
+        self.body.place_requested.connect(lambda text: self.place_requested.emit(text, True))
         layout.addWidget(self.body)
         self.note = QLabel()
         self.note.setWordWrap(True)
@@ -243,8 +269,10 @@ class MessageWidget(QFrame):
 
     def set_markdown(self, text: str, *, done: bool = False) -> None:
         self.text = text
-        self.body.set_markdown(text if text else "…")
+        placeable = self.placeable and done and bool(text.strip())
+        self.body.set_markdown(text if text else "…", placeable=placeable)
         self.copy_button.setVisible(done and bool(text))
+        self.place_button.setVisible(placeable)
 
     def set_note(self, text: str, *, error: bool = False) -> None:
         self.note.setObjectName("ErrorText" if error else "Faint")

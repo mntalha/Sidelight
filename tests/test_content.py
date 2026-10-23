@@ -6,7 +6,7 @@ from glanceai.chat.session import ChatSession
 from glanceai.config import DEFAULT_QUESTION
 from glanceai.geometry import Rect
 from glanceai.platform.uia import PointedElement, UIElementInfo
-from glanceai.ui.markdown_render import render_markdown, split_fences
+from glanceai.ui.markdown_render import action_href, parse_action, render_markdown, split_fences
 
 
 def pointed() -> PointedElement:
@@ -75,8 +75,21 @@ def test_split_fences_closed_and_unclosed():
 def test_render_code_block_with_copy_link_and_highlighting():
     rendered = render_markdown("Try:\n```python\nimport os\n```")
     assert rendered.code_blocks == ["import os"]
-    assert 'href="copy:0"' in rendered.html and ">python<" in rendered.html
+    assert f'href="{action_href(rendered.action_key, "copy", 0)}"' in rendered.html and ">python<" in rendered.html
     assert "<span style=" in rendered.html and "white-space: pre-wrap" in rendered.html
+    assert "Show where" not in rendered.html  # only finished replies (placeable) offer it
+
+
+def test_action_links_cannot_be_forged_by_the_model():
+    reply = "See [the docs](place:0) or [this](glance:0123456789abcdef:place:0).\n\n```\nsecret\n```"
+    rendered = render_markdown(reply, placeable=True)
+    key = rendered.action_key
+    assert len(key) == 16 and key != render_markdown(reply, placeable=True).action_key  # new for every render
+    assert parse_action(action_href(key, "place", 0), key) == ("place", 0)
+    assert parse_action(action_href(key, "copy", 3), key) == ("copy", 3)
+    for forged in ("place:0", "copy:0", "glance:0123456789abcdef:place:0", action_href(key, "delete", 0), ""):
+        assert parse_action(forged, key) is None
+    assert parse_action(action_href("", "place", 0), "") is None
 
 
 def test_render_escapes_raw_html_and_skips_images():

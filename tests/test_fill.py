@@ -154,8 +154,9 @@ class FakeUIA:
         self.calls.append(("read_page", hwnd))
         return done(self.page)
 
-    def prepare_fill(self, token, select_all):
+    def prepare_fill(self, token, select_all, insert=False):
         self.calls.append(("prepare", token, select_all))
+        self.inserting = insert
         return done(self.state)
 
     def set_field_value(self, token, text):
@@ -394,6 +395,62 @@ def test_refuses_to_fill_glance_itself(env, qtbot, monkeypatch):
     filler.failed.connect(messages.append)
     assert not filler.start(1, 1, provider=ScriptedProvider("x"), model="m")
     assert messages and "not at Glance" in messages[0]
+
+
+# ---- putting text the user chose a place for ---------------------------------------------------------------------
+
+
+def put(filler, qtbot, target, text, *, insert) -> tuple[str, object]:
+    outcome = {}
+    filler.filled.connect(lambda result: outcome.setdefault("filled", result))
+    filler.failed.connect(lambda message: outcome.setdefault("failed", message))
+    filler.put(target, text, hwnd=HWND, app="notepad.exe", window_title="Untitled", insert=insert)
+    qtbot.waitUntil(lambda: bool(outcome), timeout=5000)
+    ((kind, value),) = outcome.items()
+    return kind, value
+
+
+def test_put_replaces_a_single_line_field(env, qtbot):
+    uia = FakeUIA(field_info(value="15"), selected=False)
+    filler, keyboard = env(uia)
+    kind, result = put(filler, qtbot, uia.target, "30\nseconds", insert=False)
+    assert kind == "filled" and result.kind == "put" and result.method == "paste" and result.text == "30 seconds"
+    assert keyboard.actions == [("select_all",), ("paste", "30 seconds")] and not uia.inserting
+
+
+def test_put_inserts_at_the_cursor(env, qtbot):
+    target = field_info(value="Hi team,", multiline=True)
+    uia = FakeUIA(target)
+    filler, keyboard = env(uia)
+    kind, result = put(filler, qtbot, target, "Thanks!", insert=True)
+    assert kind == "filled" and result.method == "paste" and result.verified and keyboard.actions == [("paste", "Thanks!")]
+    assert ("prepare", 7, False) in uia.calls and uia.inserting  # no select-all: the text is added, not swapped in
+
+
+def test_an_insert_never_falls_back_to_replacing_everything(env, qtbot):
+    target = field_info(value="def main():\n    pass", multiline=True, control_type="Document")
+    uia = FakeUIA(target, paste_works=False)
+    filler, _ = env(uia)
+    kind, result = put(filler, qtbot, target, "print('hi')", insert=True)
+    assert kind == "filled" and not result.verified and not any(call[0] == "set_value" for call in uia.calls)
+    uia2 = FakeUIA(target)
+    filler2, _ = env(uia2, can_paste=False)  # e.g. files on the clipboard
+    kind, message = put(filler2, qtbot, target, "print('hi')", insert=True)
+    assert kind == "failed" and "Click Copy" in message and not any(call[0] == "set_value" for call in uia2.calls)
+    empty = field_info(value="", multiline=True)
+    uia3 = FakeUIA(empty)
+    filler3, _ = env(uia3, can_paste=False)
+    kind, result = put(filler3, qtbot, empty, "Hello", insert=True)
+    assert kind == "filled" and result.method == "value"  # nothing to lose in an empty field
+
+
+def test_put_refuses_locked_fields(env):
+    filler, _ = env(FakeUIA(None))
+    messages = []
+    filler.failed.connect(messages.append)
+    assert not filler.put(field_info(read_only=True), "x", hwnd=HWND, app="a", window_title="", insert=False)
+    assert not filler.put(field_info(is_password=True), "x", hwnd=HWND, app="a", window_title="", insert=False)
+    assert "read-only" in messages[0] and "password" in messages[1] and not filler.busy
 
 
 # ---- app level ------------------------------------------------------------------------------------------------------
