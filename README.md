@@ -162,6 +162,26 @@ into a slim handle on the screen edge; click the handle to bring it back.
 
 ## Getting started
 
+### The app (no Python needed)
+
+To share Sidelight with your team, build the one-click app once ([below](#building-the-one-click-app)) and share
+`dist\Sidelight-<version>-win64.zip` (133 MB) on Teams, SharePoint or OneDrive. Everyone then:
+
+1. Extracts the whole zip (right-click → **Extract All…**).
+2. Double-clicks **Install Sidelight**. It installs for them only, without administrator rights, to
+   `%LOCALAPPDATA%\Programs\Sidelight`, adds Start menu and desktop shortcuts and an entry in **Settings → Apps**, and
+   starts Sidelight. A newer zip's installer updates it; settings are kept.
+3. Signs in for Copilot models with `gh auth login` (or adds a GitHub token in Settings → Model). Without the
+   Copilot CLI installed, the first start downloads the Copilot runtime (about 140 MB, once).
+
+The app isn't code-signed, so Windows may say "Windows protected your PC": **More info** → **Run anyway**.
+`app\Sidelight.exe` in the extracted folder also runs without installing. Uninstall from **Settings → Apps →
+Sidelight** (settings in `%APPDATA%\Sidelight` stay). Something not working? `Sidelight.exe --self-test
+"%TEMP%\sidelight-check.txt"` checks every part (Qt, UI Automation, speech, microphones, key store, Copilot SDK,
+rendering, TLS) and writes down what failed; send that file with `%APPDATA%\Sidelight\logs\sidelight.log`.
+
+### From source
+
 Requirements: Windows 10 2004+ or Windows 11, and Python 3.11+ (3.10 works without GitHub Copilot).
 For Copilot models: a GitHub Copilot subscription and the [GitHub CLI](https://cli.github.com/) signed in
 with `gh auth login` (or the [Copilot CLI](https://github.com/github/copilot-cli) signed in with `copilot login`).
@@ -356,6 +376,7 @@ SidelightPanel (translucent, always on top) ◄── streamed Markdown, capture
 | `sidelight/llm/` | GitHub Copilot (Copilot SDK), OpenAI-compatible, Azure, Anthropic and demo providers (streaming) |
 | `sidelight/chat/` | Conversation history and the streaming worker |
 | `sidelight/config.py` | Settings and secret storage |
+| `sidelight/self_test.py`, `packaging/`, `scripts/build_app.py` | `--self-test` (does every part load?), the one-click app: its installer, uninstaller and read-me, and the build |
 
 ## Development
 
@@ -369,6 +390,20 @@ SidelightPanel (translucent, always on top) ◄── streamed Markdown, capture
 .venv\Scripts\python scripts\render_preview.py docs\displays-menu.png --displays # displays menu (your monitors)
 ```
 
+### Building the one-click app
+
+```powershell
+.venv\Scripts\python -m pip install -e ".[build]"   # adds PyInstaller
+.venv\Scripts\python scripts\build_app.py          # a few minutes: dist\Sidelight-<version>-win64.zip
+```
+
+The zip holds `app\Sidelight.exe` with everything it needs (about 340 MB unpacked, no Python on the other PC),
+**Install Sidelight** and a read-me for the people you share it with (all in [packaging/](packaging/)). Before
+zipping, the build runs the built app's `--self-test` and stops if any part of it didn't make it in. A python.org or
+an Anaconda-based `.venv` both work: conda keeps the DLLs of `ssl`, `ctypes` and others in `Library\bin`, and the
+build takes them from there. Raise `__version__` in `src/sidelight/__init__.py` for a new release: Settings → Apps
+shows it.
+
 ## Roadmap
 
 - **Copilot extras.** Reasoning-effort control for models that support it, and showing premium-request
@@ -380,4 +415,4 @@ SidelightPanel (translucent, always on top) ◄── streamed Markdown, capture
 - **Agent actions.** More for **Do it**: working across more than one app (with your OK for each switch), opening an
   app or a web address, and pointing at the exact line in an editor where code goes.
 - OCR fallback for text-only models, conversation history, resizable panel, start with Windows,
-  and a packaged installer.
+  and a code-signed installer (the one-click app isn't signed yet, so Windows warns before its first start).

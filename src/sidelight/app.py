@@ -11,6 +11,7 @@ import re
 import sys
 from collections.abc import Callable
 from logging.handlers import RotatingFileHandler
+from pathlib import Path
 
 from PySide6.QtCore import QObject, QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QCursor, QGuiApplication
@@ -1553,6 +1554,14 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--demo", action="store_true", help="use the offline demo model (nothing is saved)")
     parser.add_argument("--collapsed", action="store_true", help="start tucked away at the screen edge")
     parser.add_argument("--no-hotkeys", action="store_true", help="do not register global hotkeys")
+    parser.add_argument(
+        "--self-test",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="REPORT",
+        help="check that everything Sidelight needs loads, write the result to REPORT (or print it), then exit",
+    )
     parser.add_argument("--version", action="version", version=f"Sidelight {__version__}")
     return parser.parse_args(argv)
 
@@ -1603,6 +1612,10 @@ def run(argv: list[str] | None = None) -> int:
     app.setApplicationDisplayName("Sidelight")
     app.setQuitOnLastWindowClosed(False)
     app.setWindowIcon(app_icon())
+    if args.self_test is not None:
+        from sidelight.self_test import run_self_test
+
+        return run_self_test(Path(args.self_test) if args.self_test else None)
 
     instance = SingleInstance(f"Sidelight-{getpass.getuser()}")
     if not instance.acquire():

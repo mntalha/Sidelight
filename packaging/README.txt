@@ -1,0 +1,38 @@
+Sidelight for Windows 10 (2004 or later) and Windows 11
+=======================================================
+
+A helper at the side of your screen that sees what you see: talk to it, take screenshots, point at things,
+and it can show you where things go or do a task for you in an app.
+
+INSTALL
+  1. Extract this whole zip (right-click > Extract All...).
+  2. Double-click "Install Sidelight".
+     It installs for you only (no administrator rights), adds Sidelight to the Start menu and the desktop,
+     and starts it. Running it again updates Sidelight; your settings are kept.
+  Or run app\Sidelight.exe straight from the extracted folder, without installing.
+
+  Windows may say "Windows protected your PC" (the app isn't signed): click "More info", then "Run anyway".
+
+SIGN IN FOR GITHUB COPILOT MODELS
+  Sidelight uses your GitHub Copilot models. Sign in once with the GitHub CLI, using the GitHub account that has
+  your Copilot license:
+      winget install GitHub.cli
+      gh auth login
+  (or add a GitHub token in Sidelight's Settings > Model). If the GitHub Copilot CLI isn't installed, the first start
+  downloads the Copilot runtime (about 140 MB, once), so Copilot can take a minute to be ready the first time.
+  Other providers (Azure OpenAI / Foundry, Anthropic, or anything OpenAI-compatible such as OpenAI or a local Ollama)
+  are in Settings > Model.
+
+USE
+  Ctrl+Alt+Space   show / tuck away the panel        Ctrl+Alt+R   take a screenshot
+  Ctrl+Alt+P       capture what's under the mouse    Ctrl+Alt+F   fill the text box under the mouse
+  Ctrl+Alt+A       do a task in the window in front  Ctrl+Alt+D   start / stop dictation
+  Esc stops a task at once.
+
+UNINSTALL
+  Settings > Apps > Sidelight > Uninstall (or "Uninstall Sidelight" in %LOCALAPPDATA%\Programs\Sidelight).
+  Your settings stay in %APPDATA%\Sidelight.
+
+SOMETHING NOT WORKING?
+  Run this in a terminal and send the file it writes, with %APPDATA%\Sidelight\logs\sidelight.log:
+      "%LOCALAPPDATA%\Programs\Sidelight\Sidelight.exe" --self-test "%TEMP%\sidelight-check.txt"

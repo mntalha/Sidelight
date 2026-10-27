@@ -299,7 +299,7 @@ class CopilotService:
                     await client.force_stop()
                 raise ProviderError(f"Not signed in to GitHub Copilot. {SIGN_IN_HINT}")
             self.auth_source = source
-            log.info("GitHub Copilot ready (%s, runtime %s)", source, cli or "SDK-managed")
+            log.info("GitHub Copilot ready (%s, runtime %s)", source, cli if connection else "SDK-managed")
             return client
         raise ProviderError(describe_error(error) if error else "Could not start the GitHub Copilot runtime.")
 

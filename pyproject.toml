@@ -26,6 +26,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-qt>=4.4", "ruff>=0.6"]
+build = ["pyinstaller>=6.10"]  # scripts/build_app.py: the one-click Windows app
 
 [project.gui-scripts]
 sidelight = "sidelight.__main__:main"
