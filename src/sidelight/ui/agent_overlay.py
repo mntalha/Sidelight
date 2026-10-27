@@ -2,9 +2,11 @@
 
 A small bar at the top of the window it works in says which step it's on and what it's doing, with a Stop button
 (Esc works too). Just before each action a ring highlights the button or box it's about to use, with a line from the
-bar to it. A risky step turns the bar into a card next to that element: Allow, Skip or Stop. None of these take the
-keyboard focus from the app, and all of them are kept out of screenshots, so the model never sees them. The
-:class:`TaskBox`, which asks what to do (or brings the model's question), does take the focus: the user types in it.
+bar to it, for as long as the user chose (Settings → Do it → Show each step for); after the action they stay, still,
+until Sidelight looks again. A risky step turns the bar into a card next to that element: Allow, Skip or Stop. None
+of these take the keyboard focus from the app. People watching a screen share see them; the screenshots the model gets
+never show them (see :mod:`sidelight.ui.capture_shield`). The :class:`TaskBox`, which asks what to do (or brings the
+model's question), does take the focus: the user types in it.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from PySide6.QtWidgets import (
 from sidelight.capture.screens import ScreenGeom, geom_for_physical_point, screen_geoms
 from sidelight.geometry import Rect
 from sidelight.platform import win32
+from sidelight.ui.capture_shield import HIDE_DELAY_MS, shield
 from sidelight.ui.guide import (
     DRAW_IN_MS,
     PULSE_S,
@@ -45,6 +48,7 @@ BOX_WIDTH = 440
 MARGIN = 8  # logical px between the bar and the edge of the window it sits on
 SHADOW = (14, 10, 14, 18)  # left, top, right, bottom: room around the card for its shadow
 FINISH_MS = 9000  # how long the result stays on the screen
+MAX_DRAW_MS = 1500  # the slowest the line draws, however long a step is shown
 
 
 def _card(widget: QWidget) -> QVBoxLayout:
@@ -253,7 +257,7 @@ class TaskBox(QWidget):
         self.move(min(max(x, available.left()), available.right() - self.width()),
                   min(max(y, available.top()), available.bottom() - self.height()))
         self.show()
-        win32.set_capture_excluded(int(self.winId()), True)
+        shield.track(self)
         self.raise_()
         self.activateWindow()
         win32.force_foreground(int(self.winId()))
@@ -303,6 +307,7 @@ class AgentOverlay(QObject):
         self._answered: Callable[[str], None] | None = None
         self._cancelled: Callable[[], None] | None = None
         self._started = 0.0
+        self._draw_ms = DRAW_IN_MS  # how long the line takes to draw to what's highlighted now
         self._timer = QTimer(self)
         self._timer.setInterval(TICK_MS)
         self._timer.timeout.connect(self._tick)
@@ -334,17 +339,27 @@ class AgentOverlay(QObject):
         self.bar.show_working(title, detail)
         self._layout()
 
-    def point(self, target: Rect | None) -> None:
-        """Highlight what Sidelight is about to act on (None: nothing)."""
+    def point(self, target: Rect | None, *, step_ms: int = 0) -> None:
+        """Highlight what Sidelight is about to act on (None: nothing). ``step_ms``: how long until it acts; the line
+        takes half of that to draw (never quicker than :data:`DRAW_IN_MS`), then the highlight pulses."""
         if target != self.scene.target:
             self._started = time.monotonic()
+            self._draw_ms = max(DRAW_IN_MS, min(MAX_DRAW_MS, step_ms // 2))
+            self.scene.progress = 0.0 if target is not None else 1.0  # the same target again: no new draw-in
         self.scene.target = target
-        self.scene.progress = 0.0 if target is not None else 1.0
         self._layout()
         if target is None:
             self._timer.stop()
         elif not self._timer.isActive():
             self._timer.start()
+
+    def hold(self) -> None:
+        """The step is done: its line and highlight stay where they are, still, until the next :meth:`point` (a pulse
+        would read as the window still changing while Sidelight waits for it to settle)."""
+        self._timer.stop()
+        self.scene.progress, self.scene.pulse = 1.0, 0.0
+        for canvas in self.canvases.values():
+            canvas.update()
 
     def confirm(
         self,
@@ -399,6 +414,12 @@ class AgentOverlay(QObject):
     def click_through_ids(self) -> list[int]:
         """The highlight layers, which clicks go through (unlike the bar)."""
         return [int(canvas.winId()) for canvas in self.canvases.values()]
+
+    def out_of_capture(self) -> tuple[Callable[[], None], int]:
+        """Hide what's on the screen from capture for a screenshot of the task's window (people watching a screen share
+        see it otherwise): returns ``restore()`` and how long to wait (ms) before taking the screenshot."""
+        restore, showing = shield.hide()
+        return restore, HIDE_DELAY_MS if showing else 0
 
     def close(self) -> None:
         self._timer.stop()
@@ -467,7 +488,7 @@ class AgentOverlay(QObject):
         bar.move(x, y)
         if not bar.isVisible():
             bar.show()
-            win32.set_capture_excluded(int(bar.winId()), True)
+            shield.track(bar)
 
     def _bar_anchor(self) -> tuple[float, float] | None:
         """Where the line leaves the bar, in physical pixels: the middle of the card's edge facing the window."""
@@ -505,7 +526,7 @@ class AgentOverlay(QObject):
             if canvas is None:
                 canvas = self.canvases[name] = GuideCanvas(geom, self.scene)
                 canvas.show()
-                win32.set_capture_excluded(int(canvas.winId()), True)
+                shield.track(canvas)
             canvas.update()
 
     def _tick(self) -> None:
@@ -513,7 +534,7 @@ class AgentOverlay(QObject):
             self._timer.stop()
             return
         elapsed = time.monotonic() - self._started
-        self.scene.progress = min(1.0, elapsed * 1000 / DRAW_IN_MS)
+        self.scene.progress = min(1.0, elapsed * 1000 / self._draw_ms)
         self.scene.pulse = (elapsed % PULSE_S) / PULSE_S
         for canvas in self.canvases.values():
             canvas.update()

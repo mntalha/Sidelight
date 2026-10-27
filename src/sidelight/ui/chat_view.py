@@ -376,6 +376,10 @@ class MessageWidget(QFrame):
         self.note.style().polish(self.note)
         self.note.setVisible(bool(text))
 
+    def add_card(self, card: QWidget) -> None:
+        """Something to answer under the reply (e.g. :class:`sidelight.ui.ask_card.AskCard`)."""
+        self.layout().addWidget(card)
+
     def _copy_all(self) -> None:
         QGuiApplication.clipboard().setText(self.text)
         QToolTip.showText(self.copy_button.mapToGlobal(self.copy_button.rect().bottomLeft()), "Copied", self)

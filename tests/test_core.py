@@ -111,10 +111,12 @@ def test_the_old_settings_come_over_even_if_something_made_the_folder_first(tmp_
 
 
 def test_the_old_default_prompt_becomes_the_new_one_but_an_edited_one_stays():
-    (old_default,) = _REPLACED_DEFAULT_PROMPTS
-    assert old_default.startswith("You are Glance,") and "Sidelight" in DEFAULT_SYSTEM_PROMPT
-    assert Settings.from_dict({"system_prompt": old_default}).system_prompt == DEFAULT_SYSTEM_PROMPT
-    mine = old_default.replace("Be concise", "Be very concise")
+    glance, before_asks = _REPLACED_DEFAULT_PROMPTS
+    assert glance.startswith("You are Glance,") and "Sidelight" in DEFAULT_SYSTEM_PROMPT
+    assert "You can't act on the computer yourself" in before_asks and before_asks != DEFAULT_SYSTEM_PROMPT
+    for old_default in _REPLACED_DEFAULT_PROMPTS:
+        assert Settings.from_dict({"system_prompt": old_default}).system_prompt == DEFAULT_SYSTEM_PROMPT
+    mine = glance.replace("Be concise", "Be very concise")
     assert Settings.from_dict({"system_prompt": mine}).system_prompt == mine
 
 

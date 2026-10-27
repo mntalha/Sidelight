@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from sidelight.config import DEFAULT_SYSTEM_PROMPT, ProviderSettings, SecretStore, Settings
+from sidelight.config import DEFAULT_SYSTEM_PROMPT, MAX_STEP_MS, ProviderSettings, SecretStore, Settings
 from sidelight.llm.registry import KIND_LABELS, PROVIDER_CLASSES, resolve_api_key
 from sidelight.llm.types import Message
 from sidelight.platform.hotkeys import HotkeyError, parse_hotkey
@@ -52,6 +52,13 @@ HOTKEY_LABELS = {
 CONFIRM_CHOICES = {  # AgentSettings.confirm
     "risky": "Before risky steps (sending, buying, deleting, …)",
     "all": "Before every step that changes something",
+}
+STEP_CHOICES = {  # AgentSettings.step_ms
+    500: "0.5 s (quick)",
+    1000: "1 s",
+    2000: "2 s (easy to follow)",
+    3000: "3 s",
+    5000: "5 s (slowest)",
 }
 MIC_TEST_MS = 20000
 MAKE_ROOM_CHOICES = {  # CaptureSettings.make_room
@@ -232,6 +239,13 @@ class SettingsDialog(QDialog):
         else:
             hint = f"Paste a key, or set ${provider.api_key_env}" if provider.api_key_env else "Optional"
         self.key_edit.setPlaceholderText(hint)
+        self.key_edit.setToolTip(
+            "Safest: a fine-grained token with only the Copilot Requests permission (GitHub → Settings → Developer "
+            "settings → Fine-grained tokens). Your GitHub CLI sign-in works too, but its token can also reach your "
+            "repositories."
+            if is_copilot
+            else ""
+        )
         self.entra_check.setChecked(provider.use_entra_id)
         self.version_edit.setText(provider.api_version)
         self.models_edit.setPlainText("\n".join(provider.models))
@@ -373,7 +387,11 @@ class SettingsDialog(QDialog):
         self.ui_text_check.setChecked(c.include_ui_text)
         self.ui_chars_spin = _spin(c.max_ui_text_chars, 500, 50000, 500, " chars")
         self.history_spin = _spin(c.images_in_history, 0, 20)
-        self.exclude_check = QCheckBox("Hide the panel from all screenshots and screen sharing")
+        self.exclude_check = QCheckBox("Hide Sidelight from all screenshots and screen sharing")
+        self.exclude_check.setToolTip(
+            "The panel, and the lines, notes and task bar Sidelight shows on the screen. Off: people watching your "
+            "screen share (Teams, Zoom) or a recording see them. Sidelight's own screenshots never show them either way."
+        )
         self.exclude_check.setChecked(c.exclude_panel_from_capture)
         form.addRow("Longest image side", self.max_side_spin)
         form.addRow("", self.ui_text_check)
@@ -526,9 +544,19 @@ class SettingsDialog(QDialog):
             "much quicker; the largest models see small details best"
         )
         form.addRow("Model", self.agent_model_combo)
-        self.preview_spin = _spin(a.preview_ms, 0, 5000, 100, " ms")
-        self.preview_spin.setToolTip("How long Sidelight shows what it's about to do before it does it")
-        form.addRow("Show each step for", self.preview_spin)
+        self.step_combo = QComboBox()
+        for ms, label in STEP_CHOICES.items():
+            self.step_combo.addItem(label, ms)
+        step = max(0, min(MAX_STEP_MS, a.step_ms))
+        if self.step_combo.findData(step) < 0:  # another time (from an earlier version, or settings.json): kept
+            self.step_combo.addItem(f"{step / 1000:g} s", step)
+        self.step_combo.setCurrentIndex(self.step_combo.findData(step))
+        self.step_combo.setToolTip(
+            "How long each step stays on the screen before Sidelight does it: a line draws to the button or box it's "
+            "about to use, which then pulses. Slower is easier to follow, and to show in a screen share; quicker "
+            "finishes tasks sooner."
+        )
+        form.addRow("Show each step for", self.step_combo)
         self.steps_spin = _spin(a.max_steps, 1, 200, 5, " steps")
         form.addRow("Stop after", self.steps_spin)
         note = QLabel(
@@ -626,7 +654,7 @@ class SettingsDialog(QDialog):
         s.capture.max_page_chars = self.page_chars_spin.value()
         s.capture.make_room = self.room_combo.currentData() or "ask"
         s.agent.confirm = self.confirm_combo.currentData() or "risky"
-        s.agent.preview_ms = self.preview_spin.value()
+        s.agent.step_ms = int(self.step_combo.currentData())
         s.agent.max_steps = self.steps_spin.value()
         s.agent.model = self.agent_model_combo.currentData() or ""
         s.voice.model = self.voice_model_combo.currentData() or "small"

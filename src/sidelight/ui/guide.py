@@ -2,9 +2,10 @@
 to act on it (Put it here / Other place / Copy / close). For a step such as "Click the Create collection button" it
 points at that button instead ("Click here"), and stops once the user has clicked it.
 
-The drawing layer is one click-through window per monitor that never takes focus and is kept out of screenshots, so
-the user can keep working (and click into the highlighted place) while it is shown. The bar doesn't take focus
-either: clicking "Put it here" leaves the caret the user placed in the target app where it is.
+The drawing layer is one click-through window per monitor that never takes focus, so the user can keep working (and
+click into the highlighted place) while it is shown. The bar doesn't take focus either: clicking "Put it here" leaves
+the caret the user placed in the target app where it is. People watching a screen share see both; Sidelight's own
+screenshots never do (see :mod:`sidelight.ui.capture_shield`).
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ from PySide6.QtWidgets import (
 from sidelight.capture.screens import ScreenGeom, geom_for_physical_point, screen_geoms
 from sidelight.geometry import Rect
 from sidelight.platform import win32
+from sidelight.ui.capture_shield import shield
 from sidelight.ui.icons import set_glyph
 
 LINE_COLOR = QColor("#2f7cf6")
@@ -371,7 +373,7 @@ def preview_text(text: str, lines: int = 3, chars: int = 180) -> str:
 
 class ProgressNote(QWidget):
     """A small note at the top of the window Sidelight is looking at: what it's doing, and for how long. It takes no
-    focus or clicks and stays out of screenshots, so it never ends up in what the model sees."""
+    focus or clicks, and it's hidden from Sidelight's own screenshots, so it never ends up in what the model sees."""
 
     def __init__(self, *, geoms: Callable[[], list[ScreenGeom]] = screen_geoms) -> None:
         super().__init__(
@@ -427,7 +429,7 @@ class ProgressNote(QWidget):
         self.set_text(text)
         if not self.isVisible():
             self.show()
-            win32.set_capture_excluded(int(self.winId()), True)
+            shield.track(self)
 
     def set_text(self, text: str) -> None:
         self._text = text
@@ -444,7 +446,7 @@ class ProgressNote(QWidget):
         self._fit()
         if not self.isVisible():
             self.show()
-            win32.set_capture_excluded(int(self.winId()), True)
+            shield.track(self)
         self._hider.start(ms)
 
     def _refresh(self) -> None:
@@ -587,7 +589,7 @@ class Guide(QObject):
             if canvas is None:
                 canvas = self.canvases[name] = GuideCanvas(geom, self.scene)
                 canvas.show()
-                win32.set_capture_excluded(int(canvas.winId()), True)
+                shield.track(canvas)
             canvas.update()
 
     def _place_bar(self) -> None:
@@ -603,7 +605,7 @@ class Guide(QObject):
         bar.move(bar_origin(geom.to_logical_rect(target), bar.size(), geom.screen.availableGeometry()))
         if not bar.isVisible():
             bar.show()
-            win32.set_capture_excluded(int(bar.winId()), True)
+            shield.track(bar)
 
     def _tick(self) -> None:
         if not self.active:

@@ -348,8 +348,8 @@ class Composer(QFrame):
             return
         key = f"\nOr press {self._agent_key} in the app you want it to work in." if self._agent_key else ""
         self.agent_button.setToolTip(
-            "Do it: Sidelight does what you typed, in a window you pick, and shows you each step on that window. It "
-            f"asks before risky steps, and Esc stops it.{key}"
+            "Do it: Sidelight does what you typed (nothing typed: your last message), in a window you pick, and shows "
+            f"you each step on that window. It asks before risky steps, and Esc stops it.{key}"
         )
 
     def set_dictation_state(self, state: str) -> None:
@@ -359,11 +359,12 @@ class Composer(QFrame):
         listening, transcribing = state == "listening", state == "transcribing"
         set_glyph(self.mic_button, "mic_on" if listening else "mic", "danger" if listening else "text_dim", 16)
         self.mic_button.setEnabled(not transcribing)
-        self.mic_button.setToolTip(
+        # Microphone names come from the devices: shown as written, never as markup.
+        self.mic_button.setToolTip(plain_tooltip(
             (f"Stop and transcribe{key}" if listening else f"Dictate instead of typing{key}")
             + f"\nMicrophone: {self.microphone or 'Windows default'} (right-click or the arrow to change)"
-        )
-        self.mic_menu_button.setToolTip(f"Choose the microphone · now: {self.microphone or 'Windows default'}")
+        ))
+        self.mic_menu_button.setToolTip(plain_tooltip(f"Choose the microphone · now: {self.microphone or 'Windows default'}"))
         self.level_meter.setVisible(listening)
         if not listening:
             self.level_meter.set_level(0.0)

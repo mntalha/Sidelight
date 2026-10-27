@@ -10,6 +10,7 @@ from sidelight.platform.win32 import WindowInfo
 from sidelight.ui.popup_list import ChoiceRow, PopupList
 
 ALL_WINDOWS = 0  # the "All my screens" choice
+TASK_PREVIEW_CHARS = 240
 
 
 def page_rows(tabs: list[BrowserTab]) -> list[ChoiceRow]:
@@ -75,16 +76,38 @@ class WindowPicker(PopupList):
 
 
 class TaskWindowPicker(PopupList):
-    """Which window "Do it" works in; ``chosen(hwnd)``. Picking one is the go-ahead."""
+    """Which window "Do it" works in; ``chosen(hwnd)``. Picking one is the go-ahead. ``task`` (one the user didn't type
+    just now, e.g. their last message) is shown, so they know what they're saying yes to; ``first`` is the window most
+    likely meant (a screenshot's)."""
 
-    def __init__(self, windows: list[WindowInfo], process_name, model_label: str, parent=None) -> None:
+    def __init__(
+        self, windows: list[WindowInfo], process_name, model_label: str, parent=None, *, task: str = "", first: int = 0
+    ) -> None:
+        shown = task if len(task) <= TASK_PREVIEW_CHARS else task[: TASK_PREVIEW_CHARS - 1] + "…"
+        about = f"Task: “{html.escape(shown)}”<br>" if task else ""
         super().__init__(
             "Which window should Sidelight work in?",
             parent,
-            footer="Sidelight clicks and types in the window you pick (and that app's dialogs), and shows you each step "
-            f"there. Screenshots of it go to {html.escape(model_label)}. It asks before risky steps; Esc stops it.",
+            footer=about + "Sidelight clicks and types in the window you pick (and that app's dialogs), and shows you "
+            f"each step there. Screenshots of it go to {html.escape(model_label)}. It asks before risky steps; Esc "
+            "stops it.",
         )
-        self.set_rows(window_rows(windows, process_name)[:-1])  # one window: never "All my screens"
+        windows = sorted(windows, key=lambda window: window.hwnd != first) if first else windows
+        rows = window_rows(windows, process_name)[:-1]  # one window: never "All my screens"
+        self.set_rows(rows, focus=next((row for row in rows if first and row.value == first), None))
+
+
+class LookWindowPicker(PopupList):
+    """Which window Sidelight may take a screenshot of for the chat; ``chosen(hwnd)``. Picking one is the OK."""
+
+    def __init__(self, windows: list[WindowInfo], process_name, model_label: str, parent=None) -> None:
+        super().__init__(
+            "Which window may Sidelight look at?",
+            parent,
+            footer="Sidelight takes a screenshot of the window you pick and sends it to "
+            f"{html.escape(model_label)} with your question.",
+        )
+        self.set_rows(window_rows(windows, process_name)[:-1])
 
 
 ROOM_ONCE, ROOM_ALWAYS, ROOM_NO = "once", "always", "no"

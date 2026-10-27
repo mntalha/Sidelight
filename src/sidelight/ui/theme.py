@@ -229,6 +229,7 @@ QFrame#UserMessage {{ background-color: {p.bubble}; border-radius: 10px; }}
 QFrame#AssistantMessage {{ background: transparent; }}
 QFrame#Chip {{ background-color: {p.chip_bg}; border: 1px solid {p.border}; border-radius: 8px; }}
 QFrame#SnipBar {{ background-color: {p.surface}; border: 1px solid {p.border}; border-radius: 10px; }}
+QFrame#AskCard {{ background-color: {p.surface}; border: 1px solid {p.border}; border-radius: 10px; }}
 QFrame#SnipSeparator {{ background-color: {p.border}; }}
 QToolButton#AskButton {{ padding: 4px 8px; color: {p.text_dim}; }}
 QToolButton#AskButton:checked {{ color: {p.accent}; background-color: {p.checked}; }}

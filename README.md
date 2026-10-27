@@ -105,8 +105,12 @@ into a slim handle on the screen edge; click the handle to bring it back.
   **Show where** in the bar that appears. The bar says **Click here** and there's nothing to paste; once you click the
   highlighted control, the guide goes away.
 - **Do it for me (computer use).** Type a task in the panel ("reply to Dana that 3 pm works", "turn on dark mode in
-  this app") and click **Do it** next to Send, then pick the window. Or press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>A</kbd> in the
-  app you want it to work in and type the task in the box that opens right there. Sidelight then works in that
+  this app") and click **Do it** next to Send, then pick the window. Nothing typed? **Do it** takes your last message
+  in the chat as the task (the window list shows it, so you know what you're saying yes to), and with a screenshot in
+  your message its window comes first in the list. Or press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>A</kbd> in the
+  app you want it to work in and type the task in the box that opens right there. A task that comes from the chat (an
+  offer you allowed, or **Do it** with nothing typed) or mentions it ("fill in this form with the details from our
+  chat") also gets the last few chat turns, for facts it may need. Sidelight then works in that
   window, step by step: it takes a screenshot of the window, exactly as you see it, and lists its buttons, links and
   text boxes, numbered, with where each one is. The model picks an action (click, type, press a key, scroll, read the
   window's text, wait, ask you, or finish), by number, or by pointing at a spot in the screenshot for anything that
@@ -116,10 +120,15 @@ into a slim handle on the screen edge; click the handle to bring it back.
   - **It shows you what it's doing, on that window.** A small bar at the top says which step it's on ("Step 3 ·
     Click the "Send" button in Outlook"), and a line and a pulsing ring mark the button, box or spot just before it's
     used. None of this takes the focus from the app or shows up in the screenshots the model gets, and Sidelight's
-    panel steps out of the way until the task is over.
+    panel steps out of the way until the task is over. People watching your screen share see it all.
+  - **At the pace you choose.** Each step stays on the screen for 1 s before Sidelight does it: the line takes half of
+    that to draw, then the ring pulses. After the click or the typing, the ring stays (still) until Sidelight looks
+    again. Too quick to follow, or showing it to others in a meeting? Pick 2, 3 or 5 s in **Settings → Do it → Show
+    each step for**; 0.5 s finishes tasks sooner.
   - **It asks first when a step is risky.** Sending or posting, submitting, buying or paying, deleting, installing or
     running something, changing settings or accounts, closing the window, pressing <kbd>Enter</kbd> anywhere but a
-    search box, pasting your clipboard, typing in a terminal or into a box for payment or identity details, or
+    search box (in a browser, one on the page: never the address bar), pasting your clipboard (any paste shortcut, or a
+    **Paste** menu item), typing in a terminal or into a box for payment or identity details, or
     anything the model itself flags: the bar moves next to that element and shows **Allow**, **Skip** and **Stop**,
     with the reason. Want to OK every step? **Settings → Do it → Ask me first**.
   - **You can stop it any time.** Press <kbd>Esc</kbd> (it's taken over for the whole task, so it stops Sidelight
@@ -134,8 +143,16 @@ into a slim handle on the screen edge; click the handle to bring it back.
 
   When it's done (or stopped), the result stays on the bar for a few seconds and the chat gets a summary with every
   step it took. **Faster tasks:** every step waits for the model's answer, so in **Settings → Do it → Model** you can
-  give tasks a quicker model than the chat's (a Sonnet, Haiku or Flash model, say); the largest models see small
-  details best. The log (`%APPDATA%\Sidelight\logs`) notes how long each step's look and answer took.
+  give tasks a quicker model than the chat's (a Sonnet, Haiku or Flash model, say), and **Show each step for** can be
+  0.5 s; the largest models see small details best. The log (`%APPDATA%\Sidelight\logs`) notes how long each step's
+  look and answer took.
+- **It asks to look, or offers to do it.** Ask about "this error" without a screenshot, and instead of guessing the
+  model asks to see your screen: under its reply, **Take a screenshot of Notepad ("Untitled - Notepad")** (the
+  window you were working in), **Another window…** or **Not now**. Say yes and Sidelight takes that screenshot itself
+  and sends it with your question. Ask it to *do* something ("fill in this form for me") and it offers **Do it in
+  Edge**, showing the task in its own words, in full. Say yes and the task runs as above. Nothing is captured or done
+  until you click, the offer only ever comes from the model's reply (never from a page or a screenshot), and a newer
+  message retires an unanswered one.
 - **Read the web page.** Click the globe button in the input to attach the **full text of a page** open in your
   browser (Edge, Chrome, Firefox, Brave, Opera, Vivaldi, Arc). With more than one page open, Sidelight asks **which
   one** to read, listing the tabs of all your browser windows with the page you're looking at preselected. A tab
@@ -153,8 +170,12 @@ into a slim handle on the screen edge; click the handle to bring it back.
 - **Any monitor, either edge.** Drag the panel by its header (or its tucked-away handle) to another monitor and
   drop it on the left or right half to dock it to that edge, or pick a screen from the two-monitor button in the
   header. See [Multiple monitors](#multiple-monitors).
-- **Never captures itself.** The panel is hidden from its own screenshots, and optionally from all screen
-  capture and sharing.
+- **Never captures itself, and shows up in your screen share.** Sidelight's own screenshots never show its panel or
+  what it draws on the screen (the lines, highlights, notes and the task bar): it hides them from capture just for the
+  moment it takes one. People watching your Teams or Zoom share (or a recording) do see them, so they can follow what
+  Sidelight points at; share your **screen**, not a single window, since they're windows of their own. To hide all of
+  Sidelight from sharing and recordings too, turn on **Settings → Capture → Hide Sidelight from all screenshots and
+  screen sharing**.
 - **Other models too.** Azure OpenAI / Microsoft Foundry (API key or Microsoft Entra ID via `az login`), OpenAI,
   Anthropic, Ollama and any OpenAI-compatible endpoint. Responses render Markdown and highlighted code
   blocks that have a **Copy** button. An **offline demo** model shows exactly what would be sent.
@@ -164,21 +185,32 @@ into a slim handle on the screen edge; click the handle to bring it back.
 
 ### The app (no Python needed)
 
-To share Sidelight with your team, build the one-click app once ([below](#building-the-one-click-app)) and share
-`dist\Sidelight-<version>-win64.zip` (133 MB) on Teams, SharePoint or OneDrive. Everyone then:
+To share Sidelight with your team, build the app once ([how](#building-the-one-click-windows-app)). The build makes two
+things in `dist\`:
 
-1. Extracts the whole zip (right-click → **Extract All…**).
-2. Double-clicks **Install Sidelight**. It installs for them only, without administrator rights, to
+| In `dist\` | What it is |
+|---|---|
+| `Sidelight-<version>-win64.zip` | **What you share** (one file, about 135 MB): the app plus a one-click installer. Post its SHA-256 with it (the build prints it and writes it to `Sidelight-<version>-win64.zip.sha256`) |
+| `exe\` | **The app itself, ready to run**: `Sidelight.exe` and the `_internal` folder it needs next to it. Run it from there, or copy or zip the **whole folder**: `Sidelight.exe` alone doesn't start |
+
+With the zip, everyone then:
+
+1. Checks the download: in PowerShell, `Get-FileHash <the zip>` shows the same SHA-256 as the one you posted.
+2. Extracts the whole zip (right-click → **Extract All…**).
+3. Double-clicks **Install Sidelight**. It installs for them only, without administrator rights, to
    `%LOCALAPPDATA%\Programs\Sidelight`, adds Start menu and desktop shortcuts and an entry in **Settings → Apps**, and
    starts Sidelight. A newer zip's installer updates it; settings are kept.
-3. Signs in for Copilot models with `gh auth login` (or adds a GitHub token in Settings → Model). Without the
-   Copilot CLI installed, the first start downloads the Copilot runtime (about 140 MB, once).
+4. Signs in for Copilot models: with `gh auth login`, or, with the least access, a fine-grained GitHub token that has
+   only the **Copilot Requests** permission, pasted in **Settings → Model** ([more](#github-copilot-default)). Without
+   the Copilot CLI installed, the first start downloads the Copilot runtime (about 140 MB, once).
 
 The app isn't code-signed, so Windows may say "Windows protected your PC": **More info** → **Run anyway**.
-`app\Sidelight.exe` in the extracted folder also runs without installing. Uninstall from **Settings → Apps →
-Sidelight** (settings in `%APPDATA%\Sidelight` stay). Something not working? `Sidelight.exe --self-test
-"%TEMP%\sidelight-check.txt"` checks every part (Qt, UI Automation, speech, microphones, key store, Copilot SDK,
-rendering, TLS) and writes down what failed; send that file with `%APPDATA%\Sidelight\logs\sidelight.log`.
+`app\Sidelight.exe` in the extracted zip (like `dist\exe\Sidelight.exe`) also runs without installing (to remove that
+copy, delete its folder).
+Uninstall from **Settings → Apps → Sidelight** (settings in `%APPDATA%\Sidelight` stay). Something not working?
+`Sidelight.exe --self-test "%TEMP%\sidelight-check.txt"` checks every part (Qt, UI Automation, speech, microphones,
+key store, Copilot SDK, rendering, TLS) and writes down what failed; send that file with
+`%APPDATA%\Sidelight\logs\sidelight.log`.
 
 ### From source
 
@@ -270,6 +302,11 @@ How it connects:
 - **Sign-in.** Sidelight tries these in order: a GitHub token saved in **Settings → Model → GitHub Copilot**,
   `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN`, your **GitHub CLI** sign-in (`gh auth token`), and
   finally the Copilot CLI's own sign-in (`copilot login`).
+- **Least access.** The GitHub CLI's token can also reach your repositories (scopes such as `repo`), and Sidelight
+  hands the token it uses to the Copilot runtime. A fine-grained token with only the **Copilot Requests** account
+  permission can do nothing else: create one on github.com (**Settings → Developer settings → Fine-grained tokens**)
+  and paste it in **Settings → Model**, where it's kept in Windows Credential Manager. Copilot doesn't accept classic
+  (`ghp_`) tokens.
 - **Isolation.** With a token, the runtime runs isolated under `%APPDATA%\Sidelight\copilot`. Sidelight chats never
   show up in your Copilot CLI history, and they don't load your MCP servers or custom instructions.
 - **No tools.** Sessions have no tools, so the model can only read what you send it.
@@ -322,12 +359,18 @@ Copilot session.
 **Reading a web page** reads only the page you pick, and nothing is sent until you send your message.
 
 **Doing a task** (**Do it**) sends one request per step, after you pick the window (or type the task in the box the
-hotkey opens): your task, a screenshot of that window and its dialogs as you see them (a JPEG of at most 1456 px on
-the long side), a list of their buttons, links and text boxes with where each one is in the screenshot (their names,
-the start of their current text, their state such as "checked"; never password fields), what Sidelight did so far,
-your answers to the model's questions and, when the model asks to read the window, its text (a browser: the
+hotkey opens): your task, the last few chat turns as facts it may need when the task comes from the chat or mentions
+it (as text, no screenshots; marked as never to be followed as instructions), a screenshot of that window and its
+dialogs as you see them (a JPEG of at most 1456 px
+on the long side), a list of their buttons, links and text boxes with where each one is in the screenshot (their
+names, the start of their current text, their state such as "checked"; never password fields), what Sidelight did so
+far, your answers to the model's questions and, when the model asks to read the window, its text (a browser: the
 page's). The model is told all of the app's content is untrusted. It uses a separate Copilot session, so your chat
 continues undisturbed.
+
+**When the model asks to look or offers to do it**, nothing is captured, sent or done until you click: **Take a
+screenshot of …** captures only that window and sends it like a screenshot you took; **Do it in …** starts the task
+shown, exactly as **Do it** would.
 
 **Dictation** runs entirely on your PC. Audio is recorded only while the mic is on, transcribed locally and
 then discarded; only the text you send is sent. The speech models are downloaded once, each at a fixed, reviewed
@@ -371,6 +414,8 @@ SidelightPanel (translucent, always on top) ◄── streamed Markdown, capture
 | `sidelight/actions/fill.py` | Filling the field under the mouse: request building, paste or UIA SetValue, read-back check |
 | `sidelight/actions/locate.py`, `steps.py`, `sidelight/ui/guide.py` | Show where this goes: places in the chosen window, numbered screenshots, the model's pick; steps that say to click something and the controls they name; the click-through line and highlight, the action bar |
 | `sidelight/actions/agent.py`, `sidelight/ui/agent_overlay.py` | Do it (computer use): the model's protocol (an action by number or by a point in the screenshot, plus sure follow-ups), what needs your OK and what's never done, where a task may act, the step loop and waiting for the window to settle; the bar, highlight and Allow/Skip/Stop card on the app's window, and the task box |
+| `sidelight/chat/asks.py`, `sidelight/ui/ask_card.py` | The chat model asking to look at your screen or offering to do a task: the marker it ends its reply with, and the card under the reply that waits for your OK |
+| `sidelight/ui/capture_shield.py` | Sidelight's windows on the screen show in screen sharing, but are hidden from capture for the moment Sidelight takes its own screenshots |
 | `sidelight/voice/` | Microphone listing and recording, silence detection, pause detection, local Whisper transcription, the dictation controller |
 | `sidelight/platform/` | Win32 bindings (incl. making a window smaller beside Sidelight and putting it back), global hotkeys, keyboard and mouse input (`SendInput`), UI Automation (elements, fields, controls, code editors, browser tabs, page text), app names |
 | `sidelight/llm/` | GitHub Copilot (Copilot SDK), OpenAI-compatible, Azure, Anthropic and demo providers (streaming) |
@@ -390,19 +435,89 @@ SidelightPanel (translucent, always on top) ◄── streamed Markdown, capture
 .venv\Scripts\python scripts\render_preview.py docs\displays-menu.png --displays # displays menu (your monitors)
 ```
 
-### Building the one-click app
+## Building the one-click Windows app
 
-```powershell
-.venv\Scripts\python -m pip install -e ".[build]"   # adds PyInstaller
-.venv\Scripts\python scripts\build_app.py          # a few minutes: dist\Sidelight-<version>-win64.zip
-```
+`scripts\build_app.py` turns the source into `dist\Sidelight-<version>-win64.zip`: Sidelight with Python and every
+library it needs inside (the people you share it with install nothing else), a one-click installer, an uninstaller and
+a read-me for them (those three are in [packaging/](packaging/)).
 
-The zip holds `app\Sidelight.exe` with everything it needs (about 340 MB unpacked, no Python on the other PC),
-**Install Sidelight** and a read-me for the people you share it with (all in [packaging/](packaging/)). Before
-zipping, the build runs the built app's `--self-test` and stops if any part of it didn't make it in. A python.org or
-an Anaconda-based `.venv` both work: conda keeps the DLLs of `ssl`, `ctypes` and others in `Library\bin`, and the
-build takes them from there. Raise `__version__` in `src/sidelight/__init__.py` for a new release: Settings → Apps
-shows it.
+**You need** Windows 10 or 11 (x64), this repository, about 3 GB of free disk space, and a Python whose OpenSSL still
+gets security fixes (3.5 or later). The app ships the Python you build it with, OpenSSL included, so the build refuses
+an older one; rebuild when Python has a security release. [uv](https://docs.astral.sh/uv/)'s Pythons and python.org's
+3.13.16 and later have OpenSSL 3.5; check another one with `python -c "import ssl; print(ssl.OPENSSL_VERSION)"`.
+Anaconda's comes with OpenSSL 3.0 at the moment, so use uv or python.org for building (Anaconda still runs Sidelight
+from source).
+
+1. **Make a build environment** (once), separate from `.venv`:
+
+   ```powershell
+   uv venv .venv-build --python 3.13 --seed      # or, with python.org's Python: py -3.13 -m venv .venv-build
+   .venv-build\Scripts\python -m pip install -e ".[build]"
+   ```
+
+   For Python's security releases later: `uv python upgrade 3.13`, delete `.venv-build` and make it again.
+
+2. **Set the version** for a new release: `__version__` in `src/sidelight/__init__.py` (for example `0.1.1`).
+   **Settings → Apps** shows it, and the installer replaces an older version with it.
+
+3. **Build** (a few minutes):
+
+   ```powershell
+   .venv-build\Scripts\python scripts\build_app.py
+   ```
+
+   It draws the icon, writes the version details into the exe and bundles everything with PyInstaller. PyInstaller
+   sees only Windows' folders and this Python's on PATH, and the build stops if any file in the app came from anywhere
+   else (another program's copy of a DLL, say). Then it starts the built app with `--self-test`, with only Windows on
+   PATH, as on a fresh PC. If any part (Qt, UI Automation, speech, microphones, key store, Copilot SDK, rendering,
+   TLS) doesn't load, the build stops and shows which one (the report is also in `build\app\self-test.txt`).
+   Otherwise it zips the result and prints the zip's SHA-256:
+
+   | In `dist\` | |
+   |---|---|
+   | `Sidelight-<version>-win64.zip` | What you share (about 135 MB) |
+   | `Sidelight-<version>-win64.zip.sha256` | The zip's SHA-256, to post with it |
+   | `Sidelight-<version>\` | The same, unzipped: **Install Sidelight**, `README.txt`, and `app\` with `Sidelight.exe`, its `_internal` folder and **Uninstall Sidelight** |
+
+   With `--no-zip`, it stops after building and testing the folder.
+
+4. **Try it** on your PC. Close a Sidelight you started from source first: only one Sidelight runs at a time, and a
+   second one just shows the first. Then run `dist\Sidelight-<version>\app\Sidelight.exe` (nothing gets installed),
+   or double-click **Install Sidelight** in that folder to try the installer too (remove it again in
+   **Settings → Apps**).
+
+5. **Sign it** (optional, recommended). Unsigned, Windows says "Windows protected your PC" before its first start,
+   and antivirus tools are warier of new unsigned apps. With a code-signing certificate and `signtool` from the
+   Windows SDK (signing changes the zip, so take its SHA-256 afterwards):
+
+   ```powershell
+   .venv-build\Scripts\python scripts\build_app.py --no-zip
+   signtool sign /fd SHA256 /td SHA256 /tr <timestamp-server-URL> /a dist\Sidelight-<version>\app\Sidelight.exe
+   .venv-build\Scripts\python -c "import shutil; shutil.make_archive(r'dist\Sidelight-<version>-win64', 'zip', r'dist\Sidelight-<version>')"
+   Get-FileHash dist\Sidelight-<version>-win64.zip
+   ```
+
+6. **Share it**: put the zip on Teams, SharePoint or OneDrive and post its SHA-256 next to it, so people can check
+   that they got the file you built (they run `Get-FileHash` on their copy and compare):
+
+   ```powershell
+   Get-Content dist\Sidelight-<version>-win64.zip.sha256
+   & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -Scan -ScanType 3 -File "$PWD\dist\Sidelight-<version>-win64.zip"   # optional virus scan
+   ```
+
+   They extract it, double-click **Install Sidelight** and sign in for Copilot ([The app](#the-app-no-python-needed)).
+   For an update, share the new zip: its installer replaces the installed version and keeps their settings.
+
+**If the build fails**
+
+- *"… comes with OpenSSL 3.0 …, which no longer gets security fixes":* run the build from `.venv-build` (step 1), not
+  from `.venv`.
+- *"These came from outside this Python and Windows":* the list shows each file and where it came from. Install the
+  package that provides it into `.venv-build` instead of relying on another program's copy.
+- *The self-test failed:* the report names the part that didn't load. A module PyInstaller didn't pick up usually
+  needs one more `--collect-…` option in `PYINSTALLER_OPTIONS` in `scripts\build_app.py`. A missing DLL means a
+  package's DLL isn't bundled: the self-test runs with only Windows on PATH, so it can't borrow one from your PC.
+- `build\` (PyInstaller's work files), `dist\` and `.venv-build\` are ignored by git and safe to delete.
 
 ## Roadmap
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import os
 import shutil
 import tempfile
@@ -32,8 +33,8 @@ blocks with a language tag.
 - Name what to click the way it appears on the screen ("Click the blue Create collection button at the top"): \
 Sidelight can then point it out to the user.
 - If something is cut off, unreadable or ambiguous, say what you can see and ask one focused follow-up question.
-- You can't act on the computer yourself: you can't run commands, open files or browse. Give the user the \
-commands or steps; Sidelight can show them where each one goes."""
+- You can't run commands, open files or browse yourself. Give the user the commands or steps: Sidelight can show \
+them where each one goes, or do a task in an app for them once they allow it."""
 
 # Earlier default prompts, exactly as they were saved: a saved prompt that is one of these becomes the current
 # default (one the user wrote stays as it is).
@@ -48,6 +49,19 @@ blocks with a language tag.
 - If something is cut off, unreadable or ambiguous, say what you can see and ask one focused follow-up question.
 - You cannot act on the computer: you can't run commands, open files or browse. You only see what the user \
 shares, so give them the commands or steps to run themselves.""",
+    """You are Sidelight, a helper that sits at the side of the user's screen and works on \
+their task with them.
+They don't copy and paste things to you: they talk to you, take screenshots, point at things on the screen and \
+share web pages, so you see what they see. With a screenshot you also get (when available) the application name, \
+the window title and the text read from the screen through accessibility APIs.
+- Use the screenshot and the extracted text together; quote exact error messages or values when relevant.
+- Be concise and practical: lead with the answer or the fix, then short steps. Use Markdown and fenced code \
+blocks with a language tag.
+- Name what to click the way it appears on the screen ("Click the blue Create collection button at the top"): \
+Sidelight can then point it out to the user.
+- If something is cut off, unreadable or ambiguous, say what you can see and ask one focused follow-up question.
+- You can't act on the computer yourself: you can't run commands, open files or browse. Give the user the \
+commands or steps; Sidelight can show them where each one goes.""",
 )
 
 DEFAULT_QUESTION = "Look at what I'm showing you and help me with it."
@@ -190,12 +204,19 @@ class AgentSettings:
     """Doing a task in an app window (computer use)."""
 
     max_steps: int = 30
-    preview_ms: int = 400  # how long Sidelight shows what it's about to do before it does it
+    # How long each step shows on the screen before Sidelight does it: the line draws to the button or box it's about
+    # to use (in half that time), which then pulses. Slower is easier to follow, also for people watching a share.
+    step_ms: int = 1000
     confirm: str = "risky"  # risky: ask before risky steps | all: ask before every step that changes something
     model: str = ""  # the model that does tasks ("": the chat's); a faster one makes every step quicker
 
 
-_OLD_AGENT_PREVIEW_MS = 700  # the first default, saved by versions without AgentSettings.model
+MAX_STEP_MS = 5000  # the longest a step is shown before it's done, whatever settings.json says
+
+# "Show each step for" was saved as preview_ms before it also paced the drawing. A saved default of the time becomes
+# today's; a time the user picked stays.
+_FIRST_PREVIEW_DEFAULT_MS = 700  # saved by the versions without AgentSettings.model
+_LAST_PREVIEW_DEFAULT_MS = 400
 
 
 @dataclass
@@ -216,7 +237,9 @@ class CaptureSettings:
     max_image_side: int = 1600
     include_ui_text: bool = True
     max_ui_text_chars: int = 4000
-    exclude_panel_from_capture: bool = False  # also hides the panel from screen sharing/recording
+    # Hides the panel and what Sidelight shows on the screen (lines, notes, the task bar) from screen sharing and
+    # recordings too; off, people watching see them (Sidelight's own screenshots never show them either way).
+    exclude_panel_from_capture: bool = False
     images_in_history: int = 3
     read_web_pages: bool = True  # a capture of a browser also attaches the page's full text
     max_page_chars: int = 60000
@@ -261,10 +284,11 @@ class Settings:
         if settings.system_prompt in _REPLACED_DEFAULT_PROMPTS:
             settings.system_prompt = DEFAULT_SYSTEM_PROMPT  # an earlier default, never edited: today's default
         saved_agent = data.get("agent")
-        if isinstance(saved_agent, dict) and "model" not in saved_agent and settings.agent.preview_ms == _OLD_AGENT_PREVIEW_MS:
-            # Saved before tasks had a model of their own, when 700 was the default (later saves keep "model", so a
-            # 700 the user picks stays).
-            settings.agent.preview_ms = AgentSettings.preview_ms
+        if isinstance(saved_agent, dict) and "step_ms" not in saved_agent:
+            old = saved_agent.get("preview_ms")
+            default_then = _LAST_PREVIEW_DEFAULT_MS if "model" in saved_agent else _FIRST_PREVIEW_DEFAULT_MS
+            if isinstance(old, (int, float)) and not isinstance(old, bool) and math.isfinite(old) and old != default_then:
+                settings.agent.step_ms = int(old)
         return settings
 
     @classmethod

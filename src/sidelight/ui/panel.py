@@ -973,7 +973,8 @@ class SidelightPanel(QWidget):
                 last_group = provider_id
                 self._add_model_header(group_title)
             combo.addItem(label, f"{provider_id}::{model}")
-            combo.setItemData(combo.count() - 1, f"{model} · {group_title}", Qt.ItemDataRole.ToolTipRole)
+            # Model ids come from the endpoint: shown as written, never as markup.
+            combo.setItemData(combo.count() - 1, plain_tooltip(f"{model} · {group_title}"), Qt.ItemDataRole.ToolTipRole)
             if (provider_id, model) == current:
                 selected = combo.count() - 1
         if selected < 0:

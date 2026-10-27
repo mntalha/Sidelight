@@ -233,6 +233,7 @@ class FieldInfo:
     editor: bool = False  # a code editor on a web page: its text is read from what it shows, never set directly
     readable: bool = True  # False: a code editor that keeps its text from other apps (VS Code's, see hides_its_text)
     class_name: str = ""  # the app's own name for the kind of element (e.g. "xterm-helper-textarea")
+    in_page: bool = False  # inside a document (a web page's box), not an app's own bar (a browser's address bar)
 
     def label(self) -> str:
         text = " ".join((self.name or self.hint or self.control_type or "field").split())
@@ -314,6 +315,7 @@ class FocusedElement:
     password: bool = False
     multiline: bool = False
     pid: int = 0
+    in_page: bool = False  # inside a document (a web page), not an app's own bar (a browser's address bar)
 
 
 def _safe(fn: Callable[[], T], default: Any = None) -> T | Any:
@@ -464,7 +466,10 @@ class UIAutomationService:
             comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
         except OSError:
             pass  # already initialised for this thread
-        comtypes.client.GetModule("UIAutomationCore.dll")
+        # By full path: a bare name is looked up in the current folder too, and comtypes turns the type library it
+        # finds into Python code and runs it.
+        system32 = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+        comtypes.client.GetModule(os.path.join(system32, "UIAutomationCore.dll"))
         from comtypes.gen import UIAutomationClient
 
         self._mod = UIAutomationClient
@@ -816,6 +821,7 @@ class UIAutomationService:
             editor=editor is not None,
             readable=readable,
             class_name=_safe(lambda: element.CurrentClassName, "") or "",
+            in_page=self._inside_document(element, _safe(lambda: self._uia.GetRootElement())),
         )
 
     def _editor_text(self, editor: Any, element: Any, max_chars: int, budget: float) -> str:
@@ -1358,6 +1364,7 @@ class UIAutomationService:
             password=bool(_safe(lambda: element.CurrentIsPassword, False)),
             multiline=editable and self._multiline(element, self._rect(element)),
             pid=_safe(lambda: element.CurrentProcessId, 0) or 0,
+            in_page=self._inside_document(element, _safe(lambda: self._uia.GetRootElement())),
         )
 
     def _window_text(self, hwnd: int, max_chars: int) -> str:
