@@ -41,7 +41,8 @@ class ChatProvider(ABC):
     @property
     def client(self) -> httpx.Client:
         if self._client is None:
-            self._client = httpx.Client(timeout=DEFAULT_TIMEOUT, follow_redirects=True)
+            # No redirects: they would carry the API key (x-api-key / api-key) and the screenshots to another host.
+            self._client = httpx.Client(timeout=DEFAULT_TIMEOUT, follow_redirects=False)
         return self._client
 
     @abstractmethod
@@ -61,6 +62,12 @@ class ChatProvider(ABC):
 
 def raise_for_response(response: httpx.Response) -> None:
     """Turn an HTTP error (including from a streaming response) into a readable :class:`ProviderError`."""
+    if response.is_redirect:
+        target = response.headers.get("location", "")[:200] or "another address"
+        raise ProviderError(
+            f"HTTP {response.status_code}: the endpoint redirects to {target}. Sidelight doesn't follow redirects "
+            "(your key would go along): put the final address in Settings."
+        )
     if response.status_code < 400:
         return
     try:

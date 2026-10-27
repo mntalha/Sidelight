@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import math
 
 from PySide6.QtCore import QPoint, QSize, Qt, QTimer, QUrl, Signal
@@ -25,6 +26,7 @@ from sidelight.capture.models import ScreenCapture, WebPage
 from sidelight.ui.dialogs import attach_to
 from sidelight.ui.icons import logo_pixmap, set_glyph
 from sidelight.ui.markdown_render import parse_action, render_markdown
+from sidelight.ui.text import plain_tooltip
 from sidelight.ui.theme import PALETTE, document_css
 
 
@@ -51,6 +53,7 @@ class ImagePreview(QDialog):
         image.setPixmap(pixmap)
         layout.addWidget(image)
         meta = QLabel(f"{capture.short_label}   ·   {capture.width} × {capture.height} px")
+        meta.setTextFormat(Qt.TextFormat.PlainText)
         meta.setObjectName("Dim")
         layout.addWidget(meta)
 
@@ -66,7 +69,7 @@ class CaptureThumb(QLabel):
         size = size or QSize(72, 44)
         self.capture = capture
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip(f"{capture.short_label}\n{capture.width} × {capture.height} px — click to preview")
+        self.setToolTip(plain_tooltip(f"{capture.short_label}\n{capture.width} × {capture.height} px — click to preview"))
         pixmap = capture_pixmap(capture)
         dpr = self.devicePixelRatioF() or 1.0
         if fit and not pixmap.isNull():
@@ -238,10 +241,11 @@ class PageBadge(QFrame):
         layout.addWidget(icon)
         label = QLabel()
         label.setObjectName("Dim")
+        label.setTextFormat(Qt.TextFormat.PlainText)
         text = f"{page.title or page.domain} · {page.domain}" if page.domain else (page.title or "Web page")
         label.setText(label.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, 300))
         size = f"{len(page.text):,} characters of page text" + (" (truncated)" if page.truncated else "")
-        self.setToolTip(f"{page.title}\n{page.url}\n{size}")
+        self.setToolTip(plain_tooltip(f"{page.title}\n{page.url}\n{size}"))
         layout.addWidget(label, 1)
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
 
@@ -277,6 +281,7 @@ class MessageWidget(QFrame):
             avatar.setPixmap(logo_pixmap(18))
         header.addWidget(avatar)
         name = QLabel(author)
+        name.setTextFormat(Qt.TextFormat.PlainText)  # model names come from the endpoint
         name.setObjectName("Author")
         header.addWidget(name)
         header.addStretch(1)
@@ -317,6 +322,7 @@ class MessageWidget(QFrame):
         self.body.selection_cleared.connect(self._hide_selection_bar)
         layout.addWidget(self.body)
         self.note = QLabel()
+        self.note.setTextFormat(Qt.TextFormat.PlainText)  # errors quote what the endpoint said
         self.note.setWordWrap(True)
         self.note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.note.setVisible(False)
@@ -416,14 +422,16 @@ class EmptyState(QWidget):
             (hotkeys.get("point"), "show it whatever is under your mouse"),
             (hotkeys.get("toggle"), "show / tuck away this panel"),
         ]
-        lines = [f"{key.format(k)} &nbsp;{what}" for k, what in rows if k]
+        lines = [f"{key.format(html.escape(k))} &nbsp;{what}" for k, what in rows if k]
         lines.append(f"{key.format('Ctrl+V')} &nbsp;paste an image")
         self.tips.setText("<br>".join(lines))
         if is_demo:
+            self.model_hint.setTextFormat(Qt.TextFormat.RichText)
             self.model_hint.setText(
                 f'Offline demo mode. <a href="settings" style="color: {PALETTE.accent};">Connect a model</a>'
             )
         else:
+            self.model_hint.setTextFormat(Qt.TextFormat.PlainText)  # model names come from the endpoint
             self.model_hint.setText(f"Model: {model_label}")
 
 

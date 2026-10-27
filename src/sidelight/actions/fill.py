@@ -64,11 +64,17 @@ VERIFY_ATTEMPTS = 3  # a busy app may take a moment to process the paste
 VERIFY_RETRY_MS = 400
 MODIFIER_WAIT_MS = 2500
 _QUOTES = {'"': '"', "'": "'", "“": "”", "‘": "’", "`": "`", "«": "»"}
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")  # every C0/C1 control but tab and line feed
+
+
+def strip_controls(text: str) -> str:
+    """``text`` without control characters (escape sequences, form feeds, …); line breaks become plain ``\\n``."""
+    return _CONTROL_CHARS.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
 
 
 def clean_suggestion(text: str, multiline: bool) -> str:
     """Strip what models add around an answer (code fences, wrapping quotes); one line for single-line fields."""
-    s = text.strip()
+    s = strip_controls(text).strip()
     fence = re.fullmatch(r"```[\w+-]*[ \t]*\n(.*?)\n?[ \t]*```", s, re.S)
     if fence:
         s = fence.group(1).strip()
@@ -177,7 +183,20 @@ class FillJob:
     paste: Paste | None = None
     insert: bool = False  # add the text at the cursor instead of replacing the field's content
     kind: str = "fill"  # fill (the model's suggestion) | put (text the user chose a place for)
+    reviewing: bool = False  # a web page's field: waiting for the user to approve the suggestion
+    bring_to_front: bool = True  # False: never pull the field's window to the front
     cancel: threading.Event = field(default_factory=threading.Event)
+
+
+@dataclass
+class FillReview:
+    """A suggestion for a box on a web page, shown to the user before it goes in: the page can read whatever is
+    typed into it, and what the model wrote may have been steered by the page itself."""
+
+    target: FieldInfo
+    text: str
+    app: str
+    hwnd: int
 
 
 @dataclass
@@ -202,6 +221,7 @@ class FieldFiller(QObject):
     progress = Signal(str)
     filled = Signal(object)  # FillResult
     failed = Signal(str)
+    review = Signal(object)  # FillReview: show it, then call confirm() to put it in (or cancel())
 
     _inspected = Signal(object, object, object)
     _page_read = Signal(object, object, object)
@@ -254,10 +274,22 @@ class FieldFiller(QObject):
         self._watch(self._uia.inspect_field(x, y), self._inspected, job)
         return True
 
-    def put(self, target: FieldInfo, text: str, *, hwnd: int, app: str, window_title: str, insert: bool) -> bool:
+    def put(
+        self,
+        target: FieldInfo,
+        text: str,
+        *,
+        hwnd: int,
+        app: str,
+        window_title: str,
+        insert: bool,
+        bring_to_front: bool = True,
+    ) -> bool:
         """Put ``text`` the user approved into ``target`` (from the place finder) without asking the model.
 
         With ``insert`` it goes in at the cursor (editors, longer texts); otherwise it becomes the field's content.
+        Without ``bring_to_front`` the field's window is never pulled to the front (a task acting on its own): when it
+        isn't in front, the text is set through UI Automation, without keys.
         """
         if self._job is not None or self._uia is None:
             self.failed.emit("Still filling the previous field…" if self._job is not None else "Filling needs Windows UI Automation.")
@@ -270,7 +302,10 @@ class FieldFiller(QObject):
             return False
         x, y = target.point
         job = FillJob(x, y, "", "", None, "", None, None, hwnd, app, window_title, target=target, insert=insert, kind="put")
-        job.text = text if (insert or target.multiline) else " ".join(text.split())  # single-line fields: one line
+        job.bring_to_front = bring_to_front
+        text = strip_controls(text)
+        # Single-line fields get one line, also when added to: in a terminal's input a line break would run the line.
+        job.text = text if target.multiline else " ".join(text.split())
         if not job.text.strip():
             self.failed.emit("There's no text to put there.")
             return False
@@ -283,6 +318,15 @@ class FieldFiller(QObject):
         if self._job is not None:
             self._job.cancel.set()
             self._job = None
+
+    def confirm(self) -> bool:
+        """The user approved the suggestion under review (:attr:`review`): put it in."""
+        job = self._job
+        if job is None or not job.reviewing:
+            return False
+        job.reviewing = False
+        self._put_suggestion(job)
+        return True
 
     # ---- pipeline -------------------------------------------------------------------------------------------
 
@@ -393,6 +437,16 @@ class FieldFiller(QObject):
             self._job = None
             self.filled.emit(FillResult(job.target, job.text, job.app, "unchanged", True, job.instructions))
             return
+        if is_browser(job.app) or not job.app:
+            # A page can read what goes into its boxes, and its own text may have steered the suggestion (say, to
+            # copy the conversation into the box): nothing goes in until the user has seen it and said yes.
+            job.reviewing = True
+            self.progress.emit(f"Check the suggestion for “{job.target.label()}”, then click Put it here.")
+            self.review.emit(FillReview(job.target, job.text, job.app, job.hwnd))
+            return
+        self._put_suggestion(job)
+
+    def _put_suggestion(self, job: FillJob) -> None:
         self.progress.emit(f"Filling “{job.target.label()}”…")
         self._when_keys_released(job, lambda: self._focus_field(job), 0)
 
@@ -406,6 +460,9 @@ class FieldFiller(QObject):
         then()
 
     def _focus_field(self, job: FillJob) -> None:
+        if not job.bring_to_front and not self._in_front(job):
+            self._on_prepared(job, {"focused": False}, None)  # focusing it could pull it forward: no keys, set the value
+            return
         if job.hwnd and win32.foreground_window() != job.hwnd:
             win32.force_foreground(job.hwnd)
         replace = bool(job.target.value.strip()) and not job.insert
@@ -425,7 +482,11 @@ class FieldFiller(QObject):
             has_content = bool(job.target.value.strip()) or (job.target.editor and job.kind == "put")
             select_all = has_content and not state.get("selected") and not job.insert
             job.paste = self._keyboard.paste(
-                job.text, select_all=select_all, to_end=bool(state.get("to_end")), allowed=lambda: self._in_front(job)
+                job.text,
+                select_all=select_all,
+                to_end=bool(state.get("to_end")),
+                allowed=lambda: self._in_front(job),
+                sandboxed=is_browser(job.app) or not job.app,  # a page: the clipboard only comes back once confirmed
             )
             if job.paste is not None:
                 QTimer.singleShot(VERIFY_DELAY_MS, lambda: self._verify(job, "paste"))
@@ -473,8 +534,10 @@ class FieldFiller(QObject):
             QTimer.singleShot(VERIFY_RETRY_MS, lambda: self._verify(job, method, attempt + 1))
             return
         if method == "paste":
-            if verified or not job.target.readable:
-                job.paste.restore()  # the paste is done (or as done as can be told), so the clipboard can go back
+            if verified:
+                job.paste.restore()  # the paste is done, so the clipboard can go back
+            elif not job.target.readable:
+                job.paste.give_up()  # nothing to read back: as done as can be told (a page keeps the pasted text)
             elif not job.target.editor and (not job.insert or not job.target.value.strip()):
                 self._set_value(job)  # the app ignored the paste (or changed what was pasted)
                 return

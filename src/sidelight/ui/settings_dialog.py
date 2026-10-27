@@ -45,8 +45,13 @@ HOTKEY_LABELS = {
     "point": "Capture what's under the mouse",
     "region": "Take a screenshot (screenshot bar)",
     "fill": "Fill the text field under the mouse",
+    "agent": "Do a task in the window in front",
     "dictate": "Start / stop dictation",
     "toggle": "Show / tuck away the panel",
+}
+CONFIRM_CHOICES = {  # AgentSettings.confirm
+    "risky": "Before risky steps (sending, buying, deleting, …)",
+    "all": "Before every step that changes something",
 }
 MIC_TEST_MS = 20000
 MAKE_ROOM_CHOICES = {  # CaptureSettings.make_room
@@ -120,6 +125,7 @@ class SettingsDialog(QDialog):
         tabs.addTab(self._build_panel_tab(), "Panel")
         tabs.addTab(self._build_capture_tab(), "Capture")
         tabs.addTab(self._build_voice_tab(), "Voice")
+        tabs.addTab(self._build_agent_tab(), "Do it")
         tabs.addTab(self._build_hotkey_tab(), "Hotkeys")
         tabs.addTab(self._build_prompt_tab(), "Instructions")
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
@@ -182,6 +188,7 @@ class SettingsDialog(QDialog):
         actions.addStretch(1)
         form.addRow("", actions)
         self.model_status = QLabel()
+        self.model_status.setTextFormat(Qt.TextFormat.PlainText)  # quotes what the endpoint said
         self.model_status.setWordWrap(True)
         self.model_status.setObjectName("Dim")
         self.model_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -417,6 +424,7 @@ class SettingsDialog(QDialog):
         form.addRow("Language", self.voice_language_combo)
         form.addRow("Microphone", self._build_mic_row(v.device))
         self.mic_note = QLabel("Click Test and speak: the bars move when Sidelight hears you.")
+        self.mic_note.setTextFormat(Qt.TextFormat.PlainText)  # errors name the device
         self.mic_note.setObjectName("Faint")
         self.mic_note.setWordWrap(True)
         form.addRow("", self.mic_note)
@@ -487,6 +495,50 @@ class SettingsDialog(QDialog):
             self.mic_test_button.setChecked(False)
             self.mic_test_button.blockSignals(False)
         self.mic_note.setText("Click Test and speak: the bars move when Sidelight hears you.")
+
+    def _build_agent_tab(self) -> QWidget:
+        a = self._settings.agent
+        page = QWidget()
+        form = QFormLayout(page)
+        intro = QLabel(
+            "Do it: Sidelight does a task for you in one app window, step by step, and shows each step on that window. "
+            "Start it with the Do it button next to Send, or with its hotkey in the app you want it to work in."
+        )
+        intro.setWordWrap(True)
+        form.addRow(intro)
+        self.confirm_combo = QComboBox()
+        for value, label in CONFIRM_CHOICES.items():
+            self.confirm_combo.addItem(label, value)
+        self.confirm_combo.setCurrentIndex(max(0, self.confirm_combo.findData(a.confirm)))
+        form.addRow("Ask me first", self.confirm_combo)
+        self.agent_model_combo = QComboBox()
+        _pid, provider = self._settings.active_provider()
+        chat_model = self._settings.model or (provider.models[0] if provider.models else "")
+        chat_name = provider.model_names.get(chat_model, chat_model)
+        self.agent_model_combo.addItem(f"Same as the chat ({chat_name})" if chat_name else "Same as the chat", "")
+        for model in provider.models:
+            self.agent_model_combo.addItem(provider.model_names.get(model, model), model)
+        if a.model and self.agent_model_combo.findData(a.model) < 0:
+            self.agent_model_combo.addItem(a.model, a.model)  # chosen for another provider: kept as it is
+        self.agent_model_combo.setCurrentIndex(max(0, self.agent_model_combo.findData(a.model)))
+        self.agent_model_combo.setToolTip(
+            "Every step waits for this model's answer: a faster one (e.g. a Sonnet, Haiku or Flash model) makes tasks "
+            "much quicker; the largest models see small details best"
+        )
+        form.addRow("Model", self.agent_model_combo)
+        self.preview_spin = _spin(a.preview_ms, 0, 5000, 100, " ms")
+        self.preview_spin.setToolTip("How long Sidelight shows what it's about to do before it does it")
+        form.addRow("Show each step for", self.preview_spin)
+        self.steps_spin = _spin(a.max_steps, 1, 200, 5, " steps")
+        form.addRow("Stop after", self.steps_spin)
+        note = QLabel(
+            "Esc or Stop ends a task at once. Sidelight never types into password fields, never works in other apps' "
+            "windows or apps running as administrator, and never presses Windows-key shortcuts."
+        )
+        note.setObjectName("Faint")
+        note.setWordWrap(True)
+        form.addRow("", note)
+        return page
 
     def _build_hotkey_tab(self) -> QWidget:
         page = QWidget()
@@ -573,6 +625,10 @@ class SettingsDialog(QDialog):
         s.capture.read_web_pages = self.pages_check.isChecked()
         s.capture.max_page_chars = self.page_chars_spin.value()
         s.capture.make_room = self.room_combo.currentData() or "ask"
+        s.agent.confirm = self.confirm_combo.currentData() or "risky"
+        s.agent.preview_ms = self.preview_spin.value()
+        s.agent.max_steps = self.steps_spin.value()
+        s.agent.model = self.agent_model_combo.currentData() or ""
         s.voice.model = self.voice_model_combo.currentData() or "small"
         s.voice.language = self.voice_language_combo.currentData() or ""
         s.voice.device = self.mic_combo.currentData() or ""

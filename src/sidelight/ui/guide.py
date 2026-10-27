@@ -49,6 +49,7 @@ PULSE_S = 1.4
 TICK_MS = 40
 BAR_WIDTH = 360
 NOTE_MAX_WIDTH = 420
+REVIEW_PREVIEW = (14, 1200)  # lines, characters of a suggestion shown for the user to check
 
 
 def edge_point(rect: Rect, toward: tuple[float, float], margin: float = 0.0) -> tuple[float, float]:
@@ -337,14 +338,16 @@ class GuideBar(QWidget):
         has_next: bool,
         preview: str = "",
         click: bool = False,
+        full_preview: bool = False,
     ) -> None:
-        """``click``: the place is a control to click, so there's nothing to put there or copy."""
+        """``click``: the place is a control to click, so there's nothing to put there or copy. ``full_preview``: show
+        (nearly) all of the text, for a suggestion the user has to check before it goes in."""
         self.title.setText(f"{'Click here' if click else 'Goes here'}: {where}")
         self.why.setText(why)
         self.why.setVisible(bool(why))
         self.hint.setText(hint)
         self.hint.setVisible(bool(hint))
-        self.preview.setText(preview_text(preview))
+        self.preview.setText(preview_text(preview, *REVIEW_PREVIEW) if full_preview else preview_text(preview))
         self.preview.setVisible(bool(preview.strip()) and can_put and not click)
         self.put_button.setVisible(can_put and not click)
         self.next_button.setVisible(has_next)
@@ -361,6 +364,8 @@ def preview_text(text: str, lines: int = 3, chars: int = 180) -> str:
         shown = shown[:chars].rstrip() + " …"
     elif len(rows) > lines:
         shown += "\n…"
+    if len(shown) < len(text.strip()) and (lines, chars) == REVIEW_PREVIEW:
+        shown += f" ({len(text.strip()):,} characters in all)"
     return shown
 
 
@@ -508,11 +513,13 @@ class Guide(QObject):
         has_next: bool = False,
         preview: str = "",
         click: bool = False,
+        full_preview: bool = False,
     ) -> None:
         """Point from ``source()`` (what the user clicked, or None: no line) to ``target`` (physical pixels).
 
-        ``preview`` is the text "Put it here" pastes; the bar shows its start. With ``click`` the target is a control
-        to click: the bar says so, and :attr:`target_clicked` fires once the user has clicked it.
+        ``preview`` is the text "Put it here" pastes; the bar shows its start (nearly all of it with
+        ``full_preview``). With ``click`` the target is a control to click: the bar says so, and
+        :attr:`target_clicked` fires once the user has clicked it.
         """
         self.scene.target = target
         self._source = source
@@ -523,7 +530,14 @@ class Guide(QObject):
         self._button_down = win32.mouse_button_state()[0]  # also forgets clicks from before, e.g. on "Show where"
         self._pressed_on_target = False
         self.bar.set_content(
-            where=where, why=why, hint=hint, can_put=can_put, has_next=has_next, preview=preview, click=click
+            where=where,
+            why=why,
+            hint=hint,
+            can_put=can_put,
+            has_next=has_next,
+            preview=preview,
+            click=click,
+            full_preview=full_preview,
         )
         self._layout()
         self._timer.start()

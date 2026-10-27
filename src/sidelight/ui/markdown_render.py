@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 
 import markdown
+from markdown.treeprocessors import Treeprocessor
 from pygments import highlight
 from pygments.formatters import HtmlFormatter
 from pygments.lexers import TextLexer, get_lexer_by_name
@@ -97,6 +98,15 @@ def split_fences(text: str) -> list[tuple[str, str, str]]:
     return segments
 
 
+class _NoTitles(Treeprocessor):
+    """Drops ``title`` attributes (``[text](url "title")``): Qt shows them as tooltips, which render HTML, so a title
+    the model was talked into writing could name an image on a network share."""
+
+    def run(self, root) -> None:
+        for element in root.iter():
+            element.attrib.pop("title", None)
+
+
 @lru_cache(maxsize=1)
 def _markdown() -> markdown.Markdown:
     md = markdown.Markdown(extensions=["tables", "sane_lists"])
@@ -104,6 +114,7 @@ def _markdown() -> markdown.Markdown:
     for name in ("html", "image_link", "image_reference", "short_image_ref"):
         if name in md.inlinePatterns:
             md.inlinePatterns.deregister(name)
+    md.treeprocessors.register(_NoTitles(md), "no_titles", 0)  # after the inline patterns have made the links
     return md
 
 

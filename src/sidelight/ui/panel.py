@@ -62,6 +62,7 @@ from sidelight.platform import win32
 from sidelight.ui.chat_view import ChatView
 from sidelight.ui.composer import Composer
 from sidelight.ui.icons import glyph_icon, logo_pixmap, refresh_glyphs, set_glyph
+from sidelight.ui.text import plain_tooltip
 from sidelight.ui.theme import PALETTE, QUIT_HOVER_GLYPH
 
 log = logging.getLogger(__name__)
@@ -376,6 +377,7 @@ class RoomBanner(QFrame):
         set_glyph(icon, "snip_window", "accent", 16)
         layout.addWidget(icon)
         self.label = QLabel()
+        self.label.setTextFormat(Qt.TextFormat.PlainText)
         self.label.setWordWrap(True)
         layout.addWidget(self.label, 1)
         self.done = QPushButton("Done, put it back")
@@ -388,7 +390,7 @@ class RoomBanner(QFrame):
 
     def show_for(self, app: str) -> None:
         self.label.setText(f"{app} is smaller while Sidelight shows you where things go.")
-        self.done.setToolTip(f"Finished: put {app} back the way it was")
+        self.done.setToolTip(plain_tooltip(f"Finished: put {app} back the way it was"))
         self.show()
 
 
@@ -409,6 +411,7 @@ class PanelContent(QWidget):
         self.chat = ChatView()
         self.status = QLabel()
         self.status.setObjectName("Status")
+        self.status.setTextFormat(Qt.TextFormat.PlainText)  # quotes page titles and what endpoints said
         self.status.setWordWrap(True)
         self.status.setVisible(False)
         self.room_banner = RoomBanner()
@@ -453,6 +456,7 @@ class SidelightPanel(QWidget):
     placement_changed = Signal()  # screen, edge or follow-the-mouse choice changed (the app saves it)
     page_requested = Signal()
     fill_requested = Signal()
+    agent_requested = Signal(str)  # Do it, with the typed task
     dictate_requested = Signal()
     microphone_chosen = Signal(str)
     voice_settings_requested = Signal()
@@ -511,6 +515,7 @@ class SidelightPanel(QWidget):
         self.composer.stop_requested.connect(self.stop_requested)
         self.composer.page_requested.connect(self.page_requested)
         self.composer.fill_requested.connect(self.fill_requested)
+        self.composer.agent_requested.connect(self.agent_requested)
         self.composer.dictate_requested.connect(self.dictate_requested)
         self.composer.microphone_chosen.connect(self.microphone_chosen)
         self.composer.voice_settings_requested.connect(self.voice_settings_requested)

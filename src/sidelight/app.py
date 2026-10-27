@@ -18,7 +18,8 @@ from PySide6.QtWidgets import QApplication, QDialog, QSystemTrayIcon, QWidget
 from shiboken6 import isValid
 
 from sidelight import __version__
-from sidelight.actions.fill import FieldFiller, FillResult
+from sidelight.actions.agent import AgentRun, ComputerAgent
+from sidelight.actions.fill import FieldFiller, FillResult, FillReview
 from sidelight.actions.locate import LocateResult, Locator
 from sidelight.actions.snippets import request_body
 from sidelight.capture.field_pick import FieldPicker, PickTarget
@@ -39,13 +40,22 @@ from sidelight.platform.hotkeys import HotkeyManager
 from sidelight.platform.input import click_at
 from sidelight.platform.uia import TAB_SWITCH_WAIT_S, BrowserTab, PlaceTarget, UIAutomationService
 from sidelight.single_instance import SingleInstance
+from sidelight.ui.agent_overlay import AgentOverlay, TaskBox
 from sidelight.ui.async_call import run_async
 from sidelight.ui.chat_view import MessageWidget
 from sidelight.ui.dialogs import attach_to, place_beside
 from sidelight.ui.guide import Guide, GuideSource, ProgressNote
 from sidelight.ui.icons import app_icon, write_glyph_file
 from sidelight.ui.panel import SidelightPanel
-from sidelight.ui.pickers import ALL_WINDOWS, ROOM_ALWAYS, ROOM_NO, PagePicker, RoomPicker, WindowPicker
+from sidelight.ui.pickers import (
+    ALL_WINDOWS,
+    ROOM_ALWAYS,
+    ROOM_NO,
+    PagePicker,
+    RoomPicker,
+    TaskWindowPicker,
+    WindowPicker,
+)
 from sidelight.ui.settings_dialog import SettingsDialog
 from sidelight.ui.theme import PALETTE, resolve_theme, set_theme, stylesheet, ui_font
 from sidelight.ui.tray import Tray
@@ -91,6 +101,35 @@ def room_beside(panel: Rect, window: Rect, work: Rect, side: str, gap: int, min_
     return area if area.w >= min_width else None
 
 
+class EscapeStop:
+    """Esc stops a running task: a system-wide hotkey only while one runs, paused while Sidelight presses Esc itself."""
+
+    BINDING = {"stop": "Esc"}
+
+    def __init__(self, hotkeys: HotkeyManager, *, enabled: bool) -> None:
+        self.hotkeys = hotkeys
+        self.enabled = enabled
+        self.active = False
+
+    def start(self) -> bool:
+        """Whether Esc now stops the task (another app may have taken it)."""
+        self.active = True
+        return not self.enabled or not self.hotkeys.start(self.BINDING, allow_bare=True)
+
+    def stop(self) -> None:
+        self.active = False
+        if self.enabled:
+            self.hotkeys.stop()
+
+    def suspend(self) -> None:
+        if self.enabled:
+            self.hotkeys.stop()
+
+    def resume(self) -> None:
+        if self.enabled and self.active:
+            self.hotkeys.start(self.BINDING, allow_bare=True)
+
+
 class SidelightApp(QObject):
     def __init__(
         self,
@@ -119,6 +158,8 @@ class SidelightApp(QObject):
         self.filler = FieldFiller(self.uia, lambda: self.settings.capture, parent=self)
         self.locator = Locator(self.uia, lambda: self.settings.capture, parent=self)
         self.guide = Guide(self)
+        self.review_guide = Guide(self)  # a suggestion for a box on a web page, shown before it goes in
+        self._fill_review: FillReview | None = None
         self.field_picker = FieldPicker(self)
         self._pick_text: str | None = None  # what Fill puts into the box being picked; None: the model writes it
         self._picking = False
@@ -144,6 +185,16 @@ class SidelightApp(QObject):
         self.note = ProgressNote()  # what Show where is doing, on the window it looks at
         self.dictation = Dictation(lambda: self.settings.voice, parent=self)
         self.hotkeys = HotkeyManager(self)
+        # Doing a task (computer use): its own filler for typing, the bar and highlight on the screen, and Esc to stop.
+        self.agent_filler = FieldFiller(self.uia, lambda: self.settings.capture, parent=self)
+        self.agent_overlay = AgentOverlay(self)
+        self.stop_key = EscapeStop(HotkeyManager(self), enabled=enable_hotkeys)
+        self.agent = ComputerAgent(
+            self.uia, self.agent_filler, self.agent_overlay, lambda: self.settings, stop_key=self.stop_key, parent=self
+        )
+        self.task_box = TaskBox()  # the hotkey's "what should Sidelight do here?"
+        self._task_window = 0
+        self._task_picker: TaskWindowPicker | None = None
         self.tray = Tray(app_icon(), self) if enable_tray and QSystemTrayIcon.isSystemTrayAvailable() else None
         self._settings_dialog: SettingsDialog | None = None
         self._assistant: MessageWidget | None = None
@@ -165,6 +216,13 @@ class SidelightApp(QObject):
         p.placement_changed.connect(self._on_placement_changed)
         p.page_requested.connect(self.choose_page)
         p.fill_requested.connect(self.start_fill_pick)
+        p.agent_requested.connect(self.do_it)
+        self.stop_key.hotkeys.activated.connect(
+            lambda _action: self.agent.stop("You pressed Esc"), Qt.ConnectionType.QueuedConnection
+        )
+        self.agent.finished.connect(self._on_agent_finished)
+        self.task_box.submitted.connect(self._on_task_typed)
+        self.task_box.cancelled.connect(self._on_task_box_cancelled)
         self.field_picker.picked.connect(self._on_field_picked)
         self.field_picker.cancelled.connect(self._on_field_pick_cancelled)
         p.dictate_requested.connect(self.toggle_dictation)
@@ -173,6 +231,10 @@ class SidelightApp(QObject):
         self.filler.progress.connect(lambda text: self.panel.show_status(text, timeout_ms=60000))
         self.filler.filled.connect(self._on_filled)
         self.filler.failed.connect(self._on_fill_failed)
+        self.filler.review.connect(self._review_fill)
+        self.review_guide.put_requested.connect(self._confirm_fill)
+        self.review_guide.copy_requested.connect(self._copy_fill_review)
+        self.review_guide.closed.connect(self._cancel_fill_review)
         self.locator.progress.connect(self._on_locate_progress)
         self.locator.found.connect(self._on_located)
         self.locator.failed.connect(self._on_locate_failed)
@@ -222,6 +284,10 @@ class SidelightApp(QObject):
             self.load_copilot_models()  # first run: detect Copilot; otherwise warm up the runtime in the background
 
     def quit(self) -> None:
+        self.agent.stop("Sidelight closed")  # first: nothing more is clicked or typed
+        self.stop_key.stop()
+        self.agent_overlay.close()
+        self.task_box.close()
         self._restore_room()  # never leave a window squeezed beside a panel that's gone
         self.note.close()
         self.hotkeys.stop()
@@ -231,6 +297,7 @@ class SidelightApp(QObject):
         self.filler.cancel()
         self.locator.cancel()
         self.guide.close()
+        self.review_guide.close()
         self.field_picker.cancel()
         self.pointer.shutdown()
         if self.uia is not None:
@@ -310,12 +377,16 @@ class SidelightApp(QObject):
 
     def _on_hotkey(self, action: str) -> None:
         log.debug("hotkey %s", action)
+        if self.agent.busy and action in ("region", "point", "fill"):
+            self.panel.show_status("Sidelight is doing a task. Press Esc to stop it first.", error=True)
+            return
         handlers = {
             "toggle": self.toggle_panel,
             "region": self.capture_region,
             "point": self.capture_point,
             "fill": self.fill_at_cursor,
             "dictate": self.toggle_dictation,
+            "agent": self.agent_hotkey,
         }
         handlers.get(action, lambda: None)()
 
@@ -568,6 +639,9 @@ class SidelightApp(QObject):
 
     def fill_at_cursor(self, at: tuple[int, int] | None = None) -> None:
         """Fill the text field under the mouse with the model's suggestion; typed text in the panel guides it."""
+        if self.agent.busy:
+            self.panel.show_status("Sidelight is doing a task. Press Esc to stop it first.", error=True)
+            return
         if self.filler.busy:
             self.panel.show_status("Still filling the previous field…")
             return
@@ -623,6 +697,9 @@ class SidelightApp(QObject):
     def _begin_field_pick(self, text: str | None, hint: str) -> None:
         if self.uia is None:
             self.panel.show_status("Filling fields needs Windows UI Automation.", error=True)
+            return
+        if self.agent.busy:
+            self.panel.show_status("Sidelight is doing a task. Press Esc to stop it first.", error=True)
             return
         if self.filler.busy:
             self.panel.show_status("Still filling the last field…")
@@ -730,6 +807,173 @@ class SidelightApp(QObject):
         self.panel.expand(activate=False, screen=self._target_screen())
         self.panel.show_status(message, error=True, timeout_ms=10000)
 
+    def _review_fill(self, review: FillReview) -> None:
+        """A suggestion for a box on a web page: the page can read whatever goes in, so the user checks it first."""
+        self._fill_review = review
+        area = review.target.rect or win32.window_rect(review.hwnd)
+        if area is None:  # nowhere to show it: it goes to the chat, for the user to copy
+            self._fill_review = None
+            self.filler.cancel()
+            self._end_fill()
+            note = MessageWidget("assistant", "Sidelight · suggestion")
+            note.set_markdown(
+                f"Here's what I'd put in **{review.target.label()}**. Web pages can read what's typed into them, so "
+                f"copy it in yourself if it looks right:\n\n{code_block(review.text)}",
+                done=True,
+            )
+            self.panel.chat.add_message(note)
+            return
+        self.review_guide.show(
+            area,
+            source=None,
+            where=review.target.label(),
+            why="Web pages can read what's typed into them, so check the suggestion first.",
+            hint="Put it here types it in. Copy puts it on your clipboard instead; × leaves the box as it is.",
+            can_put=True,
+            preview=review.text,
+            full_preview=True,
+        )
+
+    def _confirm_fill(self) -> None:
+        self.review_guide.close()
+        if self._fill_review is not None:
+            self._fill_review = None
+            self.filler.confirm()
+
+    def _copy_fill_review(self) -> None:
+        review, self._fill_review = self._fill_review, None
+        self.review_guide.close()
+        if review is None:
+            return
+        QGuiApplication.clipboard().setText(review.text)
+        self.filler.cancel()
+        self._end_fill()
+        self.panel.show_status("Copied the suggestion: paste it where you like.", timeout_ms=8000)
+
+    def _cancel_fill_review(self) -> None:
+        if self._fill_review is None:
+            return
+        self._fill_review = None
+        self.review_guide.close()
+        self.filler.cancel()
+        self._end_fill()
+        self.panel.show_status("Left the box as it was.", timeout_ms=6000)
+
+    # ---- doing a task (computer use) ----------------------------------------------------------------------------
+
+    def _agent_unavailable(self) -> str | None:
+        """Why Sidelight can't start a task right now; None when it can."""
+        if self.uia is None:
+            return "Doing tasks needs Windows UI Automation."
+        _pid, provider_settings = self.settings.active_provider()
+        if provider_settings.kind == "demo":
+            return "Doing tasks needs a real model. Pick one in the model menu (e.g. GitHub Copilot)."
+        if self.locator.busy or self._locate_pending or self.filler.busy or self._picking:
+            return "Sidelight is still busy with the last thing you asked. Try again in a moment."
+        return None
+
+    def do_it(self, task: str) -> None:
+        """The Do it button: Sidelight asks which window, then does the typed task there. During a task: stop it."""
+        if self.agent.busy:
+            self.agent.stop("You stopped it")
+            return
+        problem = self._agent_unavailable() or ("" if task.strip() else "Type what Sidelight should do, then click Do it.")
+        if problem:
+            self.panel.show_status(problem, error=True)
+            return
+        _pid, provider_settings = self.settings.active_provider()
+        model = self._agent_model(provider_settings)
+        candidates = [w for w in win32.top_level_windows(exclude_pid=os.getpid()) if w.title][:MAX_WINDOW_CHOICES]
+        picker = TaskWindowPicker(candidates, win32.process_name, self.model_label(provider_settings, model), self.panel)
+        picker.chosen.connect(lambda hwnd: self._start_task(task, hwnd, typed_in_panel=True))  # picking is the go-ahead
+        self._task_picker = picker
+        point = QCursor.pos()
+        picker.show_near(QRect(point.x() - 6, point.y() - 6, 12, 12))
+
+    def agent_hotkey(self) -> None:
+        """The Do it hotkey: right on the window in front, Sidelight asks what to do there. During a task: stop it."""
+        if self.agent.busy:
+            self.agent.stop("You pressed the hotkey again")
+            return
+        hwnd = win32.root_of(win32.foreground_window())
+        problem = self._agent_unavailable()
+        if problem is None and (not hwnd or win32.window_pid(hwnd) == os.getpid()):
+            problem = "Click the app Sidelight should work in, then press the hotkey (or type the task here and click Do it)."
+        if problem:
+            self.panel.expand(activate=False, screen=self._target_screen())
+            self.panel.show_status(problem, error=True, timeout_ms=10000)
+            return
+        self._task_window = hwnd
+        self.task_box.open_for_task(win32.window_rect(hwnd), self._app_name(hwnd))
+
+    def _on_task_typed(self, task: str) -> None:
+        hwnd, self._task_window = self._task_window, 0
+        if hwnd:
+            self._start_task(task, hwnd)
+
+    def _on_task_box_cancelled(self) -> None:
+        hwnd, self._task_window = self._task_window, 0
+        if hwnd:
+            win32.bring_to_front(hwnd)  # back to where the user was
+
+    def _agent_model(self, provider_settings: ProviderSettings) -> str:
+        """The model that does tasks: the one chosen in Settings → Do it when this provider has it, else the chat's."""
+        chosen = self.settings.agent.model.strip()
+        if chosen and chosen in provider_settings.models:
+            return chosen
+        return self.settings.model or (provider_settings.models[0] if provider_settings.models else "")
+
+    def _start_task(self, task: str, hwnd: int, *, typed_in_panel: bool = False) -> None:
+        pid, provider_settings = self.settings.active_provider()
+        model = self._agent_model(provider_settings)
+        problem = self._agent_unavailable()
+        if problem is None:
+            try:
+                create_provider(pid, provider_settings, self.secrets).close()  # e.g. no API key: say so now
+            except ProviderError as exc:
+                problem = str(exc)
+        if problem is None:
+            problem = self.agent.start(
+                task,
+                hwnd,
+                provider_factory=lambda: create_provider(pid, provider_settings, self.secrets),
+                model=model,
+                model_label=self.model_label(provider_settings, model),
+            )
+        if problem:
+            self.panel.expand(activate=False, screen=self._target_screen())
+            self.panel.show_status(problem, error=True, timeout_ms=10000)
+            return
+        if typed_in_panel:
+            self.panel.composer.input.clear()
+        self.panel.composer.set_task_running(True)
+        win32.set_capture_excluded(int(self.panel.winId()), True)  # the panel never shows in the task's screenshots
+        self.panel.collapse(restore_focus=False)
+        # Off the screen during the task: its handle at the screen's edge would take clicks meant for the app below it
+        # (the model can't see it: it's kept out of screenshots). The bar on the app's window shows the task instead.
+        self.panel.hide()
+        if not self.stop_key.start():
+            self.agent_overlay.set_note("Esc is taken by another app: stop the task with the Stop button.")
+
+    def _on_agent_finished(self, run: AgentRun) -> None:
+        self.stop_key.stop()
+        self.panel.composer.set_task_running(False)
+        win32.set_capture_excluded(int(self.panel.winId()), self.settings.capture.exclude_panel_from_capture)
+        if not self.panel.isVisible():
+            self.panel.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)  # the app keeps the focus
+            self.panel.show()
+            self.panel.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, False)
+        title = "Done" if run.finished else ("Stopped" if run.stopped else "Couldn't finish")
+        body = f"**{title}** in {app_label(run.app) or 'the app'}: {run.summary}\n\nTask: {run.task}"
+        if run.steps:
+            steps = "\n".join(f"{step.number}. {step.what} — {step.outcome}" for step in run.steps)
+            body += f"\n\nWhat Sidelight did:\n\n{code_block(steps)}"  # names from the app: shown as plain text
+        message = MessageWidget("assistant", "Sidelight · did a task")
+        message.set_markdown(body, done=True)
+        self.panel.chat.add_message(message)
+        self.panel.notify_reply_ready()
+        self.panel.show_status(f"{title}: {run.summary}", error=not (run.finished or run.stopped), timeout_ms=10000)
+
     # ---- showing where something goes ---------------------------------------------------------------------------
 
     def show_where(
@@ -741,6 +985,9 @@ class SidelightApp(QObject):
         ``exact``: ``text`` is what gets pasted (a code block); otherwise it's a whole reply and the model picks the
         part to paste. ``source`` is the widget the user clicked in: the line starts there.
         """
+        if self.agent.busy:
+            self.panel.show_status("Sidelight is doing a task. Press Esc to stop it first.", error=True)
+            return
         if self.locator.busy or self._locate_pending:
             self.panel.show_status("Still looking for where the last one goes…")
             return

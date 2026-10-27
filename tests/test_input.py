@@ -90,10 +90,28 @@ def test_a_paste_can_go_to_the_end_first(clipboard):
     assert [vk for vk, flags in keys if not flags] == [VK_CONTROL, VK_END, VK_CONTROL, VK_V]
 
 
-def test_the_clipboard_comes_back_on_its_own(clipboard, qtbot):
+def test_an_app_gets_the_clipboard_back_on_its_own(clipboard, qtbot):
     board, _ = clipboard
-    Keyboard(restore_fallback_ms=50).paste("x")
+    Keyboard(restore_fallback_ms=50).paste("x", sandboxed=False)
     qtbot.waitUntil(lambda: board.text() == "original", timeout=3000)
+
+
+def test_a_page_that_holds_the_paste_back_never_gets_the_earlier_clipboard(clipboard, qtbot):
+    board, _ = clipboard
+    board.setText("hunter2")  # e.g. a password the user just copied from their password manager
+    pending = Keyboard(restore_fallback_ms=50).paste("Suggested text")  # web pages are sandboxed by default
+    qtbot.wait(300)  # the page still hasn't handled Ctrl+V when Sidelight gives up waiting
+    assert pending.restored and board.text() == "Suggested text"  # a late Ctrl+V pastes the suggestion, nothing else
+    pending.give_up()
+    pending.restore()
+    assert board.text() == "Suggested text"  # given up for good: nothing brings the old content back later
+
+
+def test_a_confirmed_paste_into_a_page_gives_the_clipboard_back(clipboard):
+    board, _ = clipboard
+    pending = Keyboard(restore_fallback_ms=60000).paste("x")
+    pending.restore()  # the field shows the text: the page has handled Ctrl+V
+    assert board.text() == "original"
 
 
 def test_a_newer_copy_is_not_overwritten(clipboard):
@@ -102,6 +120,15 @@ def test_a_newer_copy_is_not_overwritten(clipboard):
     board.setText("copied meanwhile")
     pending.restore()
     assert board.text() == "copied meanwhile"
+
+
+def test_clicks_use_the_primary_button_also_when_the_buttons_are_swapped(monkeypatch):
+    left = (input_module.MOUSEEVENTF_LEFTDOWN, input_module.MOUSEEVENTF_LEFTUP)
+    right = (input_module.MOUSEEVENTF_RIGHTDOWN, input_module.MOUSEEVENTF_RIGHTUP)
+    monkeypatch.setattr(input_module, "_swapped_buttons", lambda: False)
+    assert input_module._button_flags("left") == left and input_module._button_flags("right") == right
+    monkeypatch.setattr(input_module, "_swapped_buttons", lambda: True)  # left-handed mouse settings
+    assert input_module._button_flags("left") == right and input_module._button_flags("right") == left
 
 
 def test_no_paste_when_the_clipboard_cannot_be_put_back_or_set(clipboard, monkeypatch):

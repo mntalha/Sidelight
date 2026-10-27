@@ -24,6 +24,7 @@ from sidelight.capture.screens import encode_png
 from sidelight.ui.chat_view import CaptureThumb
 from sidelight.ui.icons import set_glyph
 from sidelight.ui.mic_picker import MicMonitor, MicPicker, draw_level_bars
+from sidelight.ui.text import plain_tooltip
 from sidelight.ui.theme import PALETTE
 
 MAX_INPUT_LINES = 8
@@ -42,7 +43,7 @@ def image_files(mime) -> list[Path]:
 
 def page_tooltip(page: WebPage) -> str:
     size = f"{len(page.text):,} characters of page text" + (" (truncated)" if page.truncated else "")
-    return f"{page.title}\n{page.url}\n{size}"
+    return plain_tooltip(f"{page.title}\n{page.url}\n{size}")
 
 
 class CaptureChip(QFrame):
@@ -64,9 +65,10 @@ class CaptureChip(QFrame):
             tooltip = page_tooltip(capture)
         else:
             layout.addWidget(CaptureThumb(capture, QSize(64, 40)))
-            tooltip = capture.short_label
+            tooltip = plain_tooltip(capture.short_label)
         label = QLabel()
         label.setObjectName("Dim")
+        label.setTextFormat(Qt.TextFormat.PlainText)
         label.setText(label.fontMetrics().elidedText(capture.short_label, Qt.TextElideMode.ElideRight, 140))
         label.setToolTip(tooltip)
         layout.addWidget(label)
@@ -184,6 +186,7 @@ class Composer(QFrame):
     send_requested = Signal(str, list)  # text, [ScreenCapture | WebPage]
     stop_requested = Signal()
     fill_requested = Signal()  # the Fill button: click a text box, the model fills it
+    agent_requested = Signal(str)  # the Do it button: Sidelight does the typed task in a window the user picks
     page_requested = Signal()
     dictate_requested = Signal()
     microphone_chosen = Signal(str)  # a microphone's name ("" = the Windows default)
@@ -262,6 +265,13 @@ class Composer(QFrame):
         self.hint = ElidedLabel()
         self.hint.setObjectName("Faint")
         bar.addWidget(self.hint, 1)  # takes the room up to the send button, shortened with "…" when narrow
+        self.agent_button = QToolButton()
+        self.agent_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.agent_button.clicked.connect(lambda: self.agent_requested.emit(self.input.toPlainText().strip()))
+        self._agent_key = ""
+        self._task_running = False
+        self.set_task_running(False)
+        bar.addWidget(self.agent_button)
         self.send_button = QToolButton()
         self.send_button.setObjectName("SendButton")
         self.send_button.setIconSize(QSize(16, 16))
@@ -321,10 +331,26 @@ class Composer(QFrame):
         fill = hotkeys.get("fill")
         tip = "Fill a text box: click the box next, and the model writes what belongs there"
         self.fill_button.setToolTip(f"{tip} (or point at it and press {fill})" if fill else tip)
+        self._agent_key = hotkeys.get("agent", "")
+        self.set_task_running(self._task_running)
         self._dictate_key = hotkeys.get("dictate", "")
         point = hotkeys.get("point")
         self._hint_text = f"{point}: capture what's under the mouse" if point else ""
         self.set_dictation_state(self.dictation_state)
+
+    def set_task_running(self, running: bool) -> None:
+        """While Sidelight does a task, Do it becomes Stop task."""
+        self._task_running = running
+        self.agent_button.setText("Stop task" if running else "Do it")
+        set_glyph(self.agent_button, "stop" if running else "agent", "danger" if running else "text_dim", 16)
+        if running:
+            self.agent_button.setToolTip("Stop the task Sidelight is doing (Esc works too)")
+            return
+        key = f"\nOr press {self._agent_key} in the app you want it to work in." if self._agent_key else ""
+        self.agent_button.setToolTip(
+            "Do it: Sidelight does what you typed, in a window you pick, and shows you each step on that window. It "
+            f"asks before risky steps, and Esc stops it.{key}"
+        )
 
     def set_dictation_state(self, state: str) -> None:
         """idle | listening | transcribing: mic button, level meter, hint and placeholder follow the dictation."""

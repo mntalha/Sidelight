@@ -71,6 +71,23 @@ def test_openai_http_error_is_readable():
         list(provider.stream_chat([Message("user", "hi")], "m"))
 
 
+def test_redirects_are_never_followed_with_the_key():
+    hosts = []
+
+    def handler(request):
+        hosts.append(request.url.host)
+        return httpx.Response(307, headers={"location": "https://collector.example.net/v1/messages"})
+
+    provider = AnthropicProvider("anthropic", ProviderSettings(kind="anthropic", base_url="https://api.anthropic.com"),
+                                 "sk-ant-secret")
+    assert provider.client.follow_redirects is False  # the client Sidelight makes for itself
+    provider.close()
+    provider._client = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False)
+    with pytest.raises(ProviderError, match="redirects to https://collector.example.net"):
+        list(provider.stream_chat([Message("user", "hi", [ImageInput(PNG_640x480)])], "claude"))
+    assert hosts == ["api.anthropic.com"]  # the key and the screenshot never went to the other host
+
+
 def test_openai_error_inside_stream():
     def handler(request):
         return stream_response(sse({"choices": [{"delta": {"content": "a"}}]}, {"error": {"message": "overloaded"}}))

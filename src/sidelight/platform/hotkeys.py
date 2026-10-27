@@ -70,8 +70,11 @@ class HotkeyError(ValueError):
     pass
 
 
-def parse_hotkey(text: str) -> tuple[int, int]:
-    """Parse "Ctrl+Alt+Space"-style text (Qt PortableText) into (modifiers, virtual-key code)."""
+def parse_hotkey(text: str, *, allow_bare: bool = False) -> tuple[int, int]:
+    """Parse "Ctrl+Alt+Space"-style text (Qt PortableText) into (modifiers, virtual-key code).
+
+    ``allow_bare`` accepts a key without modifiers (e.g. "Esc"), for a hotkey that only exists for a short while.
+    """
     if not text or not text.strip():
         raise HotkeyError("No shortcut set")
     modifiers, key = 0, None
@@ -97,7 +100,7 @@ def parse_hotkey(text: str) -> tuple[int, int]:
             raise HotkeyError(f"Unknown key '{token}'")
     if key is None:
         raise HotkeyError(f"'{text}' needs a key besides the modifiers")
-    if not modifiers:
+    if not modifiers and not allow_bare:
         raise HotkeyError(f"'{text}' needs at least one modifier (Ctrl, Alt, Shift or Win)")
     return modifiers, key
 
@@ -115,7 +118,7 @@ class HotkeyManager(QObject):
         self._errors: dict[str, str] = {}
         self.registered: dict[str, str] = {}
 
-    def start(self, bindings: dict[str, str]) -> dict[str, str]:
+    def start(self, bindings: dict[str, str], *, allow_bare: bool = False) -> dict[str, str]:
         """(Re)register ``{action: "Ctrl+Alt+X"}``; returns ``{action: error}`` for bindings that failed."""
         self.stop()
         parsed, errors = [], {}
@@ -123,7 +126,7 @@ class HotkeyManager(QObject):
             if not text:
                 continue
             try:
-                parsed.append((action, text, *parse_hotkey(text)))
+                parsed.append((action, text, *parse_hotkey(text, allow_bare=allow_bare)))
             except HotkeyError as exc:
                 errors[action] = str(exc)
         if not IS_WINDOWS or not parsed:

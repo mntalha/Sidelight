@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from sidelight.ui.icons import glyph_pixmap
+from sidelight.ui.text import plain_tooltip
 from sidelight.ui.theme import PALETTE
 
 POPUP_WIDTH = 390
@@ -48,7 +49,7 @@ class ChoiceRow(QAbstractButton):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
-        self.setToolTip(f"{title}\n{detail}" if detail else title)
+        self.setToolTip(plain_tooltip(f"{title}\n{detail}" if detail else title))  # page and window titles
         self.setMinimumHeight(self.sizeHint().height())
 
     def sizeHint(self) -> QSize:
@@ -142,6 +143,7 @@ class PopupList(QWidget):
         layout.setContentsMargins(6, 10, 6, 10)
         layout.setSpacing(2)
         self.title = QLabel(title)
+        self.title.setTextFormat(Qt.TextFormat.PlainText)
         bold = QFont(self.title.font())
         bold.setBold(True)
         self.title.setFont(bold)
@@ -162,10 +164,11 @@ class PopupList(QWidget):
         layout.addWidget(self.scroll)
         self.status = QLabel()
         self.status.setObjectName("Faint")
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         self.status.setContentsMargins(10, 6, 10, 6)
         layout.addWidget(self.status)
-        self.footer = QLabel(footer)
+        self.footer = QLabel(footer)  # rich text (it has links): callers escape what they put in it
         self.footer.setObjectName("Faint")
         self.footer.setWordWrap(True)
         self.footer.setTextFormat(Qt.TextFormat.RichText)

@@ -17,6 +17,15 @@ MODELS = {
     "medium": "Medium · accurate, ~1.5 GB",
     "large-v3-turbo": "Large v3 Turbo · most accurate, ~1.6 GB",
 }
+# Each model is downloaded at this exact commit of its Hugging Face repository (the one faster-whisper's name maps
+# to), so whatever gets pushed to a repository later never reaches Sidelight unreviewed.
+REVISIONS = {
+    "tiny": "d90ca5fe260221311c53c58e660288d3deb8d356",  # Systran/faster-whisper-tiny
+    "base": "ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66",  # Systran/faster-whisper-base
+    "small": "536b0662742c02347bc0e980a01041f333bce120",  # Systran/faster-whisper-small
+    "medium": "08e178d48790749d25932bbc082711ddcfdfbc4f",  # Systran/faster-whisper-medium
+    "large-v3-turbo": "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf",  # mobiuslabsgmbh/faster-whisper-large-v3-turbo
+}
 LANGUAGES = {
     "": "Detect automatically",
     "en": "English",
@@ -42,12 +51,19 @@ def available() -> bool:
     return all(importlib.util.find_spec(name) is not None for name in ("faster_whisper", "sounddevice"))
 
 
+def model_files(model: str, *, local_files_only: bool = False) -> str:
+    """The folder with ``model``'s files at its pinned commit, downloaded the first time it's needed."""
+    if model not in REVISIONS:
+        raise ValueError(f"Unknown speech model '{model}'. Pick one in Settings → Voice.")
+    from faster_whisper.utils import download_model
+
+    return download_model(model, local_files_only=local_files_only, revision=REVISIONS[model])
+
+
 def is_cached(model: str) -> bool:
     """Whether the model is already on disk (otherwise the first use downloads it)."""
     try:
-        from faster_whisper.utils import download_model
-
-        download_model(model, local_files_only=True)
+        model_files(model, local_files_only=True)
         return True
     except Exception:  # noqa: BLE001
         return False
@@ -68,7 +84,7 @@ class WhisperTranscriber:
             from faster_whisper import WhisperModel
 
             log.info("Loading Whisper model %s", model)
-            self._model = WhisperModel(model, device="cpu", compute_type="int8")
+            self._model = WhisperModel(model_files(model), device="cpu", compute_type="int8")
             self._name = model
 
     def transcribe(self, audio: np.ndarray, model: str, language: str = "") -> str:

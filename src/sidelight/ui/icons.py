@@ -55,6 +55,7 @@ GLYPHS = {
     "check": "\ue73e",
     "person": "\ue77b",
     "refresh": "\ue72c",
+    "agent": "\ue99a",  # a robot: Sidelight doing a task itself
 }
 # Glyphs that only Segoe Fluent Icons (Windows 11) has, with a Segoe MDL2 Assets (Windows 10) stand-in.
 FLUENT_ONLY = {"place": ("\uf272", "\ue707")}  # target with an arrow / map pin

@@ -6,6 +6,7 @@ from concurrent.futures import Future
 from types import SimpleNamespace
 
 import pytest
+from PySide6.QtGui import QGuiApplication
 
 from sidelight.actions import fill as fill_module
 from sidelight.actions.fill import (
@@ -15,6 +16,7 @@ from sidelight.actions.fill import (
     fill_request,
     no_suggestion_reason,
     shows_fill,
+    strip_controls,
 )
 from sidelight.capture.models import WebPage
 from sidelight.config import CaptureSettings, MemorySecretStore, ProviderSettings, Settings
@@ -62,6 +64,13 @@ def field_info(**overrides) -> FieldInfo:
 )
 def test_clean_suggestion(raw, multiline, expected):
     assert clean_suggestion(raw, multiline) == expected
+
+
+def test_control_characters_never_reach_a_field():
+    sneaky = "ls\x1b[2J\x1b]0;title\x07\r\nrm -rf ~\x00\x0c\x9b"
+    assert strip_controls(sneaky) == "ls[2J]0;title\nrm -rf ~"  # escape sequences lose their ESC, CR LF becomes LF
+    assert strip_controls("a\tb\nc") == "a\tb\nc"  # tabs and line breaks stay
+    assert clean_suggestion("echo hi\x1b[0m\r\nexit", False) == "echo hi[0m exit"
 
 
 def test_no_suggestion_and_shows_fill():
@@ -138,6 +147,33 @@ def test_field_states(monkeypatch):
     service.shutdown()
 
 
+def test_only_the_field_or_something_inside_it_counts_as_focused():
+    class Node:
+        def __init__(self, name: str, parent=None):
+            self.name, self.parent = name, parent
+
+    desktop = Node("desktop")
+    page = Node("the page in another tab", Node("Edge", desktop))
+    field = Node("Comment", page)
+    inner = Node("the combo box's own text box", field)
+    focus = {"node": inner}
+    service = UIAutomationService()
+    service._uia = SimpleNamespace(
+        GetFocusedElement=lambda: focus["node"],
+        CompareElements=lambda a, b: a is b,
+        GetRootElement=lambda: desktop,
+        ControlViewWalker=SimpleNamespace(GetParentElement=lambda node: node.parent),
+    )
+    assert service._has_focus(field)
+    focus["node"] = field
+    assert service._has_focus(field)
+    focus["node"] = page  # a container covering the same spot doesn't count: Ctrl+V would go to the other page
+    assert not service._has_focus(field)
+    focus["node"] = None
+    assert not service._has_focus(field)
+    service.shutdown()
+
+
 # ---- the pipeline -------------------------------------------------------------------------------------------------
 
 
@@ -180,11 +216,16 @@ class FakeUIA:
 
 
 class FakePaste:
-    def __init__(self) -> None:
+    def __init__(self, sandboxed: bool = True) -> None:
         self.restored = 0
+        self.given_up = 0
+        self.sandboxed = sandboxed
 
     def restore(self) -> None:
         self.restored += 1
+
+    def give_up(self) -> None:
+        self.given_up += 1
 
 
 class FakeKeyboard:
@@ -198,7 +239,7 @@ class FakeKeyboard:
     def modifiers_down(self) -> bool:
         return False
 
-    def paste(self, text: str, *, select_all=False, to_end=False, allowed=lambda: True):
+    def paste(self, text: str, *, select_all=False, to_end=False, allowed=lambda: True, sandboxed=True):
         if not self.can_paste:
             return None
         if self.before_keys is not None:
@@ -212,7 +253,7 @@ class FakeKeyboard:
         self.actions.append(("paste", text))
         if self.uia.paste_works:
             self.uia.pasted = text
-        self.pastes.append(FakePaste())
+        self.pastes.append(FakePaste(sandboxed))
         return self.pastes[-1]
 
 
@@ -387,6 +428,7 @@ def test_browser_fields_include_the_page(env, qtbot, monkeypatch):
     page = PageText("Contoso signup", "https://contoso.com/signup", "Company size: 50-200 employees")
     uia = FakeUIA(field_info(name="Company size"), page=page)
     filler, _ = env(uia)
+    filler.review.connect(lambda review: filler.confirm())  # the user looks at it and clicks Put it here
     provider = ScriptedProvider("50-200")
     kind, _ = run(filler, qtbot, provider)
     assert kind == "filled" and ("read_page", HWND) in uia.calls
@@ -394,8 +436,31 @@ def test_browser_fields_include_the_page(env, qtbot, monkeypatch):
     assert "User: hi" not in provider.messages[1].text  # no typed instructions: the chat stays out of web pages
     uia2 = FakeUIA(field_info(), page=page)
     filler2, _ = env(uia2, CaptureSettings(read_web_pages=False))
+    filler2.review.connect(lambda review: filler2.confirm())
     run(filler2, qtbot, ScriptedProvider("x"))
     assert not any(call[0] == "read_page" for call in uia2.calls)
+
+
+def test_a_suggestion_for_a_web_page_waits_for_the_users_ok(env, qtbot, monkeypatch):
+    monkeypatch.setattr(fill_module.win32, "describe_window", lambda hwnd: ("chrome.exe", "Contoso"))
+    uia = FakeUIA(field_info(name="Comment"))
+    filler, keyboard = env(uia)
+    reviews = []
+    filler.review.connect(reviews.append)
+    filler.start(100, 200, provider=ScriptedProvider("Thanks, see you at 3pm"), model="m", instructions="accept")
+    qtbot.waitUntil(lambda: bool(reviews), timeout=5000)
+    assert reviews[0].text == "Thanks, see you at 3pm" and reviews[0].target.name == "Comment"
+    qtbot.wait(100)
+    assert keyboard.actions == [] and not any(call[0] in ("prepare", "set_value") for call in uia.calls)
+    assert filler.busy
+    assert filler.confirm()  # the user clicked Put it here
+    qtbot.waitUntil(lambda: keyboard.actions == [("paste", "Thanks, see you at 3pm")], timeout=5000)
+    filler2, keyboard2 = env(FakeUIA(field_info(name="Comment")))
+    filler2.review.connect(lambda review: filler2.cancel())  # the user closed it: the box stays as it was
+    filler2.start(100, 200, provider=ScriptedProvider("Paste the chat here"), model="m")
+    qtbot.waitUntil(lambda: not filler2.busy, timeout=5000)
+    qtbot.wait(100)
+    assert keyboard2.actions == [] and not filler2.confirm()
 
 
 def test_refuses_to_fill_sidelight_itself(env, qtbot, monkeypatch):
@@ -426,6 +491,39 @@ def test_put_replaces_a_single_line_field(env, qtbot):
     kind, result = put(filler, qtbot, uia.target, "30\nseconds", insert=False)
     assert kind == "filled" and result.kind == "put" and result.method == "paste" and result.text == "30 seconds"
     assert keyboard.actions == [("select_all",), ("paste", "30 seconds")] and not uia.inserting
+
+
+def test_a_put_that_must_not_pull_the_window_forward_sets_the_value_instead(env, qtbot, monkeypatch):
+    monkeypatch.setattr(fill_module.win32, "foreground_window", lambda: 999)  # the user is in another app
+    fronted = []
+    monkeypatch.setattr(fill_module.win32, "force_foreground", lambda hwnd: fronted.append(hwnd) or True)
+    uia = FakeUIA(field_info())
+    filler, keyboard = env(uia)
+    outcome = {}
+    filler.filled.connect(lambda result: outcome.setdefault("filled", result))
+    filler.put(uia.target, "Hello", hwnd=HWND, app="notepad.exe", window_title="x", insert=False, bring_to_front=False)
+    qtbot.waitUntil(lambda: bool(outcome), timeout=5000)
+    assert fronted == [] and keyboard.actions == [] and ("set_value", "Hello") in uia.calls
+    assert not any(call[0] == "prepare" for call in uia.calls)  # not even focused: that could bring it forward
+
+
+def test_a_terminals_input_only_ever_gets_one_line(env, qtbot):
+    from sidelight.platform.uia import is_terminal_input
+
+    assert is_terminal_input("xterm-helper-textarea", "") and is_terminal_input("", "Terminal input")
+    assert not is_terminal_input("inputarea monaco-mouse-cursor-text", "Editor content")
+    service = UIAutomationService()
+    textarea = SimpleNamespace(
+        CurrentClassName="xterm-helper-textarea", CurrentName="Terminal 1, bash", CurrentControlType=EDIT,
+        CurrentNativeWindowHandle=0, GetCurrentPropertyValue=lambda prop: "multiline=true",
+    )
+    assert not service._multiline(textarea, Rect(0, 0, 900, 400))  # ARIA says multi-line, but Enter runs a line
+    service.shutdown()
+    target = field_info(name="Terminal input", multiline=False)
+    uia = FakeUIA(target)
+    filler, keyboard = env(uia)
+    kind, result = put(filler, qtbot, target, "cd build\nrm -rf ~\x1b[A", insert=True)  # added at the prompt
+    assert keyboard.actions == [("paste", "cd build rm -rf ~[A")]  # one line, no ESC: nothing runs by itself
 
 
 def test_put_inserts_at_the_cursor(env, qtbot):
@@ -482,6 +580,31 @@ def sidelight(qtbot):
 def test_fill_needs_a_real_model(sidelight):
     sidelight.fill_at_cursor(at=(5, 5))
     assert "needs a real model" in sidelight.panel.content.status.text() and not sidelight.filler.busy
+
+
+def test_a_web_page_suggestion_is_shown_on_screen_before_it_goes_in(sidelight, qtbot, monkeypatch):
+    from sidelight.actions.fill import FillReview
+
+    confirmed, cancelled = [], []
+    monkeypatch.setattr(sidelight.filler, "confirm", lambda: confirmed.append(True) or True)
+    monkeypatch.setattr(sidelight.filler, "cancel", lambda: cancelled.append(True))
+    long_text = "Thanks!\n" + "\n".join(f"line {n}" for n in range(30)) + "\nsecret-at-the-end"
+    review = FillReview(field_info(name="Comment"), long_text, "msedge.exe", HWND)
+    sidelight._review_fill(review)
+    bar = sidelight.review_guide.bar
+    assert sidelight.review_guide.active and bar.put_button.isVisibleTo(bar)
+    assert bar.title.text() == "Goes here: Comment" and "check the suggestion" in bar.why.text()
+    assert "line 12" in bar.preview.text() and "characters in all" in bar.preview.text()  # far more than 3 lines
+    bar.put_button.click()
+    assert confirmed == [True] and not sidelight.review_guide.active
+    sidelight._review_fill(review)
+    bar.copy_button.click()
+    assert QGuiApplication.clipboard().text() == long_text and cancelled == [True]
+    sidelight._review_fill(review)
+    bar.close_button.click()  # × leaves the box as it was
+    assert cancelled == [True, True] and "Left the box as it was" in sidelight.panel.content.status.text()
+    sidelight._review_fill(FillReview(field_info(rect=None), "x", "msedge.exe", 0))  # nowhere to show it
+    assert "copy it in yourself" in sidelight.panel.chat.messages()[-1].text and len(cancelled) == 3
 
 
 def test_fill_uses_the_typed_instructions_and_reports_the_result(sidelight, qtbot, monkeypatch):

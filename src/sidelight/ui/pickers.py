@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import html
+
 from sidelight.platform.apps import app_label
 from sidelight.platform.uia import BrowserTab
 from sidelight.platform.win32 import WindowInfo
@@ -67,9 +69,22 @@ class WindowPicker(PopupList):
             "Which window should Sidelight look at?",
             parent,
             footer=f"Sidelight takes a screenshot of the window you pick and sends it, with the text boxes in it, to "
-            f"{model_label}. Nothing is typed until you click Put it here.",
+            f"{html.escape(model_label)}. Nothing is typed until you click Put it here.",
         )
         self.set_rows(window_rows(windows, process_name))
+
+
+class TaskWindowPicker(PopupList):
+    """Which window "Do it" works in; ``chosen(hwnd)``. Picking one is the go-ahead."""
+
+    def __init__(self, windows: list[WindowInfo], process_name, model_label: str, parent=None) -> None:
+        super().__init__(
+            "Which window should Sidelight work in?",
+            parent,
+            footer="Sidelight clicks and types in the window you pick (and that app's dialogs), and shows you each step "
+            f"there. Screenshots of it go to {html.escape(model_label)}. It asks before risky steps; Esc stops it.",
+        )
+        self.set_rows(window_rows(windows, process_name)[:-1])  # one window: never "All my screens"
 
 
 ROOM_ONCE, ROOM_ALWAYS, ROOM_NO = "once", "always", "no"
@@ -96,7 +111,7 @@ class RoomPicker(PopupList):
         super().__init__(
             f"Make {app} smaller?",
             parent,
-            footer=f"Sidelight's panel covers part of {app}, and Sidelight can only point at what it can see.",
+            footer=f"Sidelight's panel covers part of {html.escape(app)}, and Sidelight can only point at what it can see.",
         )
         rows = room_rows(app)
         self.set_rows(rows, focus=rows[0])

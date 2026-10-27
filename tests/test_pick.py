@@ -421,15 +421,18 @@ class PasteKeyboard:
         self.uia, self.works = uia, works
         self.pastes = []
         self.restored = []
+        self.sandboxed = []
 
     def modifiers_down(self):
         return False
 
-    def paste(self, text, *, select_all=False, to_end=False, allowed=lambda: True):
+    def paste(self, text, *, select_all=False, to_end=False, allowed=lambda: True, sandboxed=True):
         self.pastes.append((text, select_all))
+        self.sandboxed.append(sandboxed)
         if self.works:
             self.uia.shows = "1\n" + text
-        return SimpleNamespace(restore=lambda: self.restored.append(text)) if self.works is not None else None
+        done = lambda: self.restored.append(text)  # noqa: E731
+        return SimpleNamespace(restore=done, give_up=done) if self.works is not None else None
 
 
 @pytest.mark.parametrize(("works", "outcome"), [(True, "verified"), (False, "unconfirmed"), (None, "failed")])
@@ -447,6 +450,8 @@ def test_a_code_editor_is_pasted_into_and_never_set_directly(qtbot, monkeypatch,
     filler.put(editor, '{\n  "id": "landsat"\n}', hwnd=9, app="msedge.exe", window_title="GeoCatalog", insert=False)
     qtbot.waitUntil(lambda: bool(result), timeout=5000)
     assert uia.set_values == []  # never SetValue on a code editor's hidden input
+    if outcome != "failed":
+        assert keyboard.sandboxed == [True]  # a page: its clipboard only comes back once the paste is confirmed
     if outcome == "failed":
         assert "Click Copy" in result["failed"]
     else:
@@ -487,6 +492,7 @@ def test_an_editor_that_hides_its_text_is_checked_once_and_cleared_on_shift_clic
     qtbot.waitUntil(lambda: bool(result), timeout=5000)
     assert keyboard.pastes == [("print('hi')", True)]  # replacing: the editor's own Ctrl+A, though its text is unknown
     assert reads == [5] and keyboard.restored == ["print('hi')"]  # no point in asking again; the clipboard goes back
+    assert keyboard.sandboxed == [False]  # an app (unlike a page) could read the clipboard anyway
     assert result["filled"].verified is False and uia.set_values == []
 
 

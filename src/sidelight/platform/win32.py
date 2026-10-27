@@ -28,12 +28,13 @@ LWA_ALPHA = 0x2
 DWMWA_EXTENDED_FRAME_BOUNDS = 9
 DWMWA_CLOAKED = 14
 GA_ROOT = 2
-GW_HWNDNEXT = 2
+GW_HWNDNEXT, GW_OWNER = 2, 4
 SW_SHOWNORMAL, SW_SHOWMAXIMIZED, SW_RESTORE = 1, 3, 9
 SWP_NOZORDER, SWP_NOACTIVATE, SWP_NOOWNERZORDER = 0x0004, 0x0010, 0x0200
 VK_LBUTTON, VK_RBUTTON, SM_SWAPBUTTON = 0x01, 0x02, 23
 MOVED_TOLERANCE_PX = 24  # a window more than this away from where Sidelight put it was moved by the user
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+TOKEN_QUERY, TOKEN_ELEVATION_CLASS = 0x0008, 20
 WDA_NONE = 0x00
 WDA_EXCLUDEFROMCAPTURE = 0x11
 MONITORINFOF_PRIMARY = 0x1
@@ -72,6 +73,7 @@ class SavedWindow:
 if IS_WINDOWS:
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
     dwmapi = ctypes.WinDLL("dwmapi")
     shell32 = ctypes.WinDLL("shell32")
 
@@ -146,6 +148,9 @@ if IS_WINDOWS:
     _sig(kernel32.OpenProcess, wt.HANDLE, wt.DWORD, wt.BOOL, wt.DWORD)
     _sig(kernel32.QueryFullProcessImageNameW, wt.BOOL, wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD))
     _sig(kernel32.CloseHandle, wt.BOOL, wt.HANDLE)
+    _sig(kernel32.GetCurrentProcess, wt.HANDLE)
+    _sig(advapi32.OpenProcessToken, wt.BOOL, wt.HANDLE, wt.DWORD, ctypes.POINTER(wt.HANDLE))
+    _sig(advapi32.GetTokenInformation, wt.BOOL, wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD))
     _sig(dwmapi.DwmGetWindowAttribute, ctypes.c_long, wt.HWND, wt.DWORD, ctypes.c_void_p, wt.DWORD)
     _sig(shell32.SetCurrentProcessExplicitAppUserModelID, ctypes.c_long, wt.LPCWSTR)
 
@@ -487,3 +492,41 @@ def set_capture_excluded(hwnd: int, excluded: bool) -> bool:
 def set_app_user_model_id(app_id: str) -> None:
     if IS_WINDOWS:
         shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
+
+
+def window_owner(hwnd: int) -> int:
+    """The window that owns ``hwnd`` (a dialog's main window), or 0."""
+    if not IS_WINDOWS or not hwnd:
+        return 0
+    return int(user32.GetWindow(hwnd, GW_OWNER) or 0)
+
+
+def _token_elevated(process: int) -> bool | None:
+    token = wt.HANDLE()
+    if not advapi32.OpenProcessToken(process, TOKEN_QUERY, ctypes.byref(token)):
+        return None
+    try:
+        elevated, size = wt.DWORD(), wt.DWORD()
+        if not advapi32.GetTokenInformation(
+            token, TOKEN_ELEVATION_CLASS, ctypes.byref(elevated), ctypes.sizeof(elevated), ctypes.byref(size)
+        ):
+            return None
+        return bool(elevated.value)
+    finally:
+        kernel32.CloseHandle(token)
+
+
+def process_elevated(pid: int) -> bool | None:
+    """Whether process ``pid`` runs as administrator; None when Windows won't say (which an elevated process's
+    token does to a normal one)."""
+    if not IS_WINDOWS or not pid:
+        return None
+    if pid == os.getpid():
+        return _token_elevated(kernel32.GetCurrentProcess())
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return None
+    try:
+        return _token_elevated(handle)
+    finally:
+        kernel32.CloseHandle(handle)

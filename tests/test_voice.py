@@ -7,6 +7,7 @@ from PySide6.QtGui import QTextCursor
 from sidelight.config import VoiceSettings
 from sidelight.ui.composer import PLACEHOLDER, Composer
 from sidelight.voice import dictation as dictation_module
+from sidelight.voice import whisper
 from sidelight.voice.audio import (
     SAMPLE_RATE,
     Microphone,
@@ -29,6 +30,20 @@ def test_resample_and_rms():
     assert abs(rms(out) - rms(tone)) < 0.02  # a 440 Hz tone survives the low-pass filter
     assert resample(tone[:100], SAMPLE_RATE).size == 100 and resample(np.zeros(0), 44100).size == 0
     assert rms(np.zeros(0)) == 0.0 and rms(np.full(10, 0.5)) == pytest.approx(0.5)
+
+
+def test_speech_models_are_downloaded_at_a_pinned_commit(monkeypatch):
+    utils = pytest.importorskip("faster_whisper.utils")
+    assert set(whisper.REVISIONS) == set(whisper.MODELS)
+    assert all(len(sha) == 40 and int(sha, 16) >= 0 for sha in whisper.REVISIONS.values())
+    calls = []
+    monkeypatch.setattr(utils, "download_model", lambda name, **kwargs: calls.append((name, kwargs)) or "C:/models/x")
+    assert whisper.model_files("small") == "C:/models/x"
+    assert calls == [("small", {"local_files_only": False, "revision": whisper.REVISIONS["small"]})]
+    assert whisper.is_cached("base") and calls[-1][1] == {"local_files_only": True, "revision": whisper.REVISIONS["base"]}
+    with pytest.raises(ValueError, match="Unknown speech model"):
+        whisper.model_files("large-v2")  # not pinned: never fetched from whatever the repository holds now
+    assert not whisper.is_cached("large-v2")
 
 
 def feed(gate: SpeechGate, level: float, seconds: float):

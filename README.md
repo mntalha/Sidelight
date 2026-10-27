@@ -9,9 +9,10 @@ see (the screenshot, plus the text behind it read through Windows UI Automation,
 from), so you work on the task together.
 
 It helps back the same way. It **shows you where a suggestion goes** on your screen, with a line to the spot. It
-**points at the button to click** next, and **fills in** a field when you ask. It uses **your GitHub Copilot
-models**, the same ones you pick in VS Code. When you go back to work, the panel slides away into a slim handle on
-the screen edge; click the handle to bring it back.
+**points at the button to click** next, and **fills in** a field when you ask. Or it **does the task for you**,
+step by step, right on the app's window, asking before anything risky; <kbd>Esc</kbd> stops it at once. It uses
+**your GitHub Copilot models**, the same ones you pick in VS Code. When you go back to work, the panel slides away
+into a slim handle on the screen edge; click the handle to bring it back.
 
 ![Sidelight panel (light theme) next to a terminal](docs/preview.png)
 
@@ -49,12 +50,16 @@ the screen edge; click the handle to bring it back.
   are outlined as you move over them). Sidelight reads the field (its label, placeholder, current text and the form
   around it), takes a screenshot with the field outlined, reads the page when it's a browser, and asks the model
   what belongs there. Then it pastes the suggestion into the field and posts what it filled in the chat; press
-  <kbd>Ctrl</kbd>+<kbd>Z</kbd> in the field to undo. To steer it, type instructions in the panel first ("formal, mention
+  <kbd>Ctrl</kbd>+<kbd>Z</kbd> in the field to undo. On a **web page** the suggestion is shown next to the box first, in
+  full, and only goes in when you click **Put it here** (pages can read what's typed into them, and the page's own
+  text may have steered the suggestion); **Copy** or ✕ leave the box as it is. To steer it, type instructions in the panel first ("formal, mention
   the 3 pm slot", "use what we discussed"). The conversation so far is only included when you type instructions,
   so a field can't trick the model into copying your chat into it. Sidelight never fills password, read-only or
   disabled fields, and never sends keys to a window that isn't in front. It only borrows your clipboard when it can
   put it back exactly; with files or Office content on the clipboard, or when the window isn't in front, it sets the
-  field's text through UI Automation instead and shows any text it replaced in the chat.
+  field's text through UI Automation instead and shows any text it replaced in the chat. Your clipboard comes back as
+  soon as the field shows the text; on a web page it only comes back then (a page can't hold the paste back to read
+  what you had copied), so if Sidelight can't confirm the paste there, the pasted text stays on your clipboard.
 - **Put a suggestion into a box.** Click **Fill** on a code block in a reply, or select any text in a reply and click
   **Fill** in the small bar that appears, then click the text box it goes in, in any app or web page. Multi-line
   boxes and code editors get the text where you click; single-line boxes get it as their new content, and
@@ -99,6 +104,38 @@ the screen edge; click the handle to bring it back.
   step in the reply (Sidelight adds the link to every step that says to click something), or select the step and click
   **Show where** in the bar that appears. The bar says **Click here** and there's nothing to paste; once you click the
   highlighted control, the guide goes away.
+- **Do it for me (computer use).** Type a task in the panel ("reply to Dana that 3 pm works", "turn on dark mode in
+  this app") and click **Do it** next to Send, then pick the window. Or press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>A</kbd> in the
+  app you want it to work in and type the task in the box that opens right there. Sidelight then works in that
+  window, step by step: it takes a screenshot of the window, exactly as you see it, and lists its buttons, links and
+  text boxes, numbered, with where each one is. The model picks an action (click, type, press a key, scroll, read the
+  window's text, wait, ask you, or finish), by number, or by pointing at a spot in the screenshot for anything that
+  isn't listed (a line of text, a picture, a map). When it's sure of the next few steps from the same screenshot,
+  such as filling several boxes of a form, it does them in one go. Sidelight does each one, and waits only until the
+  window stops changing before it looks again. You never have to go back to the chat to follow along:
+  - **It shows you what it's doing, on that window.** A small bar at the top says which step it's on ("Step 3 ·
+    Click the "Send" button in Outlook"), and a line and a pulsing ring mark the button, box or spot just before it's
+    used. None of this takes the focus from the app or shows up in the screenshots the model gets, and Sidelight's
+    panel steps out of the way until the task is over.
+  - **It asks first when a step is risky.** Sending or posting, submitting, buying or paying, deleting, installing or
+    running something, changing settings or accounts, closing the window, pressing <kbd>Enter</kbd> anywhere but a
+    search box, pasting your clipboard, typing in a terminal or into a box for payment or identity details, or
+    anything the model itself flags: the bar moves next to that element and shows **Allow**, **Skip** and **Stop**,
+    with the reason. Want to OK every step? **Settings → Do it → Ask me first**.
+  - **You can stop it any time.** Press <kbd>Esc</kbd> (it's taken over for the whole task, so it stops Sidelight
+    rather than reaching the app), click **Stop** on the bar, press the hotkey again or click **Stop task** in the
+    panel. A model answer still on its way is dropped, and nothing more is clicked or typed.
+  - **It stays in that window.** Only the window you picked and the menus, pop-ups and dialogs that app opens for
+    it; in a browser, only the page (never the address bar). If you switch to another app meanwhile, it pauses and
+    waits for you to click **Continue**. It never types into password fields, never works in apps running as
+    administrator, never presses Windows-key, <kbd>Ctrl</kbd>+<kbd>Alt</kbd> or app-switching shortcuts, never types text
+    as key presses, and stops after 30 steps (configurable). It never signs in or enters passwords, payment or
+    identity details for you: it asks you to.
+
+  When it's done (or stopped), the result stays on the bar for a few seconds and the chat gets a summary with every
+  step it took. **Faster tasks:** every step waits for the model's answer, so in **Settings → Do it → Model** you can
+  give tasks a quicker model than the chat's (a Sonnet, Haiku or Flash model, say); the largest models see small
+  details best. The log (`%APPDATA%\Sidelight\logs`) notes how long each step's look and answer took.
 - **Read the web page.** Click the globe button in the input to attach the **full text of a page** open in your
   browser (Edge, Chrome, Firefox, Brave, Opera, Vivaldi, Arc). With more than one page open, Sidelight asks **which
   one** to read, listing the tabs of all your browser windows with the page you're looking at preselected. A tab
@@ -161,10 +198,11 @@ saved), `--collapsed` (start tucked away), `--no-hotkeys`.
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd> | Capture the UI element under the mouse (screenshot + its text) |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>R</kbd> | Open the screenshot bar (press again to cancel) |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd> | Fill the text field under the mouse with the model's suggestion |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>A</kbd> | Do a task in the window in front (press again to stop it) |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>D</kbd> | Start / stop dictation |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd> | Show / focus / tuck away the panel (and bring it to your monitor, see below) |
 | <kbd>Enter</kbd> / <kbd>Shift</kbd>+<kbd>Enter</kbd> | Send / new line |
-| <kbd>Esc</kbd> | Tuck the panel away |
+| <kbd>Esc</kbd> | Tuck the panel away; while Sidelight does a task, stop the task |
 | <kbd>Ctrl</kbd>+<kbd>L</kbd> / <kbd>Ctrl</kbd>+<kbd>,</kbd> | New chat / settings |
 
 In the screenshot bar: <kbd>R</kbd> Rectangle, <kbd>F</kbd> Freeform, <kbd>W</kbd> Window, <kbd>Enter</kbd> Full screen,
@@ -263,8 +301,21 @@ Copilot session.
 
 **Reading a web page** reads only the page you pick, and nothing is sent until you send your message.
 
+**Doing a task** (**Do it**) sends one request per step, after you pick the window (or type the task in the box the
+hotkey opens): your task, a screenshot of that window and its dialogs as you see them (a JPEG of at most 1456 px on
+the long side), a list of their buttons, links and text boxes with where each one is in the screenshot (their names,
+the start of their current text, their state such as "checked"; never password fields), what Sidelight did so far,
+your answers to the model's questions and, when the model asks to read the window, its text (a browser: the
+page's). The model is told all of the app's content is untrusted. It uses a separate Copilot session, so your chat
+continues undisturbed.
+
 **Dictation** runs entirely on your PC. Audio is recorded only while the mic is on, transcribed locally and
-then discarded; only the text you send is sent.
+then discarded; only the text you send is sent. The speech models are downloaded once, each at a fixed, reviewed
+version.
+
+Sidelight never follows HTTP redirects from a model endpoint (they would carry your API key, and your screenshots,
+to another host): put the final address in Settings. Text from apps, web pages and endpoints is always shown as
+plain text, never as HTML.
 
 Settings live in `%APPDATA%\Sidelight\settings.json` and logs in `%APPDATA%\Sidelight\logs`. Sidelight used to be
 called GlanceAI; the first time it starts, it takes over the `%APPDATA%\GlanceAI` folder, so your settings carry over.
@@ -282,6 +333,9 @@ hotkey ─► HotkeyManager (RegisterHotKey thread) ─► SidelightApp
                                                   ├─ Locator ───────► window picker → make it smaller? → text boxes, editors and the controls a step names (UIA)
                                                   │                    → numbered screenshot → model → Guide
                                                   │                    (line + highlight + Put it here → FieldFiller, or "Click here")
+                                                  ├─ ComputerAgent ─► Do it: window picker / task box → each step: elements with positions (UIA) + clean screenshot
+                                                  │                    → model (an action, + a few sure follow-ups) → AgentOverlay (bar + highlight, Allow/Skip/Stop)
+                                                  │                    → click / FieldFiller / keys → wait until the window stops changing
                                                   ├─ Dictation ─────► microphone (sounddevice) → pause detection → Whisper (worker thread)
                                                   ├─ ChatSession ──► provider-neutral messages (+ screen context, page text)
                                                   └─ ChatStreamer ─► provider.stream_chat() on a worker thread
@@ -296,6 +350,7 @@ SidelightPanel (translucent, always on top) ◄── streamed Markdown, capture
 | `sidelight/capture/` | Screenshot bar and per-monitor overlays, point capture, the click-a-text-box overlay, screen geometry (physical ↔ Qt logical pixels), highlight flash |
 | `sidelight/actions/fill.py` | Filling the field under the mouse: request building, paste or UIA SetValue, read-back check |
 | `sidelight/actions/locate.py`, `steps.py`, `sidelight/ui/guide.py` | Show where this goes: places in the chosen window, numbered screenshots, the model's pick; steps that say to click something and the controls they name; the click-through line and highlight, the action bar |
+| `sidelight/actions/agent.py`, `sidelight/ui/agent_overlay.py` | Do it (computer use): the model's protocol (an action by number or by a point in the screenshot, plus sure follow-ups), what needs your OK and what's never done, where a task may act, the step loop and waiting for the window to settle; the bar, highlight and Allow/Skip/Stop card on the app's window, and the task box |
 | `sidelight/voice/` | Microphone listing and recording, silence detection, pause detection, local Whisper transcription, the dictation controller |
 | `sidelight/platform/` | Win32 bindings (incl. making a window smaller beside Sidelight and putting it back), global hotkeys, keyboard and mouse input (`SendInput`), UI Automation (elements, fields, controls, code editors, browser tabs, page text), app names |
 | `sidelight/llm/` | GitHub Copilot (Copilot SDK), OpenAI-compatible, Azure, Anthropic and demo providers (streaming) |
@@ -322,8 +377,7 @@ SidelightPanel (translucent, always on top) ◄── streamed Markdown, capture
   local dictation.
 - **Live point mode.** A hover highlight that shows what will be captured, element-level snapping in the
   screenshot bar, and "expand to parent" on a capture.
-- **Agent actions.** Beyond filling one field: fill a whole form in one go, point at the exact line in an editor where
-  code goes, and let the model propose follow-ups such as "open this file in VS Code" or "run this command", with
-  confirmation.
+- **Agent actions.** More for **Do it**: working across more than one app (with your OK for each switch), opening an
+  app or a web address, and pointing at the exact line in an editor where code goes.
 - OCR fallback for text-only models, conversation history, resizable panel, start with Windows,
   and a packaged installer.

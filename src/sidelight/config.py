@@ -172,6 +172,7 @@ class HotkeySettings:
     point: str = "Ctrl+Alt+P"
     fill: str = "Ctrl+Alt+F"
     dictate: str = "Ctrl+Alt+D"
+    agent: str = "Ctrl+Alt+A"  # do a task in the window in front (press again to stop it)
 
     def bindings(self) -> dict[str, str]:
         return {
@@ -180,7 +181,21 @@ class HotkeySettings:
             "point": self.point,
             "fill": self.fill,
             "dictate": self.dictate,
+            "agent": self.agent,
         }
+
+
+@dataclass
+class AgentSettings:
+    """Doing a task in an app window (computer use)."""
+
+    max_steps: int = 30
+    preview_ms: int = 400  # how long Sidelight shows what it's about to do before it does it
+    confirm: str = "risky"  # risky: ask before risky steps | all: ask before every step that changes something
+    model: str = ""  # the model that does tasks ("": the chat's); a faster one makes every step quicker
+
+
+_OLD_AGENT_PREVIEW_MS = 700  # the first default, saved by versions without AgentSettings.model
 
 
 @dataclass
@@ -218,6 +233,7 @@ class Settings:
     hotkeys: HotkeySettings = field(default_factory=HotkeySettings)
     capture: CaptureSettings = field(default_factory=CaptureSettings)
     voice: VoiceSettings = field(default_factory=VoiceSettings)
+    agent: AgentSettings = field(default_factory=AgentSettings)
 
     def active_provider(self) -> tuple[str, ProviderSettings]:
         if self.provider in self.providers:
@@ -244,6 +260,11 @@ class Settings:
             ollama.models = []  # placeholder list saved by early versions; it made the menu offer models that weren't installed
         if settings.system_prompt in _REPLACED_DEFAULT_PROMPTS:
             settings.system_prompt = DEFAULT_SYSTEM_PROMPT  # an earlier default, never edited: today's default
+        saved_agent = data.get("agent")
+        if isinstance(saved_agent, dict) and "model" not in saved_agent and settings.agent.preview_ms == _OLD_AGENT_PREVIEW_MS:
+            # Saved before tasks had a model of their own, when 700 was the default (later saves keep "model", so a
+            # 700 the user picks stays).
+            settings.agent.preview_ms = AgentSettings.preview_ms
         return settings
 
     @classmethod

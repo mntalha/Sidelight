@@ -1,4 +1,6 @@
 import asyncio
+import os
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -177,10 +179,27 @@ def test_find_cli(monkeypatch, tmp_path):
     exe.write_bytes(b"")
     assert find_cli(f'"{exe}"') == str(exe)
     monkeypatch.delenv("COPILOT_CLI_PATH", raising=False)
-    monkeypatch.setattr(cp.shutil, "which", lambda name: r"C:\bin\copilot.exe" if name == "copilot" else None)
+    monkeypatch.setattr(cp, "find_executable", lambda name: r"C:\bin\copilot.exe" if name == "copilot" else None)
     assert find_cli("") == r"C:\bin\copilot.exe"
     monkeypatch.setenv("COPILOT_CLI_PATH", r"C:\other\copilot.exe")
     assert find_cli("") is None  # the SDK picks COPILOT_CLI_PATH up itself
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows looks in the current folder first")
+def test_programs_are_never_run_from_the_current_folder(monkeypatch, tmp_path):
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    (downloads / "gh.bat").write_text("@echo planted")
+    monkeypatch.chdir(downloads)
+    monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+    monkeypatch.setenv("PATH", os.pathsep.join([".", "tools"]))  # relative entries point into the current folder
+    assert cp.find_executable("gh") is None
+    installed = tmp_path / "GitHub CLI"
+    installed.mkdir()
+    (installed / "gh.exe").write_bytes(b"")
+    monkeypatch.setenv("PATH", os.pathsep.join([".", str(installed)]))
+    assert cp.find_executable("gh") == str(installed / "gh.exe")
+    assert os.environ.get("NoDefaultCurrentDirectoryInExePath") == "1"  # set when sidelight is imported
 
 
 # ---- service ---------------------------------------------------------------------------------------------------

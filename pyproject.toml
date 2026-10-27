@@ -21,6 +21,7 @@ dependencies = [
   "numpy>=1.24",
   "faster-whisper>=1.1",
   "sounddevice>=0.5",
+  "filelock>=4.2.1",  # pulled in by faster-whisper (huggingface_hub); 4.2.0 has known vulnerabilities
 ]
 
 [project.optional-dependencies]

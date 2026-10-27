@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import re
 import sys
 import time
@@ -66,6 +67,8 @@ PAGE_WARMUP_S = 3.0  # Chromium builds its accessibility tree on the first reque
 PAGE_WALK_NODES = 20000
 ES_MULTILINE = 0x0004
 MULTILINE_MIN_HEIGHT = 80  # physical px; taller single-purpose fields are treated as multi-line
+# xterm.js terminals (VS Code's, Cloud Shell, Codespaces, Jupyter) take their input in a hidden text box.
+TERMINAL_INPUT_CLASSES = ("xterm-helper-textarea",)
 NEAREST_FIELD_PX = 160
 MAX_PLACE_WINDOWS = 12
 MAX_PLACE_FIELDS = 60
@@ -84,6 +87,19 @@ REFIND_MAX_PX = 400  # a rebuilt place is looked for this close to where it was
 REFIND_RETRY_S = 5.0  # a place that wasn't found again is looked for at most this often while the guide tracks it
 REFIND_BUDGET_S = 1.5
 UIA_BOUNDING_RECTANGLE_PROPERTY = 30001
+UIA_IS_ENABLED_PROPERTY = 30010
+UIA_CLASS_NAME_PROPERTY = 30012
+UIA_IS_EXPAND_COLLAPSE_PATTERN_AVAILABLE_PROPERTY = 30028
+UIA_IS_SELECTION_ITEM_PATTERN_AVAILABLE_PROPERTY = 30036
+UIA_IS_TOGGLE_PATTERN_AVAILABLE_PROPERTY = 30041
+UIA_EXPAND_COLLAPSE_STATE_PROPERTY = 30070
+UIA_TOGGLE_STATE_PROPERTY = 30086
+# A computer-use step sees the text boxes and these controls: the clickable ones above, plus grid rows. Anything else
+# on show it can still click by its place in the screenshot.
+AGENT_CLICKABLE_TYPES = (*CLICKABLE_TYPES, 50029)
+AGENT_FIELDS = 60
+AGENT_CONTROLS = 250
+AGENT_BUDGET_S = 5.0
 CONTROL_WORDS = {  # how a control is called when Sidelight points at it
     "Button": "button", "SplitButton": "button", "Hyperlink": "link", "TabItem": "tab", "MenuItem": "menu item",
     "CheckBox": "check box", "RadioButton": "option", "ComboBox": "drop-down", "ListItem": "item",
@@ -100,6 +116,31 @@ EDITOR_CLASSES = ("monaco-editor", "ace_editor", "cm-editor", "codemirror")
 EDITOR_INPUT_CLASSES = ("inputarea", "native-edit-context", "ace_text-input", "cm-content")
 MAX_TABS = 80
 TAB_SWITCH_WAIT_S = 6.0  # a sleeping tab reloads when it's selected
+
+
+def is_terminal_input(class_name: str, name: str) -> bool:
+    """A terminal's input box: a line break pasted there runs the line, so it only ever gets one line."""
+    return any(cls in class_name for cls in TERMINAL_INPUT_CLASSES) or name.strip().lower().startswith("terminal input")
+
+
+def _number(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def control_state(kind: int, *, enabled: Any = None, toggle: Any = None, selected: Any = None, expanded: Any = None) -> str:
+    """How a control is set, in words ("checked", "selected, expanded", "disabled"), from what UI Automation reports;
+    anything else (such as its "not supported" marker) says nothing."""
+    states = []
+    if enabled is False:
+        states.append("disabled")
+    if _number(toggle) in (0, 1, 2):
+        words = ("not checked", "checked", "partly checked") if kind == 50002 else ("off", "on", "mixed")
+        states.append(words[toggle])
+    if selected is True:
+        states.append("selected")
+    if _number(expanded) in (0, 1):
+        states.append(("collapsed", "expanded")[expanded])
+    return ", ".join(states)
 
 
 def tidy_text(text: str) -> str:
@@ -191,6 +232,7 @@ class FieldInfo:
     token: int = 0  # handle to the element on the UI Automation thread
     editor: bool = False  # a code editor on a web page: its text is read from what it shows, never set directly
     readable: bool = True  # False: a code editor that keeps its text from other apps (VS Code's, see hides_its_text)
+    class_name: str = ""  # the app's own name for the kind of element (e.g. "xterm-helper-textarea")
 
     def label(self) -> str:
         text = " ".join((self.name or self.hint or self.control_type or "field").split())
@@ -228,6 +270,9 @@ class PlaceTarget:
     token: int = 0  # handle to the element on the UI Automation thread (fields and controls)
     mark: int = 0  # the number shown on the screenshots
     editor: bool = False  # a code editor on a web page
+    class_name: str = ""  # the app's own name for the kind of element (e.g. "xterm-helper-textarea")
+    state: str = ""  # "checked", "selected", "expanded", "disabled", … (controls listed for a task)
+    readable: bool = True  # False: a code editor that keeps its text from other apps (its value isn't its text)
 
     def label(self) -> str:
         app = self.app[:-4] if self.app.lower().endswith(".exe") else self.app
@@ -256,6 +301,19 @@ class PlaceSpec:
     name: str
     rect: Rect
     editor: bool = False
+
+
+@dataclass
+class FocusedElement:
+    """What has the keyboard focus: where a key press goes."""
+
+    name: str
+    control_type: str
+    class_name: str = ""
+    editable: bool = False  # a text box (typing goes into it)
+    password: bool = False
+    multiline: bool = False
+    pid: int = 0
 
 
 def _safe(fn: Callable[[], T], default: Any = None) -> T | Any:
@@ -349,6 +407,18 @@ class UIAutomationService:
         """Where a listed field is now (it may have moved or scrolled); resolves to a Rect, or None when it's gone."""
         return self._executor.submit(self._place_rect, token)
 
+    def click_target(self, token: int, point: tuple[int, int] | None = None) -> Future:
+        """Where a listed element is now, and whether the spot Sidelight clicks (``point``, else its middle) really
+        shows it (no menu, dialog or banner of the page on top, which would take the click instead); resolves to
+        ``(Rect | None, bool)``."""
+        return self._executor.submit(self._click_target, token, point)
+
+    def element_at(self, x: int, y: int, see_through: Collection[int] = ()) -> Future:
+        """The control (or text box) at physical point (x, y), described like a listed one and registered so
+        :meth:`click_target` can check it again; resolves to a :class:`PlaceTarget` or None (also when it's one of
+        Sidelight's own windows). ``see_through``: Sidelight's overlays, never what's at the point."""
+        return self._executor.submit(self._element_at, x, y, frozenset(see_through))
+
     def list_tabs(self, windows: list[tuple[int, str, bool]]) -> Future:
         """The pages open in these browser windows ``(hwnd, app, minimized)``, front window first; resolves to a
         list of :class:`BrowserTab` (a window without a tab strip counts as one page)."""
@@ -358,6 +428,21 @@ class UIAutomationService:
         """Read a page from :meth:`list_tabs`. A background tab is shown while it's read, then the tab that was showing
         is shown again. Resolves to a :class:`PageText` or None."""
         return self._executor.submit(self._read_tab, token, max_chars)
+
+    def list_elements(self, windows: list[int], see_through: Collection[int] = ()) -> Future:
+        """What a computer-use step can act on in ``windows``: their unobscured text boxes (never password fields) and
+        controls (buttons, links, tabs, check boxes, …), in a browser only those on the page. Resolves to a list of
+        :class:`PlaceTarget` (fields first; marks not yet set) that :meth:`place_rect` and :meth:`adopt_place` take.
+        ``see_through`` windows (Sidelight's own overlays) don't hide what's under them."""
+        return self._executor.submit(self._list_elements, list(windows), frozenset(see_through))
+
+    def focused_element(self) -> Future:
+        """What has the keyboard focus; resolves to a :class:`FocusedElement` or None."""
+        return self._executor.submit(self._focused_element)
+
+    def window_text(self, hwnd: int, max_chars: int = 8000) -> Future:
+        """The text in window ``hwnd`` (a browser: its page); resolves to a string."""
+        return self._executor.submit(self._window_text, hwnd, max_chars)
 
     def shutdown(self) -> None:
         self._executor.shutdown(wait=False, cancel_futures=True)
@@ -730,6 +815,7 @@ class UIAutomationService:
             token=self._next_token,
             editor=editor is not None,
             readable=readable,
+            class_name=_safe(lambda: element.CurrentClassName, "") or "",
         )
 
     def _editor_text(self, editor: Any, element: Any, max_chars: int, budget: float) -> str:
@@ -771,6 +857,9 @@ class UIAutomationService:
         return found if found is not None and self._is_editable(found) else None
 
     def _multiline(self, element: Any, rect: Rect | None) -> bool:
+        class_name = _safe(lambda: element.CurrentClassName, "") or ""
+        if is_terminal_input(class_name, _safe(lambda: element.CurrentName, "") or ""):
+            return False  # a line break would run the line
         aria = str(_safe(lambda: element.GetCurrentPropertyValue(UIA_ARIA_PROPERTIES_PROPERTY), "") or "").lower()
         if "multiline=true" in aria:
             return True
@@ -798,15 +887,77 @@ class UIAutomationService:
         return self._descendant_text(container, max_chars, 1.0)
 
     def _has_focus(self, element: Any) -> bool:
+        """Whether ``element``, or something inside it (a combo box's text box, a code editor's input), has the keyboard
+        focus. A focused *container* doesn't count: after a switch to another tab, that tab's page covers the same
+        spot without the field being in it, and Ctrl+A/Ctrl+V would go to the other page."""
         focused = _safe(lambda: self._uia.GetFocusedElement())
-        if focused is None:
-            return False
-        if _safe(lambda: self._uia.CompareElements(focused, element), False):
-            return True
-        inner, outer = self._rect(focused), self._rect(element)
-        if inner is None or outer is None:
-            return False
-        return outer.intersected(inner) == inner or inner.intersected(outer) == outer
+        return focused is not None and self._within(focused, element)
+
+    def _within(self, inner: Any, outer: Any) -> bool:
+        """Whether ``inner`` is ``outer`` or inside it."""
+        uia = self._uia
+        walker = uia.ControlViewWalker
+        root = _safe(lambda: uia.GetRootElement())
+        current = inner
+        for _ in range(32):
+            if _safe(lambda current=current: uia.CompareElements(current, outer), False):
+                return True
+            parent = _safe(lambda current=current: walker.GetParentElement(current))
+            if not parent or (root is not None and _safe(lambda parent=parent: uia.CompareElements(parent, root), True)):
+                return False
+            current = parent
+        return False
+
+    def _click_target(self, token: int, point: tuple[int, int] | None = None) -> tuple[Rect | None, bool]:
+        rect = self._place_rect(token)
+        element = self._place_editors.get(token) or self._places.get(token)
+        if rect is None or element is None:
+            return None, False
+        x, y = point if point is not None else rect.center
+        hit = _safe(lambda: self._uia.ElementFromPoint(self._mod.tagPOINT(x, y)))
+        # The element itself or something inside it; or, with coarse hit-testing, a container it's in. A menu or
+        # dialog drawn on top is neither.
+        return rect, hit is not None and (self._within(hit, element) or self._within(element, hit))
+
+    def _element_at(self, x: int, y: int, see_through: frozenset[int] = frozenset()) -> PlaceTarget | None:
+        uia = self._uia
+        leaf = _safe(lambda: uia.ElementFromPoint(self._mod.tagPOINT(x, y)))
+        if leaf is None or _safe(lambda: leaf.CurrentProcessId, 0) == os.getpid():
+            return None
+        walker = uia.ControlViewWalker
+        element, current = leaf, leaf
+        for _ in range(6):  # the control the point is on: the words of a link are part of the link
+            kind = _safe(lambda current=current: current.CurrentControlType, 0)
+            if kind in AGENT_CLICKABLE_TYPES or self._field_state(current) == "editable":
+                element = current
+                break
+            parent = _safe(lambda current=current: walker.GetParentElement(current))
+            if not parent:
+                break
+            current = parent
+        kind = _safe(lambda: element.CurrentControlType, 0) or 0
+        editable = self._field_state(element) == "editable"
+        hwnd = win32.root_window_at(x, y, see_through)
+        app = win32.process_name(win32.window_pid(hwnd))
+        rect = self._rect(element) or Rect(x - 14, y - 14, 28, 28)
+        name = " ".join(self._place_name(element).split())[:200]
+        value = self._value(element)[:300] if kind == 50005 else ""  # a link's address
+        self._next_token += 1
+        token = self._next_token
+        self._places[token] = element
+        self._place_specs[token] = PlaceSpec(hwnd, app, "field" if editable else "control", kind, name, rect)
+        return PlaceTarget(
+            "field" if editable else "control",
+            CONTROL_TYPES.get(kind, "Element"),
+            name,
+            rect,
+            hwnd,
+            app,
+            win32.window_title(hwnd),
+            value=value,
+            token=token,
+            class_name=_safe(lambda: element.CurrentClassName, "") or "",
+        )
 
     def _prepare_fill(self, token: int, select_all: bool, insert: bool = False) -> dict[str, bool]:
         element = self._fields.get(token)
@@ -977,8 +1128,10 @@ class UIAutomationService:
                 if editor is not None:
                     self._place_editors[token] = editor
                 self._place_specs[token] = PlaceSpec(window.hwnd, app, "field", kind, name, rect, editor is not None)
+            readable = True
             if editor is not None:
-                if register and not hides_its_text(name):  # what's in it, unless it keeps that to itself
+                readable = not hides_its_text(name)
+                if register and readable:  # what's in it, unless it keeps that to itself
                     value = " ".join(self._editor_text(editor, element, 400, 0.3).split())[:80]
                 name = editor_name(name)
                 control_type = "Code editor"
@@ -1001,6 +1154,8 @@ class UIAutomationService:
                     and bool(_safe(lambda element=element: uia.CompareElements(focused, element), False)),
                     token=token,
                     editor=editor is not None,
+                    class_name=_safe(lambda element=element: element.CurrentClassName, "") or "",
+                    readable=readable,
                 )
             )
         return places
@@ -1074,6 +1229,144 @@ class UIAutomationService:
                 )
             )
         return places
+
+    # ---- what a computer-use step can act on ---------------------------------------------------------------------
+
+    def _list_elements(self, windows: list[int], see_through: frozenset[int]) -> list[PlaceTarget]:
+        self._places.clear()
+        self._place_editors.clear()
+        self._place_specs.clear()
+        self._refind_failed.clear()
+        wanted = set(windows)
+        found = [w for w in win32.top_level_windows() if w.hwnd in wanted]  # the one in front first
+        condition = self._editable_condition()
+        focused = _safe(lambda: self._uia.GetFocusedElement())
+        deadline = time.monotonic() + AGENT_BUDGET_S
+        fields: list[PlaceTarget] = []
+        controls: list[PlaceTarget] = []
+        for window in found:
+            if time.monotonic() >= deadline:
+                break
+            app = win32.process_name(window.pid)
+            root = self._window_root(window.hwnd, app)
+            if root is None and is_browser(app):  # a browser's pop-up (a menu, a drop-down list) has no page in it
+                root = _safe(lambda window=window: self._uia.ElementFromHandle(window.hwnd))
+            if root is None:
+                continue
+            fields += self._window_places(
+                window, app, root, condition, focused, AGENT_FIELDS - len(fields), deadline, see_through
+            )
+            taken = [place.rect for place in fields]
+            controls += self._agent_controls(
+                window, app, root, AGENT_CONTROLS - len(controls), deadline, see_through, taken
+            )
+        return fields + controls
+
+    def _agent_controls(
+        self,
+        window: win32.WindowInfo,
+        app: str,
+        root: Any,
+        limit: int,
+        deadline: float,
+        see_through: frozenset[int],
+        taken: list[Rect],
+    ) -> list[PlaceTarget]:
+        """The controls on show in a window, in the order the app lists them, with their state."""
+        if limit <= 0:
+            return []
+        uia = self._uia
+        request = uia.CreateCacheRequest()
+        for prop in (
+            UIA_NAME_PROPERTY, UIA_CONTROL_TYPE_PROPERTY, UIA_BOUNDING_RECTANGLE_PROPERTY, UIA_CLASS_NAME_PROPERTY,
+            UIA_IS_ENABLED_PROPERTY, UIA_VALUE_PROPERTY, UIA_TOGGLE_STATE_PROPERTY,
+            UIA_SELECTION_ITEM_IS_SELECTED_PROPERTY, UIA_EXPAND_COLLAPSE_STATE_PROPERTY,
+            UIA_IS_TOGGLE_PATTERN_AVAILABLE_PROPERTY, UIA_IS_SELECTION_ITEM_PATTERN_AVAILABLE_PROPERTY,
+            UIA_IS_EXPAND_COLLAPSE_PATTERN_AVAILABLE_PROPERTY,
+        ):
+            request.AddProperty(prop)
+        condition = self._clickable_condition(AGENT_CLICKABLE_TYPES)
+        found = _safe(lambda: root.FindAllBuildCache(TREE_SCOPE_DESCENDANTS, condition, request))
+        count = min((_safe(lambda: found.Length, 0) or 0) if found else 0, CONTROLS_SCAN_LIMIT)
+        places: list[PlaceTarget] = []
+        for index in range(count):
+            if len(places) >= limit or time.monotonic() > deadline:
+                break
+            element = _safe(lambda index=index: found.GetElement(index))
+            if element is None:
+                continue
+            r = _safe(lambda element=element: element.CachedBoundingRectangle)
+            if r is None or r.right - r.left < 6 or r.bottom - r.top < 6:
+                continue
+            rect = Rect.from_ltrb(r.left, r.top, r.right, r.bottom)
+            if any(rect == other for other in taken):
+                continue  # a field's own box
+            if win32.root_window_at(*rect.center, see_through) != window.hwnd:
+                continue  # covered by another window
+            name = " ".join((_safe(lambda element=element: element.CachedName, "") or "").split())
+            if any(name == place.name and rect.intersected(place.rect) in (rect, place.rect) for place in places):
+                continue  # the same control twice (a link inside a list item)
+            kind = _safe(lambda element=element: element.CachedControlType, 0) or 0
+
+            def cached(prop: int, element: Any = element) -> Any:
+                return _safe(lambda: element.GetCachedPropertyValue(prop))
+
+            def supports(pattern_available: int, prop: int) -> Any:
+                # Chromium answers every control's toggle state ("mixed" for a plain button): only ask controls that
+                # really have the pattern.
+                return cached(prop) if cached(pattern_available) is True else None
+
+            value = cached(UIA_VALUE_PROPERTY)
+            value = " ".join(value.split())[:120] if isinstance(value, str) and kind in (50003, 50005) else ""
+            class_name = cached(UIA_CLASS_NAME_PROPERTY)
+            token = self._register_place(element, PlaceSpec(window.hwnd, app, "control", kind, name, rect))
+            places.append(
+                PlaceTarget(
+                    "control", CONTROL_TYPES.get(kind, "Button"), name, rect, window.hwnd, app, window.title,
+                    value=value, token=token, class_name=class_name if isinstance(class_name, str) else "",
+                    state=control_state(
+                        kind,
+                        enabled=cached(UIA_IS_ENABLED_PROPERTY),
+                        toggle=supports(UIA_IS_TOGGLE_PATTERN_AVAILABLE_PROPERTY, UIA_TOGGLE_STATE_PROPERTY),
+                        selected=supports(
+                            UIA_IS_SELECTION_ITEM_PATTERN_AVAILABLE_PROPERTY, UIA_SELECTION_ITEM_IS_SELECTED_PROPERTY
+                        ),
+                        expanded=supports(
+                            UIA_IS_EXPAND_COLLAPSE_PATTERN_AVAILABLE_PROPERTY, UIA_EXPAND_COLLAPSE_STATE_PROPERTY
+                        ),
+                    ),
+                )
+            )
+        return places
+
+    def _register_place(self, element: Any, spec: PlaceSpec) -> int:
+        self._next_token += 1
+        self._places[self._next_token] = element
+        self._place_specs[self._next_token] = spec
+        return self._next_token
+
+    def _focused_element(self) -> FocusedElement | None:
+        element = _safe(lambda: self._uia.GetFocusedElement())
+        if element is None:
+            return None
+        editable = self._field_state(element) == "editable"
+        return FocusedElement(
+            name=" ".join((_safe(lambda: element.CurrentName, "") or "").split())[:200],
+            control_type=CONTROL_TYPES.get(_safe(lambda: element.CurrentControlType, 0), "Element"),
+            class_name=_safe(lambda: element.CurrentClassName, "") or "",
+            editable=editable,
+            password=bool(_safe(lambda: element.CurrentIsPassword, False)),
+            multiline=editable and self._multiline(element, self._rect(element)),
+            pid=_safe(lambda: element.CurrentProcessId, 0) or 0,
+        )
+
+    def _window_text(self, hwnd: int, max_chars: int) -> str:
+        if is_browser(win32.process_name(win32.window_pid(hwnd))):
+            page = self._read_page(hwnd, max_chars)
+            if page is not None:
+                return page.text
+        root = _safe(lambda: self._uia.ElementFromHandle(hwnd))
+        return tidy_text(self._visible_text(root, max_chars, 2.0))[:max_chars] if root is not None else ""
 
     @staticmethod
     def _find_all(root: Any, condition: Any, *, retry: bool = False) -> Any:

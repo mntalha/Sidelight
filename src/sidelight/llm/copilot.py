@@ -66,8 +66,28 @@ def default_model(models: list[CopilotModel]) -> str:
     return "auto" if "auto" in ids else (ids[0] if ids else "")
 
 
+def find_executable(name: str) -> str | None:
+    """``name`` (e.g. "gh") in a folder on PATH, like ``shutil.which`` but never in the current folder: Windows looks
+    there first, so a ``gh.bat`` in a downloaded folder Sidelight was started from would run. Relative PATH entries
+    (".") point into the current folder too, so they're skipped as well."""
+    if not sys.platform.startswith("win"):
+        return shutil.which(name)
+    extensions = [""] if os.path.splitext(name)[1] else [
+        ext for ext in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep) if ext
+    ]
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        folder = folder.strip().strip('"')
+        if not folder or not os.path.isabs(folder):
+            continue
+        for ext in extensions:
+            candidate = os.path.join(folder, name + ext.lower())
+            if os.path.isfile(candidate):
+                return candidate
+    return None
+
+
 def gh_cli_token() -> str | None:
-    exe = shutil.which("gh")
+    exe = find_executable("gh")
     if not exe:
         return None
     try:
@@ -106,7 +126,7 @@ def find_cli(custom: str) -> str | None:
         return custom
     if os.environ.get("COPILOT_CLI_PATH"):
         return None
-    return shutil.which("copilot")
+    return find_executable("copilot")
 
 
 def fingerprint(message: Message) -> str:

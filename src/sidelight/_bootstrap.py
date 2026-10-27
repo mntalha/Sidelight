@@ -9,6 +9,18 @@ import sys
 _done = False
 
 
+def harden_process() -> None:
+    """Never run a program from the current folder by accident.
+
+    Windows looks for a program in the current folder before PATH, so ``gh`` or ``copilot`` could resolve to a
+    ``gh.bat`` planted in whatever folder Sidelight was started from. This variable makes CreateProcess (and
+    ``shutil.which`` from Python 3.12) skip it; Sidelight's own lookups skip it on every Python
+    (:func:`sidelight.llm.copilot.find_executable`).
+    """
+    if sys.platform == "win32":
+        os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
+
+
 def prepare_qt_runtime() -> None:
     """Make PySide6 importable from conda-based Pythons on Windows.
 
