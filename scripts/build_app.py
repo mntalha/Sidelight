@@ -1,33 +1,47 @@
-"""Build the one-click Windows app: dist/Sidelight-<version>-win64.zip.
+"""Build the Windows app: dist/exe (ready to run) and dist/Sidelight-<version>-win64.zip (to share).
 
-    .venv\\Scripts\\python -m pip install -e ".[build]"
-    .venv\\Scripts\\python scripts\\build_app.py
+    uv venv .venv-build --python 3.13 --seed
+    .venv-build\\Scripts\\python -m pip install -e ".[build]"
+    .venv-build\\Scripts\\python scripts\\build_app.py
 
-The zip holds the app (app\\Sidelight.exe and everything it needs: no Python required), "Install Sidelight" (copies
+dist\\exe is the app itself: Sidelight.exe and the _internal folder it needs next to it (no Python required), with a
+README. Run it from there, or copy the whole folder. The zip holds the same app (in app\\), "Install Sidelight" (copies
 it to %LOCALAPPDATA%\\Programs\\Sidelight, adds Start menu and desktop shortcuts and an entry in Settings > Apps, then
-starts it) and a README for the people you share it with. Before zipping, the build runs the app's self-test
-(``Sidelight.exe --self-test``) and stops if any part of it doesn't load.
+starts it) and a README for the people you share it with.
+
+The app ships the Python it's built with, so the build refuses a Python whose OpenSSL no longer gets security fixes.
+PyInstaller sees only Windows' folders and this Python's on PATH, and the build stops if any file in the app came from
+anywhere else (another program's copy of a DLL, say). Before zipping, it runs the built app's self-test
+(``Sidelight.exe --self-test``) with only Windows on PATH, as on a fresh PC, and stops if any part doesn't load. Next
+to the zip it writes the zip's SHA-256, to share with it.
 """
 
 from __future__ import annotations
 
 import argparse
+import ast
+import hashlib
 import os
 import re
 import shutil
+import ssl
 import struct
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 PACKAGING = ROOT / "packaging"
 DIST = ROOT / "dist"
+EXE_DIR = DIST / "exe"  # the app, ready to run: Sidelight.exe with everything it needs next to it
 WORK = ROOT / "build" / "app"
 ICON_SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 NEXT_TO_INSTALLER = ("install.ps1", "Install Sidelight.cmd", "README.txt")
 IN_THE_APP = ("uninstall.ps1", "Uninstall Sidelight.cmd")  # installed with the app, so it can remove itself
+EXE_README = "README-exe.txt"  # becomes README.txt in dist\exe
+MIN_OPENSSL = (3, 5)  # the oldest OpenSSL series that still gets security fixes (3.5 is supported until April 2030)
 
 PYINSTALLER_OPTIONS = [
     "--noconfirm",
@@ -48,6 +62,7 @@ PYINSTALLER_OPTIONS = [
     "--exclude-module", "tkinter",
     "--exclude-module", "pytest",
     "--exclude-module", "pytestqt",
+    "--exclude-module", "sitecustomize",  # SITECUSTOMIZE is for the build only
 ]
 
 # PyInstaller and its helper processes import PySide6 to work out what to collect, so they need the app's own fix for
@@ -63,7 +78,28 @@ def version() -> str:
     match = re.search(r'^__version__ = "([^"]+)"', text, re.MULTILINE)
     if match is None:
         raise SystemExit("No __version__ in src/sidelight/__init__.py")
+    if not re.fullmatch(r"\d+(\.\d+){1,3}", match.group(1)):  # it becomes part of folder and file names
+        raise SystemExit(f'__version__ = "{match.group(1)}" in src/sidelight/__init__.py should look like "1.2.3"')
     return match.group(1)
+
+
+def windows_dir() -> Path:
+    return Path(os.environ.get("SystemRoot", r"C:\Windows"))
+
+
+def windows_path() -> str:
+    """PATH with only Windows' own folders: the DLLs found there are part of every Windows."""
+    return os.pathsep.join([str(windows_dir() / "System32"), str(windows_dir())])
+
+
+def check_build_python() -> None:
+    """The app ships the Python it's built with, OpenSSL included: refuse one whose OpenSSL no longer gets fixes."""
+    if ssl.OPENSSL_VERSION_INFO[:2] < MIN_OPENSSL:
+        raise SystemExit(
+            f"This Python ({sys.version.split()[0]}) comes with {ssl.OPENSSL_VERSION}, which no longer gets security "
+            f"fixes, and the app would ship it to everyone. Build with a Python that has OpenSSL "
+            f"{'.'.join(map(str, MIN_OPENSSL))} or later: see 'Building the one-click Windows app' in README.md."
+        )
 
 
 def ico_bytes(pngs: list[tuple[int, bytes]]) -> bytes:
@@ -131,28 +167,57 @@ def ensure_uia_wrappers() -> None:
     """comtypes writes its UI Automation wrappers on first use; the app gets them ready-made."""
     import comtypes.client
 
-    comtypes.client.GetModule("UIAutomationCore.dll")
+    comtypes.client.GetModule(str(windows_dir() / "System32" / "UIAutomationCore.dll"))
 
 
 def pyinstaller_env() -> dict[str, str]:
+    """What PyInstaller runs with: nothing else on the build PC can slip into the app through it."""
     env = dict(os.environ)
     env.pop("QT_QPA_PLATFORM", None)
+    env["PYTHONSAFEPATH"] = "1"  # the current folder doesn't shadow installed modules
     site = WORK / "pyinstaller-site"
     site.mkdir(parents=True, exist_ok=True)
     (site / "sitecustomize.py").write_text(SITECUSTOMIZE, encoding="utf-8")
-    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(site), env.get("PYTHONPATH")]))
+    env["PYTHONPATH"] = str(site)
+    # PyInstaller takes a DLL that a module needs from PATH when it isn't next to the module, so PATH holds only
+    # Windows (whose own DLLs PyInstaller leaves out) and, for a conda-based Python, conda's DLL folder: that's where
+    # ssl, ctypes, pyexpat, lzma... find theirs.
+    env["PATH"] = windows_path()
     conda_dlls = Path(sys.base_prefix, "Library", "bin")
     if conda_dlls.is_dir():
-        # A conda-based Python keeps the DLLs of ssl, ctypes, pyexpat, lzma... there, where PyInstaller doesn't look.
-        # Last on PATH, so it only supplies DLLs found nowhere else (Windows' own ICU still wins over conda's).
-        env["PATH"] = os.pathsep.join(filter(None, [env.get("PATH"), str(conda_dlls)]))
+        env["PATH"] += os.pathsep + str(conda_dlls)
     return env
+
+
+def check_provenance(toc: Path) -> None:
+    """Stop if any file in the app came from outside this Python, its packages, Windows or the build itself."""
+    entries = ast.literal_eval(toc.read_text(encoding="utf-8"))[0]
+    trusted = [Path(folder).resolve() for folder in (sys.prefix, sys.base_prefix, windows_dir(), WORK)]
+    strays = [
+        f"{target}  (from {source})"
+        for target, source, _kind in entries
+        if not any(Path(source).resolve().is_relative_to(folder) for folder in trusted)
+    ]
+    if strays:
+        raise SystemExit("These came from outside this Python and Windows, so the app isn't packaged:\n  "
+                         + "\n  ".join(strays))
+    print(f"All {len(entries)} files in the app come from this Python, its packages or Windows.", flush=True)
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for chunk in iter(lambda: file.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest().upper()  # as Get-FileHash shows it
 
 
 def self_test(exe: Path) -> None:
     report = WORK / "self-test.txt"
     report.unlink(missing_ok=True)
-    env = dict(os.environ, SIDELIGHT_HOME=str(WORK / "self-test-home"))  # its log goes there, not into yours
+    # Only Windows on PATH, as on a PC without your tools: a DLL the app lacks can't be found elsewhere by chance.
+    # Its log goes to its own settings folder, not into yours.
+    env = dict(os.environ, SIDELIGHT_HOME=str(WORK / "self-test-home"), PATH=windows_path())
     env.pop("QT_QPA_PLATFORM", None)
     result = subprocess.run([str(exe), "--self-test", str(report)], env=env, timeout=600, check=False)
     print(report.read_text(encoding="utf-8") if report.exists() else "(the app wrote no self-test report)", flush=True)
@@ -160,20 +225,51 @@ def self_test(exe: Path) -> None:
         raise SystemExit(f"The built app's self-test failed (exit code {result.returncode}): see above.")
 
 
+def write_exe_folder(built: Path, exe_dir: Path) -> None:
+    """``exe_dir``: the built app with a README, ready to run where it is or to copy as a whole."""
+    if exe_dir.exists():
+        try:
+            shutil.rmtree(exe_dir)
+        except OSError as exc:
+            raise SystemExit(f"Couldn't replace {exe_dir} ({exc.strerror}): close the Sidelight running from it, then "
+                             "build again.") from None
+    shutil.copytree(built, exe_dir)
+    shutil.copy2(PACKAGING / EXE_README, exe_dir / "README.txt")
+
+
+def zip_entries(exe_dir: Path) -> list[tuple[Path, str]]:
+    """What goes in the zip, as (file, its name in the zip): the installer and its README at the top (Extract All makes
+    the folder, and shows Install Sidelight right there), the app in app\\ with its uninstaller."""
+    entries = [(PACKAGING / name, name) for name in NEXT_TO_INSTALLER]
+    readme = exe_dir / "README.txt"  # for running dist\exe as it is; the zip has its own
+    for file in sorted(path for path in exe_dir.rglob("*") if path.is_file() and path != readme):
+        entries.append((file, f"app/{file.relative_to(exe_dir).as_posix()}"))
+    entries += [(PACKAGING / name, f"app/{name}") for name in IN_THE_APP]
+    return entries
+
+
+def write_zip(archive: Path, entries: list[tuple[Path, str]]) -> None:
+    archive.unlink(missing_ok=True)
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
+        for file, name in entries:
+            bundle.write(file, name)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--no-zip", action="store_true", help="stop after building and testing dist/Sidelight-<version>")
+    parser.add_argument("--no-zip", action="store_true", help="stop after building and testing dist/exe")
     args = parser.parse_args(argv)
     if sys.platform != "win32":
         raise SystemExit("The app is built on Windows.")
     try:
         import PyInstaller  # noqa: F401
     except ImportError:
-        raise SystemExit('PyInstaller is missing: .venv\\Scripts\\python -m pip install -e ".[build]"') from None
+        raise SystemExit(f'PyInstaller is missing: "{sys.executable}" -m pip install -e ".[build]"') from None
+    check_build_python()
 
     number = version()
     WORK.mkdir(parents=True, exist_ok=True)
-    print(f"Building Sidelight {number}...", flush=True)
+    print(f"Building Sidelight {number} with Python {sys.version.split()[0]} and {ssl.OPENSSL_VERSION}...", flush=True)
     ensure_uia_wrappers()
     icon = WORK / "sidelight.ico"
     icon.write_bytes(ico_bytes(icon_pngs()))
@@ -189,23 +285,22 @@ def main(argv: list[str] | None = None) -> int:
         str(PACKAGING / "sidelight_main.py"),
     ]
     subprocess.run(command, cwd=ROOT, env=pyinstaller_env(), check=True)
+    check_provenance(WORK / "build" / "Sidelight" / "COLLECT-00.toc")
     built = WORK / "dist" / "Sidelight"
     print("Testing the built app...", flush=True)
     self_test(built / "Sidelight.exe")
 
-    package = DIST / f"Sidelight-{number}"
-    shutil.rmtree(package, ignore_errors=True)
-    shutil.copytree(built, package / "app")
-    for name in NEXT_TO_INSTALLER:
-        shutil.copy2(PACKAGING / name, package / name)
-    for name in IN_THE_APP:
-        shutil.copy2(PACKAGING / name, package / "app" / name)
+    write_exe_folder(built, EXE_DIR)
+    shutil.rmtree(DIST / f"Sidelight-{number}", ignore_errors=True)  # the unzipped package earlier builds left here
+    print(f"Built {EXE_DIR}: Sidelight.exe and its _internal folder. Run it from there, or copy the whole folder.")
     if args.no_zip:
-        print(f"Built {package}")
         return 0
-    # No folder inside the zip: Extract All makes one, and shows Install Sidelight right at the top of it.
-    archive = Path(shutil.make_archive(str(DIST / f"Sidelight-{number}-win64"), "zip", package))
-    print(f"Built {archive} ({archive.stat().st_size / 1024 ** 2:.0f} MB)")
+    archive = DIST / f"Sidelight-{number}-win64.zip"
+    write_zip(archive, zip_entries(EXE_DIR))
+    digest = sha256(archive)
+    (DIST / f"{archive.name}.sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii")
+    print(f"Built {archive} ({archive.stat().st_size / 1024 ** 2:.0f} MB): the same app with Install Sidelight, to share")
+    print(f"SHA-256 {digest}: share it with the zip (it's also in {archive.name}.sha256)")
     return 0
 
 

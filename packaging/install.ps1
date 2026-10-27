@@ -5,8 +5,9 @@ $ErrorActionPreference = "Stop"
 $source = Join-Path $PSScriptRoot "app"
 $target = Join-Path $env:LOCALAPPDATA "Programs\Sidelight"
 $exe = Join-Path $target "Sidelight.exe"
+$powershell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
 
-if (-not (Test-Path (Join-Path $source "Sidelight.exe"))) {
+if (-not (Test-Path -LiteralPath (Join-Path $source "Sidelight.exe"))) {
     throw "The app folder isn't next to this installer. Extract the whole zip first, then run Install Sidelight again."
 }
 
@@ -16,11 +17,19 @@ Get-Process -Name Sidelight -ErrorAction SilentlyContinue |
     Where-Object { $_.Path -and $_.Path.StartsWith("$target\", [StringComparison]::OrdinalIgnoreCase) } |
     ForEach-Object { Stop-Process -Id $_.Id -Force; $_.WaitForExit(10000) | Out-Null }
 
-if (Test-Path $target) { Remove-Item -Path $target -Recurse -Force }
+if (Test-Path -LiteralPath $target) {
+    # .NET deletes a link inside the folder without going into what it points to (Windows PowerShell's Remove-Item
+    # would empty that folder too).
+    try { [IO.Directory]::Delete($target, $true) }
+    catch {
+        $reason = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }
+        throw "Couldn't remove the Sidelight installed now: $reason Close it and try again."
+    }
+}
 New-Item -ItemType Directory -Path $target -Force | Out-Null
-Copy-Item -Path (Join-Path $source "*") -Destination $target -Recurse -Force
+Get-ChildItem -LiteralPath $source -Force | Copy-Item -Destination $target -Recurse -Force
 # Files from a downloaded zip are marked as coming from the internet; installed, they're trusted like any app.
-Get-ChildItem -Path $target -Recurse -File | Unblock-File
+Get-ChildItem -LiteralPath $target -Recurse -File | Unblock-File
 
 $shell = New-Object -ComObject WScript.Shell
 foreach ($folder in @([Environment]::GetFolderPath("Programs"), [Environment]::GetFolderPath("Desktop"))) {
@@ -35,14 +44,14 @@ foreach ($folder in @([Environment]::GetFolderPath("Programs"), [Environment]::G
 # Settings > Apps lists it and can uninstall it.
 $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Sidelight"
 New-Item -Path $key -Force | Out-Null
-$size = [int]((Get-ChildItem -Path $target -Recurse -File | Measure-Object -Property Length -Sum).Sum / 1KB)
+$size = [int]((Get-ChildItem -LiteralPath $target -Recurse -File | Measure-Object -Property Length -Sum).Sum / 1KB)
 $values = [ordered]@{
     DisplayName     = "Sidelight"
-    DisplayVersion  = (Get-Item $exe).VersionInfo.ProductVersion
+    DisplayVersion  = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
     Publisher       = "Talha Kilic"
     InstallLocation = $target
     DisplayIcon     = "$exe,0"
-    UninstallString = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$target\uninstall.ps1`""
+    UninstallString = "`"$powershell`" -NoProfile -ExecutionPolicy Bypass -File `"$target\uninstall.ps1`""
 }
 foreach ($name in $values.Keys) { Set-ItemProperty -Path $key -Name $name -Value $values[$name] }
 foreach ($name in "NoModify", "NoRepair") { Set-ItemProperty -Path $key -Name $name -Value 1 -Type DWord }
