@@ -42,5 +42,8 @@ UNINSTALL
   close it and delete that folder.
 
 SOMETHING NOT WORKING?
-  Run this in a terminal and send the file it writes, with %APPDATA%\Sidelight\logs\sidelight.log:
-      "%LOCALAPPDATA%\Programs\Sidelight\Sidelight.exe" --self-test "%TEMP%\sidelight-check.txt"
+  Open PowerShell (Start > type PowerShell) and run these three lines. They check every part of Sidelight and open
+  the result in Notepad: send that file (sidelight-check.txt) with %APPDATA%\Sidelight\logs\sidelight.log.
+      cd $env:TEMP
+      Start-Process "$env:LOCALAPPDATA\Programs\Sidelight\Sidelight.exe" "--self-test sidelight-check.txt" -Wait
+      notepad sidelight-check.txt

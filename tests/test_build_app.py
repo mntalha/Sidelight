@@ -133,3 +133,26 @@ def test_the_zip_has_the_installer_on_top_and_the_app_in_app(tmp_path: Path) -> 
     assert {"app/uninstall.ps1", "app/Uninstall Sidelight.cmd"} <= set(names)
     assert "app/README.txt" not in names  # dist\exe's own read-me; the zip's is at the top
     assert len(names) == len(set(names))
+
+
+def test_zip_only_packages_dist_exe_as_it_is(monkeypatch, tmp_path: Path, capsys) -> None:
+    dist = tmp_path / "dist"
+    monkeypatch.setattr(build_app, "DIST", dist)
+    monkeypatch.setattr(build_app, "EXE_DIR", dist / "exe")
+    monkeypatch.setattr(build_app, "version", lambda: "1.2.3")
+    with pytest.raises(SystemExit, match="build it first"):
+        build_app.main(["--zip-only"])
+    build_app.write_exe_folder(built_app(tmp_path / "built"), dist / "exe")
+    (dist / "exe" / "Sidelight.exe").write_bytes(b"MZ signed")  # signed after the build: the zip takes it as it is
+
+    assert build_app.main(["--zip-only"]) == 0
+
+    archive = dist / "Sidelight-1.2.3-win64.zip"
+    with zipfile.ZipFile(archive) as bundle:
+        assert bundle.read("app/Sidelight.exe") == b"MZ signed" and "Install Sidelight.cmd" in bundle.namelist()
+    assert (dist / "Sidelight-1.2.3-win64.zip.sha256").read_text(encoding="ascii") == (
+        f"{build_app.sha256(archive)}  Sidelight-1.2.3-win64.zip\n"
+    )
+    assert "SHA-256" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        build_app.main(["--zip-only", "--no-zip"])

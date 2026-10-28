@@ -14,6 +14,9 @@ PyInstaller sees only Windows' folders and this Python's on PATH, and the build 
 anywhere else (another program's copy of a DLL, say). Before zipping, it runs the built app's self-test
 (``Sidelight.exe --self-test``) with only Windows on PATH, as on a fresh PC, and stops if any part doesn't load. Next
 to the zip it writes the zip's SHA-256, to share with it.
+
+To sign the app: ``--no-zip`` stops after dist\\exe; sign dist\\exe\\Sidelight.exe; then ``--zip-only`` makes the zip
+(and its SHA-256) from dist\\exe as it is, without building again.
 """
 
 from __future__ import annotations
@@ -255,12 +258,33 @@ def write_zip(archive: Path, entries: list[tuple[Path, str]]) -> None:
             bundle.write(file, name)
 
 
+def package(number: str) -> Path:
+    """dist\\Sidelight-<number>-win64.zip, made from dist\\exe as it is, and its SHA-256 next to it."""
+    archive = DIST / f"Sidelight-{number}-win64.zip"
+    write_zip(archive, zip_entries(EXE_DIR))
+    digest = sha256(archive)
+    (DIST / f"{archive.name}.sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii")
+    print(f"Built {archive} ({archive.stat().st_size / 1024 ** 2:.0f} MB): the same app with Install Sidelight, to share")
+    print(f"SHA-256 {digest}: share it with the zip (it's also in {archive.name}.sha256)")
+    return archive
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--no-zip", action="store_true", help="stop after building and testing dist/exe")
+    parser.add_argument(
+        "--zip-only", action="store_true", help="don't build: zip dist/exe as it is (e.g. once Sidelight.exe is signed)"
+    )
     args = parser.parse_args(argv)
+    if args.no_zip and args.zip_only:
+        parser.error("--no-zip and --zip-only don't go together")
     if sys.platform != "win32":
         raise SystemExit("The app is built on Windows.")
+    if args.zip_only:
+        if not (EXE_DIR / "Sidelight.exe").is_file():
+            raise SystemExit(f"There's no app in {EXE_DIR} to zip: build it first (scripts\\build_app.py --no-zip).")
+        package(version())
+        return 0
     try:
         import PyInstaller  # noqa: F401
     except ImportError:
@@ -293,14 +317,8 @@ def main(argv: list[str] | None = None) -> int:
     write_exe_folder(built, EXE_DIR)
     shutil.rmtree(DIST / f"Sidelight-{number}", ignore_errors=True)  # the unzipped package earlier builds left here
     print(f"Built {EXE_DIR}: Sidelight.exe and its _internal folder. Run it from there, or copy the whole folder.")
-    if args.no_zip:
-        return 0
-    archive = DIST / f"Sidelight-{number}-win64.zip"
-    write_zip(archive, zip_entries(EXE_DIR))
-    digest = sha256(archive)
-    (DIST / f"{archive.name}.sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii")
-    print(f"Built {archive} ({archive.stat().st_size / 1024 ** 2:.0f} MB): the same app with Install Sidelight, to share")
-    print(f"SHA-256 {digest}: share it with the zip (it's also in {archive.name}.sha256)")
+    if not args.no_zip:
+        package(number)
     return 0
 
 

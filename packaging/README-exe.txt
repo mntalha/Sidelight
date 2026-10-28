@@ -32,4 +32,4 @@ REMOVE IT
 SOMETHING NOT WORKING?
   Open a terminal in this folder (right-click in it > Open in Terminal), run the line below and send the file it
   writes (sidelight-check.txt, in this folder) with %APPDATA%\Sidelight\logs\sidelight.log:
-      .\Sidelight.exe --self-test sidelight-check.txt
+      Start-Process .\Sidelight.exe "--self-test sidelight-check.txt" -Wait
