@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMessageBox
+from shiboken6 import isValid
 
 from sidelight.capture.models import CommandOutput, KeptAttachment, ScreenCapture, WebPage
 from sidelight.chat.history import ChatHistory, ChatSummary, group_for, new_chat_id, title_for, when_text
@@ -312,6 +313,30 @@ def test_a_conversation_whose_file_is_gone_says_so(app_with_history):
     app = app_with_history()
     app.open_chat(new_chat_id())
     assert "Couldn't open that conversation" in app.panel.content.status.text()
+
+
+def test_a_listing_that_comes_after_the_panel_is_gone_is_dropped(qtbot, tmp_path, monkeypatch):
+    from sidelight.app import SidelightApp
+
+    settings = Settings()
+    settings.panel.auto_hide = False
+    app = SidelightApp(settings, MemorySecretStore(), enable_hotkeys=False, enable_tray=False, persist=True)
+    app.history = ChatHistory(tmp_path / "history")
+    real = app.history.summaries
+
+    def slow(*args, **kwargs):
+        time.sleep(0.4)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(app.history, "summaries", slow)
+    app.start()
+    app.show_history()  # the recent ones and the whole list come in the background...
+    app.panel.close()
+    app.panel.deleteLater()  # ...after the panel is gone: Sidelight closing, or a test's panel going
+    qtbot.waitUntil(lambda: not isValid(app.panel), timeout=3000)
+    qtbot.wait(1000)  # pytest-qt fails the test if a late listing raised in the event loop
+    app.streamer.reset()
+    app.pointer.shutdown()
 
 
 def test_a_conversation_that_cant_be_deleted_says_so_and_stays(app_with_history, qtbot, monkeypatch):

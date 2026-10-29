@@ -1827,8 +1827,8 @@ class SidelightApp(QObject):
         generation = self._recent_generation
 
         def done(chats: list[ChatSummary] | None, error: BaseException | None) -> None:
-            if generation != self._recent_generation:
-                return  # a later look at the history is on its way
+            if generation != self._recent_generation or not isValid(self.panel):
+                return  # a later look at the history is on its way, or the panel is gone (Sidelight is closing)
             if error is not None:
                 log.info("Could not list the recent conversations: %s", error)
             self.panel.chat.empty.set_recent(chats or [])
@@ -1855,8 +1855,8 @@ class SidelightApp(QObject):
         generation = self._history_generation
 
         def done(chats: list[ChatSummary] | None, error: BaseException | None) -> None:
-            if generation != self._history_generation:
-                return  # a later listing is on its way
+            if generation != self._history_generation or not isValid(view):
+                return  # a later listing is on its way, or the panel is gone (Sidelight is closing)
             if error is not None:
                 log.warning("Could not list the conversations: %s", error)
                 view.set_error(f"Couldn't read the chat history: {error}")
@@ -2168,6 +2168,8 @@ class SidelightApp(QObject):
                     f"({privacy.size_text(freed)})."
                 )
                 log.info("Deleted the history (%d kept conversations, %d runtime sessions)", chats, count)
+            if not isValid(self.panel):
+                return  # Sidelight is closing
             self._refresh_recent()
             if self.panel.history_open:
                 self._load_history()

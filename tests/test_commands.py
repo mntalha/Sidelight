@@ -178,7 +178,9 @@ def _run(qtbot, spec: CommandSpec) -> tuple[CommandResult, list[str]]:
     runner = CommandRunner()
     printed: list[str] = []
     runner.output.connect(printed.append)
-    with qtbot.waitSignal(runner.finished, timeout=60000) as blocker:
+    with pytest.MonkeyPatch.context() as patch, qtbot.waitSignal(runner.finished, timeout=60000) as blocker:
+        # CI machines run tests as administrator, where Sidelight runs no commands (that has its own test below)
+        patch.setattr(commands.win32, "process_elevated", lambda _pid: False)
         assert runner.start(spec) is None
         assert runner.start(spec) == "A command is still running: stop it first."
     return blocker.args[0], printed
