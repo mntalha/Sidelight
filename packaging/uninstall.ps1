@@ -1,5 +1,6 @@
 # Removes the Sidelight that install.ps1 installed in %LOCALAPPDATA%\Programs\Sidelight: the app, its shortcuts and
-# its entry in Settings > Apps. Settings in %APPDATA%\Sidelight and keys saved in Windows Credential Manager are kept.
+# its entry in Settings > Apps, and any conversations the Copilot runtime left on disk for it. Settings in
+# %APPDATA%\Sidelight and keys saved in Windows Credential Manager are kept.
 $ErrorActionPreference = "Continue"
 $target = $PSScriptRoot.TrimEnd("\")
 $installed = (Join-Path $env:LOCALAPPDATA "Programs\Sidelight").TrimEnd("\")
@@ -16,9 +17,37 @@ function Test-InTarget([string]$path) {
     $path -and [IO.Path]::GetFullPath($path).StartsWith("$target\", [StringComparison]::OrdinalIgnoreCase)
 }
 
-Get-Process -Name Sidelight -ErrorAction SilentlyContinue |
-    Where-Object { Test-InTarget $_.Path } |
-    ForEach-Object { Stop-Process -Id $_.Id -Force; $_.WaitForExit(10000) | Out-Null }
+# Ask it to close (it deletes its conversations on the way out); end it if it hasn't after a few seconds.
+$running = @(Get-Process -Name Sidelight -ErrorAction SilentlyContinue | Where-Object { Test-InTarget $_.Path })
+if ($running.Count) {
+    Start-Process -FilePath (Join-Path $target "Sidelight.exe") -ArgumentList "--quit" -WorkingDirectory $target `
+        -Wait -ErrorAction SilentlyContinue
+    foreach ($process in $running) {
+        if (-not $process.WaitForExit(8000)) { Stop-Process -Id $process.Id -Force; $process.WaitForExit(10000) | Out-Null }
+    }
+}
+
+# Conversations the Copilot runtime kept on disk when Sidelight couldn't close normally aren't settings: they go.
+# Sidelight's own runtime folder holds only Sidelight's; in the Copilot CLI's folder, only those Sidelight listed.
+$runtime = Join-Path $env:APPDATA "Sidelight\copilot"
+$sessions = Join-Path $runtime "session-state"
+if (Test-Path -LiteralPath $sessions) {
+    foreach ($folder in Get-ChildItem -LiteralPath $sessions -Directory -Force) {
+        try { [IO.Directory]::Delete($folder.FullName, $true) } catch { }
+    }
+}
+$ledger = Join-Path $runtime "open-sessions.json"
+if (Test-Path -LiteralPath $ledger) {
+    $copilotHome = if ($env:COPILOT_HOME) { $env:COPILOT_HOME } else { Join-Path $HOME ".copilot" }
+    try { $ids = Get-Content -LiteralPath $ledger -Raw | ConvertFrom-Json } catch { $ids = @() }
+    foreach ($id in @($ids)) {
+        $folder = Join-Path $copilotHome "session-state\$id"
+        if ("$id" -match '^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$' -and (Test-Path -LiteralPath $folder)) {
+            try { [IO.Directory]::Delete($folder, $true) } catch { }
+        }
+    }
+    Remove-Item -LiteralPath $ledger -Force -ErrorAction SilentlyContinue
+}
 
 # Only this copy's shortcuts and entry.
 $shell = New-Object -ComObject WScript.Shell
@@ -38,4 +67,4 @@ if ($entry -and "$($entry.InstallLocation)".TrimEnd("\") -ieq $target) { Remove-
 $command = "`"`"$(Join-Path $system32 'PING.EXE')`" -n 3 127.0.0.1 >nul & rmdir /s /q `"$target`"`""
 Start-Process -FilePath (Join-Path $system32 "cmd.exe") -ArgumentList "/d /s /c $command" `
     -WorkingDirectory $system32 -WindowStyle Hidden
-Write-Host "Sidelight was removed. Your settings stay in $env:APPDATA\Sidelight; delete that folder to remove them too."
+Write-Host "Sidelight was removed. Your settings and chat history stay in $env:APPDATA\Sidelight; delete that folder to remove them too."

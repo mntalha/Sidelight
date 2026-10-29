@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 from dataclasses import dataclass, field
 
@@ -17,6 +18,8 @@ class Turn:
     captures: list[ScreenCapture] = field(default_factory=list)
     model: str = ""
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    author: str = ""  # who wrote it, as the chat shows it (e.g. "Claude Sonnet 5")
+    created: float = field(default_factory=time.time)
 
 
 class ChatSession:
@@ -31,8 +34,8 @@ class ChatSession:
         self.turns.append(turn)
         return turn
 
-    def add_assistant(self, text: str, model: str = "") -> Turn:
-        turn = Turn("assistant", text, model=model)
+    def add_assistant(self, text: str, model: str = "", author: str = "") -> Turn:
+        turn = Turn("assistant", text, model=model, author=author)
         self.turns.append(turn)
         return turn
 

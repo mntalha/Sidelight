@@ -7,6 +7,7 @@ import json
 import logging
 import math
 import os
+import re
 import shutil
 import tempfile
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
@@ -244,6 +245,79 @@ class CaptureSettings:
     read_web_pages: bool = True  # a capture of a browser also attaches the page's full text
     max_page_chars: int = 60000
     make_room: str = "ask"  # Show where in a window Sidelight's panel covers: ask | always (move it aside) | never
+    hide_secrets: bool = True  # keys, tokens, passwords and card numbers in text read from the screen are hidden
+
+
+@dataclass
+class CommandSettings:
+    """Running a command from a reply (Run), after the user has read it and allowed it."""
+
+    enabled: bool = True
+    folder: str = ""  # where commands run: the folder picked last ("" = the user's own folder)
+    timeout_s: int = 300  # a command still running after this long is stopped
+
+
+MAX_KEEP_DAYS = 3650
+
+
+@dataclass
+class HistorySettings:
+    """Conversations kept on this PC, to look back at and carry on (the History button in the panel)."""
+
+    enabled: bool = True
+    keep_days: int = 30  # a conversation not used for this long is deleted at the next start (0 = keep them all)
+    screenshots: bool = False  # keep the screenshots too; otherwise only their names are kept
+
+
+@dataclass
+class EnvVariable:
+    name: str = ""
+    value: str = ""  # a secret's value is in Windows Credential Manager, never here
+    secret: bool = False
+
+
+@dataclass
+class Environment:
+    """A named set of values the user keeps for their work (endpoints, IDs, names, keys), like a .env file."""
+
+    name: str = ""
+    variables: list[EnvVariable] = field(default_factory=list)
+
+
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")  # a variable's name, as an environment variable's
+MAX_ENVIRONMENT_NAME = 40
+
+
+def environment_name(name: Any) -> str:
+    """``name`` as an environment's name: one line, without control characters, at most 40 characters; "" if none."""
+    if not isinstance(name, str):
+        return ""
+    return "".join(c for c in " ".join(name.split()) if c.isprintable())[:MAX_ENVIRONMENT_NAME].strip()
+
+
+def _environments(raw: Any) -> list[Environment]:
+    """Environments from settings.json; anything malformed (a bad name, a repeated one) is left out."""
+    environments: list[Environment] = []
+    if not isinstance(raw, list):
+        return environments
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        name = environment_name(item.get("name"))
+        if not name or any(e.name.casefold() == name.casefold() for e in environments):
+            continue
+        variables: list[EnvVariable] = []
+        for var in item.get("variables") or []:
+            if not isinstance(var, dict) or not isinstance(var.get("name"), str):
+                continue
+            var_name = var["name"].strip()
+            if not ENV_NAME.fullmatch(var_name) or any(v.name == var_name for v in variables):
+                continue
+            secret = var.get("secret") is True
+            value = var.get("value") if isinstance(var.get("value"), str) and not secret else ""
+            variables.append(EnvVariable(var_name, value.replace("\x00", ""), secret))
+        environments.append(Environment(name, variables))
+    return environments
 
 
 @dataclass
@@ -257,11 +331,18 @@ class Settings:
     capture: CaptureSettings = field(default_factory=CaptureSettings)
     voice: VoiceSettings = field(default_factory=VoiceSettings)
     agent: AgentSettings = field(default_factory=AgentSettings)
+    commands: CommandSettings = field(default_factory=CommandSettings)
+    history: HistorySettings = field(default_factory=HistorySettings)
+    environments: list[Environment] = field(default_factory=list)
+    environment: str = ""  # the environment in use for the chat, Fill, Do it and commands ("" = none)
 
     def active_provider(self) -> tuple[str, ProviderSettings]:
         if self.provider in self.providers:
             return self.provider, self.providers[self.provider]
         return "demo", self.providers.get("demo") or default_providers()["demo"]
+
+    def active_environment(self) -> Environment | None:
+        return next((e for e in self.environments if e.name == self.environment), None) if self.environment else None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -271,7 +352,11 @@ class Settings:
         settings = cls()
         if not isinstance(data, dict):
             return settings
-        _merge(settings, {k: v for k, v in data.items() if k != "providers"})
+        _merge(settings, {k: v for k, v in data.items() if k not in ("providers", "environments")})
+        settings.environments = _environments(data.get("environments"))
+        if settings.active_environment() is None:
+            settings.environment = ""
+        settings.history.keep_days = max(0, min(int(settings.history.keep_days), MAX_KEEP_DAYS))
         raw_providers = data.get("providers")
         if isinstance(raw_providers, dict):
             for pid, raw in raw_providers.items():
@@ -325,7 +410,10 @@ def _merge(target: Any, data: Any) -> Any:
         if f.name not in data:
             continue
         current, value = getattr(target, f.name), data[f.name]
-        is_number = isinstance(value, (int, float)) and not isinstance(value, bool)
+        # NaN and Infinity are valid to Python's json, and would crash int(); they are left out like any bad value
+        is_number = not isinstance(value, bool) and (
+            isinstance(value, int) or (isinstance(value, float) and math.isfinite(value))
+        )
         if is_dataclass(current):
             _merge(current, value)
         elif isinstance(current, bool):

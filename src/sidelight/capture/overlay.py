@@ -145,6 +145,8 @@ class SnipBar(QFrame):
         set_glyph(button, glyph, "text", 18)
         button.setIconSize(QSize(18, 18))
         button.setToolTip(tooltip)
+        if tooltip:
+            button.setAccessibleName(tooltip.split(" (")[0])  # an icon alone: screen readers read this
         button.setCheckable(checkable)
         button.setAutoRaise(True)
         button.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # keep keyboard focus (Esc, R/F/W) on the overlay

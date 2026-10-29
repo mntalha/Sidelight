@@ -312,6 +312,12 @@ def test_judge_takes_the_strictest_of_the_rules_and_the_model():
     assert blocked.level == "block"  # a "risky" flag never turns a blocked key into a question
 
 
+def test_a_task_never_types_a_secret_sidelight_kept_from_the_model():
+    hidden = judge(AgentAction("type", 1, text="key=[hidden: secret API_KEY]"), field("Key"), None, None, app="x")
+    assert hidden.level == "block" and "enter it yourself" in hidden.reason
+    assert judge(AgentAction("type", 1, text="rg-prod"), field("Group"), None, None, app="x").level == "ok"
+
+
 def test_limits_keep_hand_edited_settings_sane():
     settings = Settings()
     settings.agent.max_steps, settings.agent.step_ms, settings.agent.confirm = 100000, -5, "all"
@@ -1172,7 +1178,7 @@ def test_the_hotkey_asks_on_the_window_in_front(sidelight, monkeypatch):
     monkeypatch.setattr("sidelight.app.win32.process_name", lambda pid: "notepad.exe")
     monkeypatch.setattr("sidelight.app.win32.window_rect", lambda hwnd: WINDOW)
     opened, starts = [], []
-    monkeypatch.setattr(sidelight.task_box, "open_for_task", lambda area, app: opened.append((area, app)))
+    monkeypatch.setattr(sidelight.task_box, "open_for_task", lambda area, app, *_environments: opened.append((area, app)))
     monkeypatch.setattr(sidelight.agent, "start", lambda task, hwnd, **kwargs: starts.append((task, hwnd)))
     sidelight._on_hotkey("agent")
     assert opened == [(WINDOW, "Notepad")]

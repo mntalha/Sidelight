@@ -56,6 +56,13 @@ GLYPHS = {
     "person": "\ue77b",
     "refresh": "\ue72c",
     "agent": "\ue99a",  # a robot: Sidelight doing a task itself
+    "terminal": "\ue756",  # a command prompt: Run, and a command's output
+    "layers": "\ue81e",  # stacked sheets: environments (sets of values)
+    "shield": "\uea18",
+    "key": "\ue8d7",
+    "history": "\ue81c",  # a clock with a back arrow: earlier conversations
+    "chat": "\ue8f2",  # speech bubbles: a conversation
+    "delete": "\ue74d",  # a bin
 }
 # Glyphs that only Segoe Fluent Icons (Windows 11) has, with a Segoe MDL2 Assets (Windows 10) stand-in.
 FLUENT_ONLY = {"place": ("\uf272", "\ue707")}  # target with an arrow / map pin

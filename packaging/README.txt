@@ -34,15 +34,17 @@ USE
   Ctrl+Alt+Space   show / tuck away the panel        Ctrl+Alt+R   take a screenshot
   Ctrl+Alt+P       capture what's under the mouse    Ctrl+Alt+F   fill the text box under the mouse
   Ctrl+Alt+A       do a task in the window in front  Ctrl+Alt+D   start / stop dictation
-  Esc stops a task at once.
+  Esc stops a task at once. Your earlier chats: the clock under the Sidelight logo on the panel's edge, or Ctrl+H.
 
 UNINSTALL
   Settings > Apps > Sidelight > Uninstall (or "Uninstall Sidelight" in %LOCALAPPDATA%\Programs\Sidelight).
-  Your settings stay in %APPDATA%\Sidelight. A copy you ran from the extracted folder isn't installed: to remove it,
-  close it and delete that folder.
+  It deletes any conversations Sidelight's Copilot runtime still kept on disk; your settings and chat history stay in
+  %APPDATA%\Sidelight (Settings > Privacy > "Delete my history..." first, to delete the history too). A copy you ran
+  from the extracted folder isn't installed: to remove it, close it and delete that folder.
 
 SOMETHING NOT WORKING?
-  Open PowerShell (Start > type PowerShell) and run these three lines. They check every part of Sidelight and open
+  In Sidelight: Settings > Privacy > "Save a support report..." puts its self-test and logs in one zip to send.
+  Or open PowerShell (Start > type PowerShell) and run these three lines. They check every part of Sidelight and open
   the result in Notepad: send that file (sidelight-check.txt) with %APPDATA%\Sidelight\logs\sidelight.log.
       cd $env:TEMP
       Start-Process "$env:LOCALAPPDATA\Programs\Sidelight\Sidelight.exe" "--self-test sidelight-check.txt" -Wait

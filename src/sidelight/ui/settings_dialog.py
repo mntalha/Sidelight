@@ -5,15 +5,19 @@ from __future__ import annotations
 import contextlib
 import copy
 import os
+import time
+from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QKeySequenceEdit,
@@ -29,12 +33,23 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from sidelight.config import DEFAULT_SYSTEM_PROMPT, MAX_STEP_MS, ProviderSettings, SecretStore, Settings
+from sidelight import privacy
+from sidelight.chat.history import history_dir
+from sidelight.config import (
+    DEFAULT_SYSTEM_PROMPT,
+    MAX_KEEP_DAYS,
+    MAX_STEP_MS,
+    ProviderSettings,
+    SecretStore,
+    Settings,
+    settings_path,
+)
 from sidelight.llm.registry import KIND_LABELS, PROVIDER_CLASSES, resolve_api_key
 from sidelight.llm.types import Message
 from sidelight.platform.hotkeys import HotkeyError, parse_hotkey
 from sidelight.ui.async_call import run_async
 from sidelight.ui.composer import LevelMeter
+from sidelight.ui.environments_editor import EnvironmentsEditor
 from sidelight.ui.panel import screen_id, screen_label, screens_left_to_right
 from sidelight.ui.theme import THEME_CHOICES
 from sidelight.voice.audio import Recorder, default_microphone, meter_level, microphones
@@ -117,10 +132,12 @@ def _spin(value: int, lo: int, hi: int, step: int = 1, suffix: str = "") -> QSpi
 
 
 class SettingsDialog(QDialog):
+    history_erase_requested = Signal()  # Privacy → Delete my history (the app clears the chat, conversations and logs)
+
     def __init__(self, settings: Settings, secrets: SecretStore, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Sidelight settings")
-        self.setMinimumWidth(600)
+        self.setMinimumWidth(720)
         self._settings = copy.deepcopy(settings)
         self._secrets = secrets
         self._pending_keys: dict[str, str | None] = {}
@@ -133,8 +150,11 @@ class SettingsDialog(QDialog):
         tabs.addTab(self._build_capture_tab(), "Capture")
         tabs.addTab(self._build_voice_tab(), "Voice")
         tabs.addTab(self._build_agent_tab(), "Do it")
+        self.environments = EnvironmentsEditor(self._settings.environments, self._settings.environment, secrets)
+        tabs.addTab(self.environments, "Environments")
         tabs.addTab(self._build_hotkey_tab(), "Hotkeys")
         tabs.addTab(self._build_prompt_tab(), "Instructions")
+        tabs.addTab(self._build_privacy_tab(), "Privacy")
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self._on_save)
         buttons.rejected.connect(self.reject)
@@ -566,6 +586,23 @@ class SettingsDialog(QDialog):
         note.setObjectName("Faint")
         note.setWordWrap(True)
         form.addRow("", note)
+        c = self._settings.commands
+        commands = QLabel("Commands")
+        commands.setObjectName("Title")
+        form.addRow(commands)
+        self.run_check = QCheckBox("Offer Run on commands in replies (they run only after you've read and allowed them)")
+        self.run_check.setChecked(c.enabled)
+        form.addRow("", self.run_check)
+        self.run_timeout_spin = _spin(c.timeout_s, 10, 3600, 30, " s")
+        self.run_timeout_spin.setToolTip("A command still running after this long is stopped, with everything it started")
+        form.addRow("Stop a command after", self.run_timeout_spin)
+        run_note = QLabel(
+            "A command runs on this PC as you (never as administrator), in the folder you pick, with the values of "
+            "the environment in use. Its output goes to the model only when you send it."
+        )
+        run_note.setObjectName("Faint")
+        run_note.setWordWrap(True)
+        form.addRow("", run_note)
         return page
 
     def _build_hotkey_tab(self) -> QWidget:
@@ -575,8 +612,11 @@ class SettingsDialog(QDialog):
         for action, label in HOTKEY_LABELS.items():
             edit = QKeySequenceEdit(QKeySequence(getattr(self._settings.hotkeys, action)))
             edit.setMaximumSequenceLength(1)
+            edit.setAccessibleName(label)
             if hasattr(edit, "setClearButtonEnabled"):
                 edit.setClearButtonEnabled(True)
+                for clear in edit.findChildren(QAbstractButton):  # Qt's own ✕ in the box: give it a name to read
+                    clear.setAccessibleName(f"Clear the hotkey: {label}")
             self.hotkey_edits[action] = edit
             form.addRow(label, edit)
         note = QLabel(
@@ -593,6 +633,7 @@ class SettingsDialog(QDialog):
         layout = QVBoxLayout(page)
         layout.addWidget(QLabel("Instructions sent to the model with every conversation:"))
         self.prompt_edit = QPlainTextEdit(self._settings.system_prompt)
+        self.prompt_edit.setAccessibleName("Instructions")
         layout.addWidget(self.prompt_edit, 1)
         reset = QPushButton("Reset to default")
         reset.clicked.connect(lambda: self.prompt_edit.setPlainText(DEFAULT_SYSTEM_PROMPT))
@@ -601,6 +642,164 @@ class SettingsDialog(QDialog):
         row.addWidget(reset)
         layout.addLayout(row)
         return page
+
+    def _build_privacy_tab(self) -> QWidget:
+        page = QWidget()
+        form = QFormLayout(page)
+        heading = QLabel("What Sidelight keeps on this PC")
+        heading.setObjectName("Title")
+        form.addRow(heading)
+
+        def row(label: str, text: str = "") -> QLabel:
+            value = QLabel(text)
+            value.setTextFormat(Qt.TextFormat.PlainText)  # file paths and sizes, shown as written
+            value.setWordWrap(True)
+            value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            form.addRow(label, value)
+            return value
+
+        self.chats_label = row("Chat history")
+        self.conversations_label = row("Copilot runtime")
+        row("Settings", f"{settings_path()}, with the values of your environments that aren't secret.")
+        row("Keys and secrets", "Windows Credential Manager, never in a file.")
+        self.logs_label = row("Logs")
+        row("Speech models", "Downloaded once from Hugging Face to its cache in your user folder; nothing of yours is in them.")
+        buttons = QHBoxLayout()
+        open_folder = QPushButton("Open the folder")
+        open_folder.clicked.connect(lambda: privacy.open_folder(settings_path().parent))
+        self.erase_button = QPushButton("Delete my history…")
+        self.erase_button.clicked.connect(self._ask_erase)
+        buttons.addWidget(open_folder)
+        buttons.addWidget(self.erase_button)
+        buttons.addStretch(1)
+        form.addRow("", buttons)
+        self.privacy_note = QLabel()
+        self.privacy_note.setObjectName("Dim")
+        self.privacy_note.setTextFormat(Qt.TextFormat.PlainText)
+        self.privacy_note.setWordWrap(True)
+        form.addRow("", self.privacy_note)
+
+        kept = QLabel("Chat history")
+        kept.setObjectName("Title")
+        form.addRow(kept)
+        history = self._settings.history
+        self.keep_history_check = QCheckBox("Keep my conversations on this PC, to open them again (Ctrl+H)")
+        self.keep_history_check.setChecked(history.enabled)
+        form.addRow("", self.keep_history_check)
+        self.keep_days_spin = _spin(history.keep_days, 0, MAX_KEEP_DAYS, suffix=" days")
+        self.keep_days_spin.setSpecialValueText("Never: keep them until I delete them")
+        self.keep_days_spin.setAccessibleName("Delete a conversation not used for")
+        form.addRow("Delete one not used for", self.keep_days_spin)
+        self.keep_shots_check = QCheckBox("Keep their screenshots too")
+        self.keep_shots_check.setChecked(history.screenshots)
+        form.addRow("", self.keep_shots_check)
+        shots_note = QLabel(
+            "Messages and replies are kept as text, with secrets hidden. Of what you attached, only the name is kept "
+            "(“Notepad · Window”), unless you keep screenshots: they can show anything that was on your screen."
+        )
+        shots_note.setObjectName("Faint")
+        shots_note.setWordWrap(True)
+        form.addRow("", shots_note)
+        for control in (self.keep_days_spin, self.keep_shots_check):
+            control.setEnabled(history.enabled)
+            self.keep_history_check.toggled.connect(control.setEnabled)
+
+        sent = QLabel("Before anything is sent")
+        sent.setObjectName("Title")
+        form.addRow(sent)
+        self.hide_secrets_check = QCheckBox("Hide passwords, keys, tokens and card numbers in text read from the screen")
+        self.hide_secrets_check.setChecked(self._settings.capture.hide_secrets)
+        form.addRow("", self.hide_secrets_check)
+        note = QLabel(
+            "Text from apps, web pages and commands is checked before it goes to the model, and to the log: what looks "
+            "like a secret is replaced with [hidden: …]. Your environments' secret values are always hidden. "
+            "Screenshots go as they are, so close what you don't want seen first."
+        )
+        note.setObjectName("Faint")
+        note.setWordWrap(True)
+        form.addRow("", note)
+
+        support = QLabel("Support")
+        support.setObjectName("Title")
+        form.addRow(support)
+        self.report_button = QPushButton("Save a support report…")
+        self.report_button.clicked.connect(self._save_report)
+        report_row = QHBoxLayout()
+        report_row.addWidget(self.report_button)
+        report_row.addStretch(1)
+        form.addRow("", report_row)
+        self.report_note = QLabel(
+            "A zip with Sidelight's self-test, its logs and your settings (without environment values), for you to "
+            "send to whoever helps you. Sidelight sends nothing itself."
+        )
+        self.report_note.setObjectName("Faint")
+        self.report_note.setTextFormat(Qt.TextFormat.PlainText)
+        self.report_note.setWordWrap(True)
+        form.addRow("", self.report_note)
+        self.refresh_privacy()
+        return page
+
+    def refresh_privacy(self) -> None:
+        stored = privacy.stored()
+        now = (
+            f"Right now: {stored.conversations} on disk ({privacy.size_text(stored.conversation_bytes)})."
+            if stored.conversations
+            else "Right now: none on disk."
+        )
+        kept = (
+            f"Right now: {stored.chats} conversation(s), {privacy.size_text(stored.chat_bytes)}."
+            if stored.chats
+            else "Right now: none."
+        )
+        self.chats_label.setText(f"Your conversations, to open again from the clock button: in {history_dir()}. {kept}")
+        self.conversations_label.setText(
+            "The GitHub Copilot runtime also writes the current conversation to disk, screenshots included: Sidelight "
+            f"deletes it when you start a new chat or quit, and at the next start if it couldn't. {now}"
+        )
+        self.logs_label.setText(
+            "What Sidelight did and any problems, for troubleshooting: the names of apps and windows, commands you "
+            "ran, and now and then part of a model's answer. Never screenshots or page text; secrets are hidden. "
+            f"Right now: {stored.log_files} file(s), {privacy.size_text(stored.log_bytes)}."
+        )
+
+    def _ask_erase(self) -> None:
+        answer = QMessageBox.question(
+            self,
+            "Delete my history",
+            "This clears the chat, deletes your chat history and the conversations the GitHub Copilot runtime keeps on "
+            "disk, and empties the logs. Your settings, keys and environments stay.\n\nDelete your history now?",
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.erase_button.setEnabled(False)
+            self.privacy_note.setText("Deleting…")
+            self.history_erase_requested.emit()
+
+    def history_erased(self, message: str) -> None:
+        """The app has deleted the history: ``message`` says what went."""
+        self.erase_button.setEnabled(True)
+        self.privacy_note.setText(message)
+        self.refresh_privacy()
+
+    def _save_report(self) -> None:
+        name = time.strftime("Sidelight-support-%Y%m%d-%H%M.zip")
+        folder = Path.home() / "Downloads"
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save a support report", str((folder if folder.is_dir() else Path.home()) / name), "Zip files (*.zip)"
+        )
+        if not path:
+            return
+        settings = copy.deepcopy(self._settings)
+        self.report_button.setEnabled(False)
+        self.report_note.setText("Running the self-test (up to a minute)…")
+
+        def done(what: str | None, error: BaseException | None) -> None:
+            self.report_button.setEnabled(True)
+            if error is not None:
+                self.report_note.setText(f"Couldn't save the report: {error}")
+            else:
+                self.report_note.setText(f"Saved {path}: {what}. Look inside before you send it.")
+
+        run_async(lambda: privacy.save_support_report(Path(path), settings), done, self)
 
     # ---- save ------------------------------------------------------------------------------------------------
 
@@ -620,14 +819,29 @@ class SettingsDialog(QDialog):
         if len({v for v in hotkeys.values() if v}) < len([v for v in hotkeys.values() if v]):
             QMessageBox.warning(self, "Invalid hotkey", "Each action needs a different hotkey.")
             return
+        problem = self.environments.problem()
+        if problem:
+            self.show_tab("Environments")
+            QMessageBox.warning(self, "Environments", problem)
+            return
         for pid, key in self._pending_keys.items():
             try:
                 self._secrets.set(pid, key)
             except Exception as exc:  # noqa: BLE001
                 QMessageBox.warning(self, "Could not save API key", f"{pid}: {exc}")
                 return
+        environments, active, secrets, removed = self.environments.result()
+        try:
+            for key, value in secrets.items():
+                self._secrets.set(key, value)
+            for key in removed:
+                self._secrets.set(key, None)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Could not save a secret", f"Windows Credential Manager said: {exc}")
+            return
 
         s = self._settings
+        s.environments, s.environment = environments, active
         for action, text in hotkeys.items():
             setattr(s.hotkeys, action, text)
         s.panel.theme = self.theme_combo.currentData() or "light"
@@ -653,10 +867,16 @@ class SettingsDialog(QDialog):
         s.capture.read_web_pages = self.pages_check.isChecked()
         s.capture.max_page_chars = self.page_chars_spin.value()
         s.capture.make_room = self.room_combo.currentData() or "ask"
+        s.capture.hide_secrets = self.hide_secrets_check.isChecked()
+        s.history.enabled = self.keep_history_check.isChecked()
+        s.history.keep_days = self.keep_days_spin.value()
+        s.history.screenshots = self.keep_shots_check.isChecked()
         s.agent.confirm = self.confirm_combo.currentData() or "risky"
         s.agent.step_ms = int(self.step_combo.currentData())
         s.agent.max_steps = self.steps_spin.value()
         s.agent.model = self.agent_model_combo.currentData() or ""
+        s.commands.enabled = self.run_check.isChecked()
+        s.commands.timeout_s = self.run_timeout_spin.value()
         s.voice.model = self.voice_model_combo.currentData() or "small"
         s.voice.language = self.voice_language_combo.currentData() or ""
         s.voice.device = self.mic_combo.currentData() or ""

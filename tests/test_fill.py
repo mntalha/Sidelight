@@ -404,6 +404,7 @@ def test_never_types_when_the_window_is_unknown(env, qtbot, monkeypatch):
         (field_info(read_only=True), "x", "read-only"),
         (field_info(), "NO_SUGGESTION: needs your passport number", "needs your passport number"),
         (field_info(), "   ", "empty suggestion"),
+        (field_info(name="Key"), "[hidden: secret API_KEY]", "needs a secret Sidelight kept from the model"),
     ],
 )
 def test_refusals_and_failures(env, qtbot, target, reply, message):

@@ -2,8 +2,9 @@
 
 Fenced code blocks are handled here (not by Python-Markdown) so that half-streamed responses with an unclosed
 fence still render as code, and so every block gets a header with a "Copy" link and, for finished replies, "Fill"
-and "Show where" links. Those links carry a key that is new for every render (see :func:`action_href`), so a link
-written in the model's text can never trigger them. Raw HTML and images in model output are not rendered.
+and "Show where" links (and "Run" on a command). Those links carry a key that is new for every render (see
+:func:`action_href`), so a link written in the model's text can never trigger them. Raw HTML and images in model
+output are not rendered.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from pygments.lexers import TextLexer, get_lexer_by_name
 from pygments.styles import get_style_by_name
 from pygments.util import ClassNotFound
 
+from sidelight.actions.commands import hidden_characters, shell_for
 from sidelight.actions.steps import click_steps
 from sidelight.ui.theme import MONO_CSS, PALETTE
 
@@ -47,11 +49,12 @@ class Rendered:
     code_blocks: list[str] = field(default_factory=list)
     action_key: str = ""  # the key in this render's own action links
     steps: list[str] = field(default_factory=list)  # paragraphs and list items that say to click something
+    code_langs: list[str] = field(default_factory=list)  # each code block's language tag ("" when it has none)
 
 
 def action_href(key: str, action: str, index: int) -> str:
-    """Address of a link Sidelight adds itself (``copy``, ``fill`` or ``place`` a code block, or show where a ``step``
-    is): ``sidelight:<key>:<action>:<index>``."""
+    """Address of a link Sidelight adds itself (``copy``, ``fill``, ``place`` or ``run`` a code block, or show where a
+    ``step`` is): ``sidelight:<key>:<action>:<index>``."""
     return f"sidelight:{key}:{action}:{index}"
 
 
@@ -60,7 +63,7 @@ def parse_action(href: str, key: str) -> tuple[str, int] | None:
     parts = href.split(":")
     if len(parts) != 4 or parts[0] != "sidelight" or not key or not secrets.compare_digest(parts[1], key):
         return None
-    if parts[2] not in ("copy", "fill", "place", "step") or not parts[3].isdigit():
+    if parts[2] not in ("copy", "fill", "place", "step", "run") or not parts[3].isdigit():
         return None
     return parts[2], int(parts[3])
 
@@ -136,16 +139,25 @@ def _lexer(lang: str):
     return TextLexer(stripnl=False)
 
 
-def code_block_html(code: str, lang: str, index: int, placeable: bool = False, key: str = "") -> str:
+def code_block_html(
+    code: str, lang: str, index: int, placeable: bool = False, key: str = "", runnable: bool = False
+) -> str:
     p = PALETTE
     body = highlight(code, _lexer(lang), _formatter(p.pygments_style)).rstrip("\n") if code else "&nbsp;"
     label = html.escape(lang or "text")
+    if hidden_characters(code):  # what's copied or put somewhere isn't all that shows
+        label += f'&nbsp;&nbsp;<span style="color: {p.danger};">⚠ has hidden characters</span>'
     link = f'style="color: {p.text_dim}; text-decoration: none; font-size: 8.5pt;"'
     actions = f'<a href="{action_href(key, "copy", index)}" {link}>Copy</a>'
     if placeable:
         space = "&nbsp;&nbsp;&nbsp;"
+        run = ""
+        if runnable and shell_for(lang) and code.strip():
+            strong = f'style="color: {p.accent}; text-decoration: none; font-size: 8.5pt; font-weight: 600;"'
+            run = f'<a href="{action_href(key, "run", index)}" {strong}>Run</a>{space}'
         actions = (
-            f'<a href="{action_href(key, "fill", index)}" {link}>Fill</a>{space}'
+            run
+            + f'<a href="{action_href(key, "fill", index)}" {link}>Fill</a>{space}'
             f'<a href="{action_href(key, "place", index)}" {link}>Show where</a>{space}' + actions
         )
     return (
@@ -176,16 +188,18 @@ def step_links(prose: str, steps: list[str], key: str) -> str:
     return _STEP_BLOCK.sub(add, prose)
 
 
-def render_markdown(text: str, placeable: bool = False) -> Rendered:
+def render_markdown(text: str, placeable: bool = False, runnable: bool = False) -> Rendered:
     """``placeable`` adds "Fill" and "Show where" links to every code block (next to "Copy"), and a "Show where"
-    link to each step that says to click something."""
+    link to each step that says to click something; with ``runnable`` too, a command's block gets "Run"."""
     code_blocks: list[str] = []
+    code_langs: list[str] = []
     steps: list[str] = []
     key = secrets.token_hex(8)
 
     def add_code(code: str, lang: str) -> str:
         code_blocks.append(code)
-        return code_block_html(code, lang, len(code_blocks) - 1, placeable, key)
+        code_langs.append(lang)
+        return code_block_html(code, lang, len(code_blocks) - 1, placeable, key, runnable)
 
     parts: list[str] = []
     for kind, content, lang in split_fences(text):
@@ -201,4 +215,4 @@ def render_markdown(text: str, placeable: bool = False) -> Rendered:
             lambda m: add_code(html.unescape(m.group("code")).rstrip("\n"), m.group("lang") or ""), prose
         )
         parts.append(prose.replace("<table>", _table_open()))
-    return Rendered("".join(parts), code_blocks, key, steps)
+    return Rendered("".join(parts), code_blocks, key, steps, code_langs)

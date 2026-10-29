@@ -12,10 +12,16 @@ if (-not (Test-Path -LiteralPath (Join-Path $source "Sidelight.exe"))) {
 }
 
 Write-Host "Installing Sidelight to $target ..."
-# A Sidelight running from the install folder keeps its files open: close it first.
-Get-Process -Name Sidelight -ErrorAction SilentlyContinue |
-    Where-Object { $_.Path -and $_.Path.StartsWith("$target\", [StringComparison]::OrdinalIgnoreCase) } |
-    ForEach-Object { Stop-Process -Id $_.Id -Force; $_.WaitForExit(10000) | Out-Null }
+# A Sidelight running from the install folder keeps its files open: ask it to close, which lets it delete its
+# conversations on the way out, and end it if it hasn't closed after a few seconds (a version without --quit).
+$running = @(Get-Process -Name Sidelight -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -and $_.Path.StartsWith("$target\", [StringComparison]::OrdinalIgnoreCase) })
+if ($running.Count) {
+    Start-Process -FilePath $exe -ArgumentList "--quit" -WorkingDirectory $target -Wait -ErrorAction SilentlyContinue
+    foreach ($process in $running) {
+        if (-not $process.WaitForExit(8000)) { Stop-Process -Id $process.Id -Force; $process.WaitForExit(10000) | Out-Null }
+    }
+}
 
 if (Test-Path -LiteralPath $target) {
     # .NET deletes a link inside the folder without going into what it points to (Windows PowerShell's Remove-Item

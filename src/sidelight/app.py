@@ -13,40 +13,60 @@ from collections.abc import Callable
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QPoint, QRect, Qt, QTimer
-from PySide6.QtGui import QCursor, QGuiApplication
-from PySide6.QtWidgets import QApplication, QDialog, QSystemTrayIcon, QWidget
+from PySide6.QtCore import QByteArray, QMimeData, QObject, QPoint, QRect, Qt, QTimer
+from PySide6.QtGui import QActionGroup, QCursor, QGuiApplication
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QSystemTrayIcon, QWidget
 from shiboken6 import isValid
 
-from sidelight import __version__
+from sidelight import __version__, crash, privacy
 from sidelight.actions.agent import AgentRun, ComputerAgent, grab_area
+from sidelight.actions.commands import (
+    RUN_PROMPT,
+    CommandResult,
+    CommandRunner,
+    CommandSpec,
+    command_problem,
+    risks,
+    shell_for,
+    shell_name,
+)
 from sidelight.actions.fill import FieldFiller, FillResult, FillReview
 from sidelight.actions.locate import LocateResult, Locator
 from sidelight.actions.snippets import request_body
 from sidelight.capture.field_pick import FieldPicker, PickTarget
-from sidelight.capture.models import ScreenCapture, WebPage, is_browser
+from sidelight.capture.models import CommandOutput, ScreenCapture, WebPage, is_browser
 from sidelight.capture.overlay import RegionSelector
 from sidelight.capture.pointer import PointCapturer
 from sidelight.capture.screens import ScreenGeom, encode_png, screen_geoms
 from sidelight.chat.asks import ASKS_PROMPT, DO, Ask, mentions_chat, take_ask, visible_part
-from sidelight.chat.session import ChatSession
+from sidelight.chat.history import ChatHistory, ChatSummary, new_chat_id
+from sidelight.chat.session import ChatSession, Turn
 from sidelight.chat.streamer import ChatStreamer
 from sidelight.config import ProviderSettings, SecretStore, Settings, app_home, migrate_legacy_home
+from sidelight.environments import ENVIRONMENT_PROMPT, facts, secret_values, values
 from sidelight.geometry import Rect
-from sidelight.llm.copilot import CopilotModel, CopilotProvider, CopilotService, default_model, sdk_available
+from sidelight.llm.copilot import (
+    CopilotModel,
+    CopilotProvider,
+    CopilotService,
+    default_model,
+    delete_session_files,
+    sdk_available,
+)
 from sidelight.llm.registry import create_provider, is_ready
 from sidelight.llm.types import ProviderError
 from sidelight.platform import win32
 from sidelight.platform.apps import app_label
 from sidelight.platform.hotkeys import HotkeyManager
-from sidelight.platform.input import click_at
+from sidelight.platform.input import NO_HISTORY_DATA, NO_HISTORY_FORMAT, click_at
 from sidelight.platform.uia import TAB_SWITCH_WAIT_S, BrowserTab, PlaceTarget, UIAutomationService
-from sidelight.single_instance import SingleInstance
+from sidelight.redact import HIDDEN_PROMPT, LogFilter, redact, redactor
+from sidelight.single_instance import BUSY, HANDING_OVER, HANDOVER, OTHER, QUIT, SingleInstance, send
 from sidelight.ui.agent_overlay import AgentOverlay, TaskBox
 from sidelight.ui.ask_card import AskCard
 from sidelight.ui.async_call import run_async
 from sidelight.ui.capture_shield import HIDE_DELAY_MS, shield
-from sidelight.ui.chat_view import MessageWidget
+from sidelight.ui.chat_view import RECENT_CHATS, MessageWidget
 from sidelight.ui.dialogs import attach_to, place_beside
 from sidelight.ui.guide import Guide, GuideSource, ProgressNote
 from sidelight.ui.icons import app_icon, write_glyph_file
@@ -61,7 +81,9 @@ from sidelight.ui.pickers import (
     TaskWindowPicker,
     WindowPicker,
 )
+from sidelight.ui.run_card import RunCard
 from sidelight.ui.settings_dialog import SettingsDialog
+from sidelight.ui.text import plain_tooltip
 from sidelight.ui.theme import PALETTE, resolve_theme, set_theme, stylesheet, ui_font
 from sidelight.ui.tray import Tray
 from sidelight.voice.dictation import Dictation
@@ -84,6 +106,7 @@ MIN_ROOM_WIDTH = 480  # physical px: narrower than this isn't worth moving a win
 MIN_COVER_PX = 24  # physical px of panel over a window that count as covering it
 FRONT_WATCH_MS = 700  # how often Sidelight notes which app window the user is in (what "your screen" means)
 TASK_CONTEXT_CHARS = 3000  # the chat a task gets, for facts it may need
+SECRET_CLIPBOARD_MS = 30000  # a secret copied from the environment menu is taken off the clipboard after this long
 COPILOT = "copilot"
 GROUP_TITLES = {"copilot": "GitHub Copilot", "demo": "Offline"}
 
@@ -157,6 +180,10 @@ class SidelightApp(QObject):
         self._copilot_loading = False
         self._dictation_guard = False
         self.session = ChatSession()
+        self.history = ChatHistory()  # conversations kept on this PC, to open again
+        self._chat_id = new_chat_id()  # the conversation's name in the history
+        self._history_generation = 0  # the chat history's newest listing (an older one that comes late is dropped)
+        self._recent_generation = 0
         self.streamer = ChatStreamer(self)
         self.panel = SidelightPanel(settings.panel)
         self.uia = UIAutomationService() if win32.IS_WINDOWS else None  # shared by pointing, page reading, filling
@@ -204,6 +231,8 @@ class SidelightApp(QObject):
         self._task_picker: TaskWindowPicker | None = None
         self._ask_card: AskCard | None = None  # what the last reply asks to do for the user, until they answer
         self._look_picker: LookWindowPicker | None = None
+        self.commands = CommandRunner(self)  # Run on a command in a reply, once the user allows it
+        self._run_card: RunCard | None = None  # the command waiting for the user's Run, or running
         self._last_app_window = 0  # the app window the user was in last (not Sidelight's)
         self._front_watch = QTimer(self)
         self._front_watch.setInterval(FRONT_WATCH_MS)
@@ -213,6 +242,7 @@ class SidelightApp(QObject):
         self._assistant: MessageWidget | None = None
         self._assistant_text = ""
         self._assistant_model = ""
+        self._assistant_author = ""
         self._render_timer = QTimer(self)
         self._render_timer.setSingleShot(True)
         self._render_timer.timeout.connect(self._render_stream)
@@ -222,6 +252,10 @@ class SidelightApp(QObject):
         p.stop_requested.connect(self.streamer.cancel)
         p.region_requested.connect(self.capture_region)
         p.new_chat_requested.connect(self.new_chat)
+        p.history_requested.connect(self.show_history)
+        p.chat_requested.connect(self.open_chat)
+        p.chat_delete_requested.connect(self._delete_chat)
+        p.history_settings_requested.connect(lambda: self.open_settings(tab="Privacy"))
         p.quit_requested.connect(self.quit)
         p.room_done_requested.connect(self._room_done)
         p.settings_requested.connect(self.open_settings)
@@ -241,6 +275,9 @@ class SidelightApp(QObject):
         p.dictate_requested.connect(self.toggle_dictation)
         p.microphone_chosen.connect(self._on_microphone_chosen)
         p.voice_settings_requested.connect(lambda: self.open_settings(tab="Voice"))
+        p.composer.env_menu.aboutToShow.connect(self._build_environment_menu)
+        self.commands.output.connect(self._on_command_output)
+        self.commands.finished.connect(self._on_command_finished)
         self.filler.progress.connect(lambda text: self.panel.show_status(text, timeout_ms=60000))
         self.filler.filled.connect(self._on_filled)
         self.filler.failed.connect(self._on_fill_failed)
@@ -294,12 +331,14 @@ class SidelightApp(QObject):
             self.tray.show()
         if win32.IS_WINDOWS:
             self._front_watch.start()
+        self._tidy_history()
         copilot = self.settings.providers.get(COPILOT)
         if copilot is not None and (self.settings.provider == COPILOT or not copilot.models):
             self.load_copilot_models()  # first run: detect Copilot; otherwise warm up the runtime in the background
 
     def quit(self) -> None:
         self.agent.stop("Sidelight closed")  # first: nothing more is clicked or typed
+        self.commands.stop()  # a command still running ends, with everything it started
         self.stop_key.stop()
         self._front_watch.stop()
         self.agent_overlay.close()
@@ -323,6 +362,36 @@ class SidelightApp(QObject):
         CopilotService.shutdown_current()
         QApplication.quit()
 
+    def can_hand_over(self) -> bool:
+        """Whether this Sidelight may close for another build that was just started (an update, or another copy):
+        nothing is going on that closing would cut short (an answer, a task, a command, Settings) or lose (a message
+        being written)."""
+        composer = self.panel.composer
+        return not (
+            self.streamer.busy
+            or self.agent.busy
+            or self.commands.busy
+            or self._settings_dialog is not None
+            or composer.input.toPlainText().strip()
+            or composer.captures()
+        )
+
+    def on_instance_message(self, message: str) -> None:
+        """What another start of Sidelight asked for (see :mod:`sidelight.single_instance`)."""
+        if message == HANDOVER:
+            log.info("Another build of Sidelight was started (an update, or another copy): closing so it can start")
+            self.quit()
+        elif message == QUIT:
+            self.quit()
+        else:
+            self.panel.expand(screen=self._target_screen())
+            if message == OTHER:
+                self.panel.show_status(
+                    "Another version of Sidelight was started. When you're done here, quit this one (✕) and start "
+                    "Sidelight again to use it.",
+                    timeout_ms=30000,
+                )
+
     def _start_hotkeys(self) -> None:
         if not self._enable_hotkeys:
             return
@@ -344,6 +413,9 @@ class SidelightApp(QObject):
         self.panel.apply_settings(self.settings.panel)
         self.panel.composer.max_image_side = self.settings.capture.max_image_side
         self.panel.composer.set_microphone(self.settings.voice.device)
+        self.panel.composer.set_environment(self.settings.environment)
+        redactor.enabled = self.settings.capture.hide_secrets
+        redactor.set_known(secret_values(self.settings.environments, self.secrets))
         win32.set_capture_excluded(int(self.panel.winId()), self.settings.capture.exclude_panel_from_capture)
         shield.set_always_hidden(self.settings.capture.exclude_panel_from_capture)
         self.refresh_models()
@@ -689,10 +761,13 @@ class SidelightApp(QObject):
         x, y = at if at is not None else win32.cursor_pos()
         instructions = self.panel.composer.input.toPlainText().strip()
         history = self.session.history_text()
+        known = facts(self.settings.active_environment())
         self.panel.handle.set_busy(True)
         self.panel.begin_capture()
         self._without_sidelight_in_capture(
-            lambda: self.filler.start(x, y, provider=provider, model=model, instructions=instructions, history=history)
+            lambda: self.filler.start(
+                x, y, provider=provider, model=model, instructions=instructions, history=history, facts=known
+            )
         )
 
     def _end_fill(self) -> None:
@@ -814,10 +889,11 @@ class SidelightApp(QObject):
         else:
             caveat = " I couldn't confirm it took effect, so please check the field."
         done = "Put the text into" if put else "Filled"
-        body = f"{done} **{result.target.label()}** in {app or 'the app'}.{caveat}\n\n{code_block(result.text)}"
+        # The chat shows what went in, but never a secret (one from the environment menu, say): the panel can be on show.
+        body = f"{done} **{result.target.label()}** in {app or 'the app'}.{caveat}\n\n{code_block(redact(result.text))}"
         previous = result.target.value.strip()
         if previous and result.method == "value":  # set directly, which most apps can't undo
-            body += f"\n\nIt replaced this text:\n\n{code_block(previous)}"
+            body += f"\n\nIt replaced this text:\n\n{code_block(redact(previous))}"
         message = MessageWidget("assistant", "Sidelight · put it there" if put else "Sidelight · filled a field")
         message.set_markdown(body, done=True)
         self.panel.chat.add_message(message)
@@ -924,6 +1000,7 @@ class SidelightApp(QObject):
             self.panel,
             task="" if typed else task,
             first=shown if any(c.hwnd == shown for c in candidates) else 0,
+            environment=self._environment_label(),
         )
         # Picking is the go-ahead.
         picker.chosen.connect(lambda hwnd: self._start_task(task, hwnd, typed_in_panel=bool(typed), from_chat=not typed))
@@ -949,10 +1026,13 @@ class SidelightApp(QObject):
             self.panel.show_status(problem, error=True, timeout_ms=10000)
             return
         self._task_window = hwnd
-        self.task_box.open_for_task(win32.window_rect(hwnd), self._app_name(hwnd))
+        names = [environment.name for environment in self.settings.environments]
+        self.task_box.open_for_task(win32.window_rect(hwnd), self._app_name(hwnd), names, self.settings.environment)
 
     def _on_task_typed(self, task: str) -> None:
         hwnd, self._task_window = self._task_window, 0
+        if self.settings.environments:
+            self.use_environment(self.task_box.environment(), quiet=True)
         if hwnd:
             self._start_task(task, hwnd)
 
@@ -991,6 +1071,7 @@ class SidelightApp(QObject):
                 model=model,
                 model_label=self.model_label(provider_settings, model),
                 context=context,
+                facts=facts(self.settings.active_environment()),
             )
         if problem:
             self.panel.expand(activate=False, screen=self._target_screen())
@@ -1061,7 +1142,8 @@ class SidelightApp(QObject):
         _pid, provider_settings = self.settings.active_provider()
         model = self._agent_model(provider_settings) if ask.kind == DO else self._assistant_model
         name = self._window_name(hwnd) if hwnd else ""
-        card = AskCard(ask, hwnd, name, self.model_label(provider_settings, model))
+        environment = self._environment_label() if ask.kind == DO else ""
+        card = AskCard(ask, hwnd, name, self.model_label(provider_settings, model), environment=environment)
         card.allowed.connect(lambda chosen, c=card: self._on_ask_allowed(c, chosen))
         card.pick_requested.connect(lambda c=card: self._pick_for_ask(c))
         card.declined.connect(lambda c=card: self._on_ask_declined(c))
@@ -1088,7 +1170,8 @@ class SidelightApp(QObject):
         if card.ask.kind == DO:
             model = self._agent_model(provider_settings)
             picker = TaskWindowPicker(candidates, win32.process_name, self.model_label(provider_settings, model),
-                                      self.panel, task=card.ask.task, first=card.window)
+                                      self.panel, task=card.ask.task, first=card.window,
+                                      environment=self._environment_label())
             self._task_picker = picker
         else:
             label = self.model_label(provider_settings, self._assistant_model or self.settings.model)
@@ -1614,31 +1697,50 @@ class SidelightApp(QObject):
             self.panel.show_status(str(exc), error=True)
             return
 
+        self.panel.show_chat_view()  # sent from the chat history: the message goes on in the chat
         self.session.add_user(text, captures)
+        self._save_chat()
         self._close_ask()
         user = MessageWidget("user", "You", captures)
         user.set_user_text(text)
         self.panel.chat.add_message(user)
-        reply = MessageWidget("assistant", self.model_label(provider_settings, model), placeable=True)
-        reply.place_requested.connect(lambda text, exact, w=reply: self.show_where(text, exact=exact, source=w))
-        reply.fill_requested.connect(self.fill_with)
+        author = self.model_label(provider_settings, model)
+        reply = MessageWidget("assistant", author, placeable=True, runnable=self.settings.commands.enabled)
+        self._connect_reply(reply)
         self._assistant = reply
         self._assistant.set_markdown("")
         self.panel.chat.add_message(self._assistant)
-        self._assistant_text, self._assistant_model = "", model
+        self._assistant_text, self._assistant_model, self._assistant_author = "", model, author
 
         capture_cfg = self.settings.capture
-        system_prompt = self.settings.system_prompt.strip()
-        if self.uia is not None:  # it can offer to look at the screen or do a task (the user still says yes)
-            system_prompt = f"{system_prompt}\n\n{ASKS_PROMPT}" if system_prompt else ASKS_PROMPT
         messages = self.session.build_messages(
-            system_prompt,
+            self._chat_prompt(),
             images_in_history=capture_cfg.images_in_history,
             include_ui_text=capture_cfg.include_ui_text,
             max_ui_text_chars=capture_cfg.max_ui_text_chars,
         )
         self.panel.set_busy(True)
         self.streamer.start(provider, messages, model)
+
+    def _connect_reply(self, reply: MessageWidget) -> None:
+        """A model's reply offers Show where, Fill and Run on what it says."""
+        reply.place_requested.connect(lambda text, exact, w=reply: self.show_where(text, exact=exact, source=w))
+        reply.fill_requested.connect(self.fill_with)
+        reply.run_requested.connect(lambda code, lang, w=reply: self.run_command(w, code, lang))
+
+    def _chat_prompt(self) -> str:
+        """The user's instructions, and what Sidelight adds: what it can do once the user allows it (look, do a task,
+        run a command), that it hides secrets, and the values of the environment in use."""
+        parts = [self.settings.system_prompt.strip()]
+        if self.uia is not None:  # it can offer to look at the screen or do a task (the user still says yes)
+            parts.append(ASKS_PROMPT)
+        if self.settings.commands.enabled:
+            parts.append(RUN_PROMPT)
+        parts.append(HIDDEN_PROMPT)
+        known = facts(self.settings.active_environment())
+        if known:
+            parts.append(f"{ENVIRONMENT_PROMPT}\n{known}")
+        return "\n\n".join(part for part in parts if part)
 
     def _on_delta(self, chunk: str) -> None:
         self._assistant_text += chunk
@@ -1663,7 +1765,8 @@ class SidelightApp(QObject):
                 self._offer(ask, widget)
         if text.strip():
             # As the model wrote it, marker and all: it knows what it asked, and Copilot keeps the same session.
-            self.session.add_assistant(text, self._assistant_model)
+            self.session.add_assistant(text, self._assistant_model, self._assistant_author)
+            self._save_chat()
         self.panel.notify_reply_ready()
 
     def _on_finished(self, text: str, cancelled: bool) -> None:
@@ -1681,16 +1784,398 @@ class SidelightApp(QObject):
         self._render_timer.stop()
         self._assistant = None
         self._close_ask()
+        self._close_run_card()
         self.locator.cancel()
         self._close_place()
         self.panel.set_busy(False)
         self.session.clear()
         self.panel.chat.clear()
+        self.panel.show_chat_view()
+        self._chat_id = new_chat_id()
+        self._refresh_recent()
         service = CopilotService.current()
         if service is not None:
             service.submit(service.reset())  # free the Copilot session now rather than on the next message
         if not self.panel.is_collapsed:
             self.panel.composer.focus_input()
+
+    # ---- chat history: conversations kept on this PC, to open again --------------------------------------------------
+
+    def _keeps_history(self) -> bool:
+        return self._persist and self.settings.history.enabled
+
+    def _save_chat(self) -> None:
+        """Save the conversation as it is now (each message and each reply, as it comes)."""
+        if not self._keeps_history() or not self.session.turns:
+            return
+        try:
+            self.history.save(self._chat_id, self.session.turns, screenshots=self.settings.history.screenshots)
+        except OSError as exc:
+            log.warning("Could not save the conversation to the history: %s", exc)
+
+    def _tidy_history(self) -> None:
+        """Delete the conversations not used for the days the user chose (in the background), then list the recent."""
+        if not self._persist:
+            self._refresh_recent()
+            return
+        keep_days = self.settings.history.keep_days
+        run_async(lambda: self.history.prune(keep_days), lambda _gone, _error: self._refresh_recent(), self)
+
+    def _refresh_recent(self) -> None:
+        """The empty chat lists the last few conversations, to open again with a click."""
+        self._recent_generation += 1
+        generation = self._recent_generation
+
+        def done(chats: list[ChatSummary] | None, error: BaseException | None) -> None:
+            if generation != self._recent_generation:
+                return  # a later look at the history is on its way
+            if error is not None:
+                log.info("Could not list the recent conversations: %s", error)
+            self.panel.chat.empty.set_recent(chats or [])
+
+        run_async(lambda: self.history.summaries(limit=RECENT_CHATS), done, self)
+
+    def show_history(self) -> None:
+        """The clock under the Sidelight logo or in the header, Ctrl+H, Show all chats: the chat history in the panel,
+        in place of the chat, to carry on with a conversation or delete it. Again: back to the chat."""
+        panel = self.panel
+        if panel.history_open and not panel.is_collapsed:
+            panel.back_to_chat()
+            return
+        if panel.is_collapsed:
+            panel.expand(focus_input=False)
+        panel.show_history_view()
+        self._load_history()
+
+    def _load_history(self) -> None:
+        """Fill the chat history with the conversations kept (read in the background)."""
+        view = self.panel.history_view
+        view.begin(self.settings.history, current=self._chat_id if self.session.turns else "", keeping=self._persist)
+        self._history_generation += 1
+        generation = self._history_generation
+
+        def done(chats: list[ChatSummary] | None, error: BaseException | None) -> None:
+            if generation != self._history_generation:
+                return  # a later listing is on its way
+            if error is not None:
+                log.warning("Could not list the conversations: %s", error)
+                view.set_error(f"Couldn't read the chat history: {error}")
+                return
+            view.set_chats(chats or [])
+
+        run_async(self.history.summaries, done, self)
+
+    def open_chat(self, chat_id: str) -> None:
+        """Show a conversation from the history again, to read or carry on (the model gets it all with the next
+        message; screenshots that weren't kept go by name)."""
+        if chat_id == self._chat_id and self.session.turns:
+            self.panel.back_to_chat()  # it's the one open
+            return
+        if self.streamer.busy:
+            self.panel.show_status("Sidelight is still answering: wait for it, or stop it, then open the other chat.",
+                                   error=True)
+            return
+        chat = self.history.load(chat_id)
+        if chat is None:
+            self.panel.show_status("Couldn't open that conversation: its file is gone or damaged.", error=True)
+            self._refresh_recent()
+            if self.panel.history_open:
+                self._load_history()
+            return
+        self.new_chat()
+        self._chat_id = chat.id
+        self.session.turns = self.history.turns(chat)
+        for turn in self.session.turns:
+            self.panel.chat.add_message(self._message_for(turn))
+        if self.panel.is_collapsed:
+            self.panel.expand()
+        else:
+            self.panel.composer.focus_input()  # to carry on: type the next message
+
+    def _message_for(self, turn: Turn) -> MessageWidget:
+        """A message of a conversation opened from the history, as the chat showed it."""
+        if turn.role == "user":
+            widget = MessageWidget("user", "You", turn.captures)
+            widget.set_user_text(turn.text)
+            return widget
+        widget = MessageWidget(
+            "assistant", turn.author or "Assistant", placeable=True, runnable=self.settings.commands.enabled
+        )
+        self._connect_reply(widget)
+        widget.set_markdown(take_ask(turn.text)[0], done=True)  # what it asked to do then isn't offered again
+        return widget
+
+    def _delete_chat(self, chat_id: str) -> None:
+        try:
+            self.history.delete(chat_id)
+        except OSError as exc:  # another program has the file open
+            log.warning("Could not delete a conversation from the history: %s", exc)
+            self.panel.show_status(f"Couldn't delete that conversation: {exc}. Try again in a moment.", error=True)
+            return
+        if chat_id == self._chat_id and self.session.turns:
+            history_open = self.panel.history_open
+            self.new_chat()  # it was the one open
+            if history_open:
+                self.panel.show_history_view()  # still choosing
+        else:
+            self._refresh_recent()
+        if self.panel.history_open:
+            self.panel.history_view.remove(chat_id)
+
+    # ---- environments: values the user keeps for their work -------------------------------------------------------
+
+    def _environment_label(self) -> str:
+        environment = self.settings.active_environment()
+        return environment.name if environment is not None and environment.variables else ""
+
+    def use_environment(self, name: str, *, quiet: bool = False) -> None:
+        """Make ``name`` the environment in use ("" = none)."""
+        if name and not any(environment.name == name for environment in self.settings.environments):
+            return
+        changed = name != self.settings.environment
+        self.settings.environment = name
+        self.panel.composer.set_environment(name)
+        if changed:
+            self._save()
+        if quiet:
+            return
+        if name:
+            self.panel.show_status(
+                f"Environment: {name}. Its values go with your messages, Fill, Do it and the commands Sidelight runs; "
+                "secret values never go to the model.",
+                timeout_ms=8000,
+            )
+        else:
+            self.panel.show_status("No environment: your saved values stay out of it.", timeout_ms=6000)
+
+    def _build_environment_menu(self) -> None:
+        """The environment button's menu, as it opens: which one is in use, and its values to copy or put in a box."""
+        menu = self.panel.composer.env_menu
+        menu.clear()
+        if not self.settings.environments:
+            empty = menu.addAction("No environments yet")
+            empty.setEnabled(False)
+            menu.addAction("Add one…", lambda: self.open_settings(tab="Environments"))
+            return
+        header = menu.addAction("Environment in use")
+        header.setEnabled(False)
+        group = QActionGroup(menu)
+        for name in ["", *(environment.name for environment in self.settings.environments)]:
+            action = menu.addAction(name or "None", lambda n=name: self.use_environment(n))
+            action.setCheckable(True)
+            action.setChecked(name == self.settings.environment)
+            group.addAction(action)
+        environment = self.settings.active_environment()
+        if environment is not None and environment.variables:
+            menu.addSeparator()
+            title = menu.addAction(f"Values of {environment.name}")
+            title.setEnabled(False)
+            for variable in environment.variables:
+                sub = menu.addMenu(f"{variable.name}  (secret)" if variable.secret else variable.name)
+                if not variable.secret:
+                    shown = " ".join(variable.value.split())
+                    sub.menuAction().setToolTip(plain_tooltip(shown[:200] + ("…" if len(shown) > 200 else "")))
+                sub.addAction("Copy", lambda e=environment.name, v=variable.name: self._copy_value(e, v))
+                sub.addAction("Put it into a box…", lambda e=environment.name, v=variable.name: self._put_value(e, v))
+        menu.addSeparator()
+        menu.addAction("Manage environments…", lambda: self.open_settings(tab="Environments"))
+
+    def _value(self, environment: str, variable: str) -> tuple[str, bool]:
+        """(value, secret) of a variable of an environment; ("", False) when there's none."""
+        found = next((e for e in self.settings.environments if e.name == environment), None)
+        if found is None:
+            return "", False
+        var = next((v for v in found.variables if v.name == variable), None)
+        if var is None:
+            return "", False
+        return values(found, self.secrets).get(variable, ""), var.secret
+
+    def _copy_value(self, environment: str, variable: str) -> None:
+        value, secret = self._value(environment, variable)
+        if not value:
+            self.panel.show_status(f"{variable} has no value. Give it one in Settings → Environments.", error=True)
+            return
+        clipboard = QGuiApplication.clipboard()
+        if not secret:
+            clipboard.setText(value)
+            self.panel.show_status(f"Copied {variable}.", timeout_ms=5000)
+            return
+        data = QMimeData()
+        data.setText(value)
+        data.setData(NO_HISTORY_FORMAT, QByteArray(NO_HISTORY_DATA))  # kept out of clipboard history and sync
+        clipboard.setMimeData(data)
+
+        def forget() -> None:
+            if clipboard.text() == value:
+                clipboard.clear()
+
+        QTimer.singleShot(SECRET_CLIPBOARD_MS, self, forget)
+        self.panel.show_status(
+            f"Copied {variable}. It stays out of clipboard history, and off the clipboard after 30 seconds.",
+            timeout_ms=8000,
+        )
+
+    def _put_value(self, environment: str, variable: str) -> None:
+        value, _secret = self._value(environment, variable)
+        if not value:
+            self.panel.show_status(f"{variable} has no value. Give it one in Settings → Environments.", error=True)
+            return
+        self.fill_with(value)  # no model involved: it goes into the box the user clicks next
+
+    # ---- running a command from a reply (Run), once the user allows it ---------------------------------------------
+
+    def run_command(self, reply: MessageWidget, code: str, lang: str) -> None:
+        """Run on a command in a reply: show it under the reply, in full, with where and how it would run. Nothing
+        runs until the user clicks Run there."""
+        if not self.settings.commands.enabled:
+            return
+        if self.commands.busy:
+            self.panel.show_status("A command is still running. Stop it first (under its reply).", error=True)
+            return
+        problem = command_problem(code)
+        if problem:
+            self.panel.show_status(f"Sidelight won't run that: {problem}", error=True, timeout_ms=10000)
+            return
+        self._close_run_card()
+        shell = shell_for(lang) or "powershell"
+        folder = self.settings.commands.folder
+        if not folder or not Path(folder).is_dir():
+            folder = str(Path.home())
+        _pid, provider_settings = self.settings.active_provider()
+        card = RunCard(
+            code,
+            shell_name(shell),
+            folder,
+            environment=self._environment_label(),
+            risks=risks(code),
+            model_label=self.model_label(provider_settings, self.settings.model),
+        )
+        card.run_clicked.connect(lambda chosen, c=card: self._start_command(c, shell, chosen))
+        card.cancelled.connect(lambda c=card: self._close_run_card(c, "Not run."))
+        card.stop_clicked.connect(self.commands.stop)
+        card.send_clicked.connect(lambda c=card: self._send_command_output(c))
+        card.attach_clicked.connect(lambda c=card: self._attach_command_output(c))
+        reply.add_card(card)
+        self._run_card = card
+        QTimer.singleShot(0, self.panel.chat.scroll_to_bottom)
+
+    def _close_run_card(self, card: RunCard | None = None, text: str = "") -> None:
+        """A command that's waiting for Run (not one that's running) can't be run anymore."""
+        card = card or self._run_card
+        if card is not None and isValid(card) and card.state == "asking":
+            card.resolve(text)
+        if card is self._run_card and (card is None or card.state != "running"):
+            self._run_card = None
+
+    def _start_command(self, card: RunCard, shell: str, folder: str) -> None:
+        if not isValid(card) or card.state != "asking":
+            return
+        spec = CommandSpec(
+            card.command,
+            shell,
+            folder,
+            env=values(self.settings.active_environment(), self.secrets),
+            timeout_s=self.settings.commands.timeout_s,
+        )
+        problem = self.commands.start(spec)
+        if problem:
+            card.resolve(f"Couldn't run it: {problem}")
+            self._run_card = None
+            return
+        if folder != self.settings.commands.folder:
+            self.settings.commands.folder = folder
+            self._save()
+        self._run_card = card
+        card.running()
+        self.panel.handle.set_busy(True)
+
+    def _on_command_output(self, text: str) -> None:
+        card = self._run_card
+        if card is not None and isValid(card) and card.state == "running":
+            card.add_output(text)
+
+    def _on_command_finished(self, result: CommandResult) -> None:
+        self.panel.handle.set_busy(self.streamer.busy)
+        card = self._run_card
+        if card is not None and isValid(card) and card.state == "running":
+            card.done(result)
+            self.panel.chat.scroll_to_bottom()
+        else:
+            self._run_card = None  # its chat was cleared: just say how it went
+        self.panel.show_status(f"The command: {result.summary()}", error=not result.ok, timeout_ms=10000)
+        self.panel.notify_reply_ready()
+
+    def _command_output(self, card: RunCard) -> CommandOutput | None:
+        if not isValid(card) or card.result is None:
+            return None
+        return card.result.attachment()
+
+    def _send_command_output(self, card: RunCard) -> None:
+        output = self._command_output(card)
+        if output is None:
+            return
+        if self.streamer.busy:
+            self.panel.show_status("Still answering: send the output when the answer is done.", error=True)
+            return
+        card.resolve(f"Sent the output to the model ({output.state}).")
+        if card is self._run_card:  # another command may be running under its own card by now
+            self._run_card = None
+        composer = self.panel.composer
+        typed = composer.input.toPlainText().strip()
+        question = typed or (
+            "I ran it. What does the output say, and what's next?"
+            if card.result is not None and card.result.ok
+            else "I ran it and it didn't work. How do I fix it?"
+        )
+        captures = [*composer.captures(), output]
+        composer.input.clear()
+        composer.clear_captures()
+        self.send(question, captures)  # if it can't be sent, the message goes back into the input
+
+    def _attach_command_output(self, card: RunCard) -> None:
+        output = self._command_output(card)
+        if output is None:
+            return
+        card.resolve("Added the output to your message.")
+        if card is self._run_card:
+            self._run_card = None
+        self.panel.composer.add_capture(output)
+        self.panel.composer.focus_input()
+        self.panel.show_status("Added the output to your message. Type your question, then press Enter.")
+
+    # ---- privacy -----------------------------------------------------------------------------------------------------
+
+    def delete_history(self) -> None:
+        """Settings → Privacy → Delete my history: the chat, the chat history, the conversations the Copilot runtime
+        keeps on disk, and the logs. Settings, keys and environments stay."""
+        self.new_chat()
+        service = CopilotService.current()
+
+        def erase() -> tuple[int, int, int, int]:
+            chats, chat_bytes = self.history.delete_all()
+            count, size = service.run(service.erase(), 60) if service is not None else delete_session_files()
+            return chats, count, size + chat_bytes, privacy.delete_logs()
+
+        def done(result: tuple[int, int, int, int] | None, error: BaseException | None) -> None:
+            if error is not None or result is None:
+                log.warning("Deleting the history failed: %s", error)
+                message = f"Couldn't delete everything: {error}"
+            else:
+                chats, count, size, freed = result
+                message = (
+                    f"Done: cleared the chat, deleted {chats} conversation(s) from the chat history and "
+                    f"{count} from the Copilot runtime ({privacy.size_text(size)} in all), and emptied the logs "
+                    f"({privacy.size_text(freed)})."
+                )
+                log.info("Deleted the history (%d kept conversations, %d runtime sessions)", chats, count)
+            self._refresh_recent()
+            if self.panel.history_open:
+                self._load_history()
+            self.panel.show_status(message, error=error is not None, timeout_ms=10000)
+            if self._settings_dialog is not None and isValid(self._settings_dialog):
+                self._settings_dialog.history_erased(message)
+
+        run_async(erase, done, self)
 
     # ---- settings ------------------------------------------------------------------------------------------------
 
@@ -1709,6 +2194,7 @@ class SidelightApp(QObject):
             dialog.show_tab(tab)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.finished.connect(lambda code: self._on_settings_closed(dialog, code))
+        dialog.history_erase_requested.connect(self.delete_history)
         self._settings_dialog = dialog
         attach_to(dialog, self.panel)  # owned by the panel, so it opens (and stays) in front of it
         screen = self.panel.current_screen() or QGuiApplication.primaryScreen()
@@ -1726,9 +2212,16 @@ class SidelightApp(QObject):
     def _on_settings_closed(self, dialog: SettingsDialog, code: int) -> None:
         self._settings_dialog = None
         if code == QDialog.DialogCode.Accepted:
+            before = self.settings.history
             self.settings = dialog.result_settings()
             self._save()
             self._apply_settings()
+            if self._persist and before.screenshots and not self.settings.history.screenshots:
+                run_async(self.history.drop_screenshots, lambda _result, _error: None, self)
+            if self._persist and self.settings.history.keep_days != before.keep_days:
+                self._tidy_history()
+            if self.panel.history_open:
+                self._load_history()  # what it says under the list may have changed
             if self.settings.provider == COPILOT:
                 self.load_copilot_models()
         self._start_hotkeys()
@@ -1741,6 +2234,9 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--demo", action="store_true", help="use the offline demo model (nothing is saved)")
     parser.add_argument("--collapsed", action="store_true", help="start tucked away at the screen edge")
     parser.add_argument("--no-hotkeys", action="store_true", help="do not register global hotkeys")
+    parser.add_argument(
+        "--quit", action="store_true", help="ask the Sidelight that's running to close (it tidies up first), then exit"
+    )
     parser.add_argument(
         "--self-test",
         nargs="?",
@@ -1764,12 +2260,15 @@ def setup_logging() -> None:
     ]
     if sys.stderr is not None and not getattr(sys.stderr, "name", "") == os.devnull:
         handlers.append(logging.StreamHandler())
+    for handler in handlers:
+        handler.addFilter(LogFilter())  # secrets never reach the log
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=handlers)
 
     def excepthook(exc_type, exc, tb) -> None:
         logging.getLogger("sidelight").critical("Unhandled exception", exc_info=(exc_type, exc, tb))
 
     sys.excepthook = excepthook
+    crash.install(log_dir)
 
 
 def apply_theme(app: QApplication, theme: str = "light") -> None:
@@ -1799,15 +2298,22 @@ def run(argv: list[str] | None = None) -> int:
     app.setApplicationDisplayName("Sidelight")
     app.setQuitOnLastWindowClosed(False)
     app.setWindowIcon(app_icon())
+    instance_name = f"Sidelight-{getpass.getuser()}"
+    if args.quit:
+        return 0 if send(instance_name, QUIT) else 1
     if args.self_test is not None:
         from sidelight.self_test import run_self_test
 
         return run_self_test(Path(args.self_test) if args.self_test else None)
 
-    instance = SingleInstance(f"Sidelight-{getpass.getuser()}")
-    if not instance.acquire():
-        log.info("Sidelight is already running; asked it to show itself")
+    instance = SingleInstance(instance_name)
+    if not instance.acquire() and not _start_anyway(instance):
         return 0
+    unexpected = crash.begin_session(app_home())
+    if unexpected:
+        log.warning("The last session ended unexpectedly (a crash, Task Manager or the PC going off)")
+    app.aboutToQuit.connect(lambda: crash.end_session(app_home()))
+    app.commitDataRequest.connect(lambda _manager: crash.end_session(app_home()))  # Windows is signing out
 
     settings = Settings.load()
     apply_theme(app, settings.panel.theme)
@@ -1822,7 +2328,63 @@ def run(argv: list[str] | None = None) -> int:
         persist=not args.demo,
         discover_copilot=not args.demo,
     )
-    instance.message_received.connect(lambda _message: controller.panel.expand(screen=controller._target_screen()))
+    instance.can_hand_over = controller.can_hand_over
+
+    def on_message(message: str) -> None:
+        controller.on_instance_message(message)
+        if message == HANDOVER:  # quit has let go of the hotkeys and the Copilot runtime: the one waiting can start
+            crash.end_session(app_home())
+            instance.close()
+
+    instance.message_received.connect(on_message)
     controller.start()
-    log.info("Sidelight %s started (provider=%s, model=%s)", __version__, settings.provider, settings.model)
+    if unexpected:
+        controller.panel.show_status(
+            "Sidelight closed unexpectedly last time. If it keeps happening, save a support report in Settings → "
+            "Privacy and send it along.",
+            timeout_ms=20000,
+        )
+    origin = sys.executable if getattr(sys, "frozen", False) else f"source in {Path(__file__).resolve().parent}"
+    log.info(
+        "Sidelight %s started from %s, build %s (provider=%s, model=%s)",
+        __version__, origin, instance.build, settings.provider, settings.model,
+    )
     return app.exec()
+
+
+def _start_anyway(instance: SingleInstance) -> bool:
+    """A start found a Sidelight running that didn't make way for it. True when this one starts after all: the one
+    running is from before Sidelight could hand over (it didn't answer), and the user chose to close it."""
+    if instance.reply == BUSY:
+        log.info("Another build of Sidelight is running and busy: it says so in its panel")
+        return False
+    if instance.reply == HANDING_OVER:
+        log.warning("The Sidelight running said it would close for this one, and hasn't yet")
+        QMessageBox.information(
+            None, "Sidelight", "The Sidelight that was running is still closing. Start Sidelight again in a moment."
+        )
+        return False
+    if instance.reply:
+        log.info("Sidelight is already running; asked it to show itself")
+        return False
+    log.info("An earlier Sidelight is running (it didn't answer); asking whether to close it")
+    answer = QMessageBox.question(
+        None,
+        "Sidelight is already running",
+        "An earlier Sidelight is still running, so this one didn't start.\n\nClose that one and start this one? It "
+        "closes the way it does when you quit it.",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        QMessageBox.StandardButton.Yes,
+    )
+    if answer != QMessageBox.StandardButton.Yes:
+        return False
+    if instance.take_over():
+        log.info("Closed the earlier Sidelight to start this one")
+        return True
+    QMessageBox.warning(
+        None,
+        "Sidelight",
+        "The Sidelight that's running didn't close. Quit it from its tray icon (or end it in Task Manager), then "
+        "start Sidelight again.",
+    )
+    return False

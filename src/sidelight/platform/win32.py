@@ -153,6 +153,42 @@ if IS_WINDOWS:
     _sig(advapi32.GetTokenInformation, wt.BOOL, wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD))
     _sig(dwmapi.DwmGetWindowAttribute, ctypes.c_long, wt.HWND, wt.DWORD, ctypes.c_void_p, wt.DWORD)
     _sig(shell32.SetCurrentProcessExplicitAppUserModelID, ctypes.c_long, wt.LPCWSTR)
+    _sig(kernel32.CreateJobObjectW, wt.HANDLE, ctypes.c_void_p, wt.LPCWSTR)
+    _sig(kernel32.AssignProcessToJobObject, wt.BOOL, wt.HANDLE, wt.HANDLE)
+    _sig(kernel32.TerminateJobObject, wt.BOOL, wt.HANDLE, wt.UINT)
+    _sig(kernel32.WaitNamedPipeW, wt.BOOL, wt.LPCWSTR, wt.DWORD)
+
+ERROR_FILE_NOT_FOUND = 2
+
+
+def pipe_exists(name: str) -> bool:
+    """Whether the named pipe ``name`` (as a QLocalServer is named, or its full ``\\\\.\\pipe\\…`` path) is there. It's
+    only looked for, not connected to."""
+    if not IS_WINDOWS:
+        return False
+    path = name if name.startswith("\\\\.\\pipe\\") else "\\\\.\\pipe\\" + name
+    if kernel32.WaitNamedPipeW(path, 1):  # 1 ms: 0 would wait as long as the server set
+        return True
+    return ctypes.get_last_error() != ERROR_FILE_NOT_FOUND  # there, all its instances busy
+
+
+class Job:
+    """A Windows job object: a command Sidelight runs goes in one, so Stop (or the time limit) ends it together with
+    every process it started. Closing the job leaves running processes alone: an app a command opened stays open."""
+
+    def __init__(self) -> None:
+        self.handle = kernel32.CreateJobObjectW(None, None) if IS_WINDOWS else None
+
+    def add(self, process_handle: int) -> bool:
+        return bool(self.handle and process_handle and kernel32.AssignProcessToJobObject(self.handle, process_handle))
+
+    def terminate(self, exit_code: int = 1) -> bool:
+        return bool(self.handle and kernel32.TerminateJobObject(self.handle, exit_code))
+
+    def close(self) -> None:
+        handle, self.handle = self.handle, None
+        if handle:
+            kernel32.CloseHandle(handle)
 
 
 def cursor_pos() -> tuple[int, int]:

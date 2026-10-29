@@ -78,13 +78,23 @@ class WindowPicker(PopupList):
 class TaskWindowPicker(PopupList):
     """Which window "Do it" works in; ``chosen(hwnd)``. Picking one is the go-ahead. ``task`` (one the user didn't type
     just now, e.g. their last message) is shown, so they know what they're saying yes to; ``first`` is the window most
-    likely meant (a screenshot's)."""
+    likely meant (a screenshot's); ``environment`` is the one whose values go with the task."""
 
     def __init__(
-        self, windows: list[WindowInfo], process_name, model_label: str, parent=None, *, task: str = "", first: int = 0
+        self,
+        windows: list[WindowInfo],
+        process_name,
+        model_label: str,
+        parent=None,
+        *,
+        task: str = "",
+        first: int = 0,
+        environment: str = "",
     ) -> None:
         shown = task if len(task) <= TASK_PREVIEW_CHARS else task[: TASK_PREVIEW_CHARS - 1] + "…"
         about = f"Task: “{html.escape(shown)}”<br>" if task else ""
+        if environment:
+            about += f"With the values of the environment “{html.escape(environment)}”.<br>"
         super().__init__(
             "Which window should Sidelight work in?",
             parent,

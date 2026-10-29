@@ -285,6 +285,7 @@ class GuideBar(QWidget):
         self.close_button = QToolButton()
         set_glyph(self.close_button, "close", "text_dim", 12)
         self.close_button.setToolTip("Stop pointing")
+        self.close_button.setAccessibleName("Stop pointing")
         self.close_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.close_button.clicked.connect(self.close_clicked)
         top.addWidget(self.close_button, 0, Qt.AlignmentFlag.AlignTop)

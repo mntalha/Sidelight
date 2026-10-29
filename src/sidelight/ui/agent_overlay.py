@@ -17,6 +17,7 @@ from collections.abc import Callable
 from PySide6.QtCore import QObject, QPoint, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QGuiApplication
 from PySide6.QtWidgets import (
+    QComboBox,
     QFrame,
     QGraphicsDropShadowEffect,
     QHBoxLayout,
@@ -205,8 +206,22 @@ class TaskBox(QWidget):
         self.question = _label()
         layout.addWidget(self.question)
         self.edit = QLineEdit()
+        self.edit.setAccessibleName("What Sidelight should do")
         self.edit.returnPressed.connect(self._submit)
         layout.addWidget(self.edit)
+        self.env_row = QWidget()
+        env_layout = QHBoxLayout(self.env_row)
+        env_layout.setContentsMargins(0, 0, 0, 0)
+        env_layout.setSpacing(6)
+        env_label = _label("Dim")
+        env_label.setText("Environment")
+        env_layout.addWidget(env_label)
+        self.env_combo = QComboBox()
+        self.env_combo.setAccessibleName("Environment")
+        self.env_combo.setToolTip("Its values go with the task; secret values never go to the model")
+        env_layout.addWidget(self.env_combo, 1)
+        self.env_row.hide()
+        layout.addWidget(self.env_row)
         row = QHBoxLayout()
         row.setSpacing(6)
         self.hint = _label("Faint")
@@ -222,7 +237,14 @@ class TaskBox(QWidget):
         layout.addLayout(row)
         self.setFixedWidth(BOX_WIDTH)
 
-    def open_for_task(self, area: Rect | None, app: str) -> None:
+    def open_for_task(self, area: Rect | None, app: str, environments: list[str] | None = None, active: str = "") -> None:
+        """Ask what to do in ``app``'s window; with ``environments``, which one the task uses (``active`` first)."""
+        self.env_combo.clear()
+        self.env_combo.addItem("None", "")
+        for name in environments or []:
+            self.env_combo.addItem(name, name)
+        self.env_combo.setCurrentIndex(max(0, self.env_combo.findData(active)))
+        self.env_row.setVisible(bool(environments))
         self._open(
             area,
             title=f"What should Sidelight do in {app}?",
@@ -233,8 +255,13 @@ class TaskBox(QWidget):
         )
 
     def open_for_question(self, area: Rect | None, question: str) -> None:
+        self.env_row.hide()
         self._open(area, title="Sidelight asks", question=question, placeholder="Your answer", go="Reply",
                    hint="Esc stops the task.")
+
+    def environment(self) -> str:
+        """The environment picked for the task ("" = none)."""
+        return (self.env_combo.currentData() or "") if not self.env_row.isHidden() else ""
 
     def _open(self, area: Rect | None, *, title: str, question: str, placeholder: str, go: str, hint: str) -> None:
         self.title.setText(title)

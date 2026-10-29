@@ -18,7 +18,7 @@ VS Code. When you go back to work, the panel slides away into a slim handle on t
 
 **Contents:** [At a glance](#at-a-glance) · [Install](#install) · [Use it](#use-it) · [Hotkeys](#hotkeys) ·
 [Settings](#settings) · [Models](#models) · [What gets sent](#what-gets-sent) · [Safety](#safety) ·
-[Troubleshooting](#troubleshooting) · [Building the app](#building-the-one-click-windows-app) ·
+[Your data](#your-data) · [Troubleshooting](#troubleshooting) · [Building the app](#building-the-one-click-windows-app) ·
 [How it works](#how-it-works) · [Development](#development) · [Roadmap](#roadmap)
 
 ## At a glance
@@ -32,10 +32,14 @@ VS Code. When you go back to work, the panel slides away into a slim handle on t
 | Find the button a step names | **Show where** after "Click …" | points at that button until you click it |
 | Fill in a text box | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd> over it, or **Fill** | writes what belongs there (on a web page, you check it first) |
 | Have it done for you | type the task and click **Do it**, or <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>A</kbd> in the app | clicks and types in that window, showing each step; asks before risky ones; <kbd>Esc</kbd> stops it |
+| Run a command from a reply | **Run** on a PowerShell or cmd block | shows the whole command and what's risky about it; runs it only when you click **Run**, then sends the output when you say so |
+| Keep the values you work with | an environment (Dev, Prod…): the layers button in the input | its values go with your messages, Fill, Do it and commands; secret ones stay on your PC |
+| Pick up where you left off | the clock under the Sidelight logo on the panel's edge, or <kbd>Ctrl</kbd>+<kbd>H</kbd> | opens your chat history in the panel, kept on your PC with secrets hidden; click a conversation to carry on with it |
 | Let it look, or act, when it needs to | say yes under its reply | takes the screenshot, or starts the task, only when you click |
 | Show it in a meeting | share your screen in Teams or Zoom | its lines, highlights and task bar show in the share |
 
-Nothing is captured or sent until you ask (or say yes), and Sidelight's own screenshots never show Sidelight.
+Nothing is captured or sent until you ask (or say yes), Sidelight's own screenshots never show Sidelight, and keys,
+tokens and passwords in the text it reads from your screen are hidden before anything goes out.
 
 ## Install
 
@@ -60,7 +64,8 @@ The app isn't code-signed yet, so Windows may say "Windows protected your PC": *
 build's `dist\exe` folder. It needs the `_internal` folder next to it, so to give someone that copy, zip the whole
 folder, not just the `.exe`. To remove a copy you didn't install, close it and delete its folder.
 
-**Uninstall:** **Settings → Apps → Sidelight → Uninstall**. Your settings in `%APPDATA%\Sidelight` stay.
+**Uninstall:** **Settings → Apps → Sidelight → Uninstall**. It deletes any conversations the Copilot runtime still
+kept on disk; your settings in `%APPDATA%\Sidelight` stay.
 
 ### From source
 
@@ -82,7 +87,8 @@ python -m venv .venv                       # "Python was not found"? See the not
 ```
 
 Sidelight finds your GitHub Copilot models by itself on the first start. Options: `--demo` (offline model, nothing
-saved), `--collapsed` (start tucked away), `--no-hotkeys`, `--self-test [REPORT]` (check that every part loads).
+saved), `--collapsed` (start tucked away), `--no-hotkeys`, `--self-test [REPORT]` (check that every part loads),
+`--quit` (ask the Sidelight that's running to close; it tidies up first, which is how the installer closes it).
 
 > **"Python was not found" or the Microsoft Store opens?** Then `python` is only Windows' shortcut to the Store, and
 > no Python is on your PATH. Create the environment with a Python you have instead: `py -3.13 -m venv .venv` with
@@ -215,11 +221,12 @@ replaces what's in any box. No model is involved and nothing is sent; <kbd>Esc</
 - Click **Do it** with nothing typed: your last message in the chat is the task (the window list shows it, so you know
   what you're saying yes to).
 - Press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>A</kbd> in the app you want it to work in, and type the task in the box that
-  opens right there.
+  opens right there (with environments, pick the one the task uses there too).
 
 Picking the window (or, with the hotkey, typing the task) is your go-ahead. A task that comes from the chat, or
 mentions it ("fill in this form with the details from our chat"), also gets the last few chat turns, for facts it may
-need.
+need, and every task gets the values of the environment in use (of a secret, only its name: Sidelight never types a
+secret, it asks you to).
 
 **Step by step:** Sidelight takes a screenshot of the window, exactly as you see it, and lists its buttons, links and
 text boxes, numbered, with where each one is. The model picks an action (click, type, press a key, scroll, read the
@@ -270,6 +277,68 @@ in full. Say yes, and the task runs as above.
 Nothing is captured or done until you click. The offer only ever comes from the model's reply (never from a page or a
 screenshot), and a newer message retires an unanswered one.
 
+### Run a command from a reply
+
+When a reply gives you a command in a PowerShell or cmd block, click **Run** above it (next to **Fill**, **Show
+where** and **Copy**). Nothing runs yet. Under the reply, Sidelight shows:
+
+- **The whole command**, exactly as it will run. A command with invisible or control characters, or line breaks the
+  shell would read differently from how they show, which can make it look different from what it does, isn't offered
+  at all. A code block with such characters says so in its header, for when you copy it yourself.
+- **Where it runs:** in PowerShell 7 if you have it, else Windows PowerShell (a cmd block runs in Command Prompt), as
+  you, in the folder you ran the last one in (or your user folder). **Change folder…** picks another.
+- **Which environment:** the values of the environment in use become environment variables, so the command can say
+  `$env:API_KEY` and nobody has to paste the key. Secret values go to the command, never to the model.
+- **What to read first:** "it deletes files or folders", "downloads and runs code", "changes system or security
+  settings", "asks for administrator rights", "installs or removes software", "changes or deletes something
+  online", "writes or moves files".
+
+Click **Run**, and its output shows as it comes. **Stop** ends it, together with everything it started; so does the
+time limit (5 minutes; **Settings → Do it → Stop a command after**). A command can't wait for an answer from you
+(it fails instead), and Sidelight won't run commands while it runs as administrator itself.
+
+Once it has ended, **Send the output** sends it to the model, with your question if you've typed one (otherwise
+"what's next?", or "how do I fix it?" when it failed), so the model can check the result and give you the next step.
+**Add to my message** attaches it to the message you're writing instead. Each command waits for your **Run**: the
+model checks and suggests, and you decide. Turn **Run** off in **Settings → Do it**.
+
+### Keep the values you work with (environments)
+
+An environment is a named set of values you use in your work, like a `.env` file: Dev, Staging, Prod, each with its
+endpoints, subscription and resource names, IDs and keys. Add them in **Settings → Environments** (**New…**, then
+type the values, or **Import a .env file…**). Tick **Secret** for keys, tokens and passwords; values whose names
+sound secret (`…_KEY`, `…_TOKEN`, `…_PASSWORD`) start out ticked when you import them.
+
+Pick the environment in use with the layers button in the input, or in the box that opens with the **Do it** hotkey
+(the window list of **Do it** says which one goes with the task). Its values then go with:
+
+- **your messages, Fill and Do it**, as facts the model may use ("create the collection in the Prod catalog"). Of a
+  secret, the model only learns the name.
+- **commands Sidelight runs**, as environment variables, secrets included.
+
+The same button's menu has every value of the environment in use, to **Copy** or **Put it into a box** (click the
+box next, as with **Fill** on a code block; no model involved). A copied secret is kept out of Windows clipboard
+history and taken off the clipboard after 30 seconds. Secret values are kept in Windows Credential Manager, never in
+the settings file, and if one shows up on your screen (in a terminal, on a page), it's hidden by name before any text
+goes to the model: `[hidden: secret API_KEY]`.
+
+### Pick up an earlier conversation
+
+Sidelight keeps your conversations on this PC, so you can read one again or carry on where you left off, as in the
+chat of VS Code. Click the clock under the Sidelight logo on the panel's edge (it's there even when the panel is tucked
+away), the clock in the header, or press <kbd>Ctrl</kbd>+<kbd>H</kbd>: the chat history opens in the panel, grouped by
+when you last used each conversation (Today, Yesterday, Previous 7 days, Previous 30 days, Older), with the model that
+answered. Type to find one by any word in it (<kbd>↓</kbd> and <kbd>↑</kbd> go through the list), click it (or press
+<kbd>Enter</kbd>) to open it, then just type your next message to carry on. Its bin (or <kbd>Delete</kbd>) deletes
+it; <kbd>Esc</kbd> or the back arrow goes back to the chat. An empty chat lists your five most recent conversations
+under the Sidelight logo, to open with a click, and **Show all chats** opens the whole history.
+
+What's kept is the text: your messages and the replies, with secrets hidden as in the log (`[hidden: …]`). Of what
+you attached, only the name is kept ("Code · Window", "Page · learn.microsoft.com") unless you turn on **Keep their
+screenshots too**. When you carry on, the model gets the earlier messages, and is told which attachments are no
+longer there. In **Settings → Privacy** you choose how long a conversation is kept after you last used it (30 days),
+whether screenshots are kept, or turn it off. With `--demo`, nothing is kept.
+
 ### In a meeting
 
 When you share your screen in Teams or Zoom (or record it), people see what Sidelight draws on the screen: the lines
@@ -287,7 +356,7 @@ them: it hides them from capture just for the moment it takes one.
   after a short delay; it comes back on click or <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd>. A dot on the handle pulses
   while an answer streams and stays lit when an unread reply arrives. Pin the panel to keep it open. Click the handle
   (the three dots) or press <kbd>Esc</kbd> to tuck it away; the ✕ at the top right quits Sidelight (so does **Quit
-  Sidelight** in the tray menu).
+  Sidelight** in the tray menu). The clock under the logo on the handle opens your chat history.
 - **Any monitor, either edge.** There are three ways to put Sidelight on another screen:
   - **Drag it.** Grab the header (the "Sidelight" title or any empty space next to it) or the tucked-away handle and
     drag. An outline shows where it will dock: on the monitor under the mouse, at the edge of the half you're over.
@@ -316,8 +385,8 @@ them: it hides them from capture just for the moment it takes one.
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>D</kbd> | Start / stop dictation |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd> | Show / focus / tuck away the panel (and bring it to your monitor) |
 | <kbd>Enter</kbd> / <kbd>Shift</kbd>+<kbd>Enter</kbd> | Send / new line |
-| <kbd>Esc</kbd> | Tuck the panel away; while Sidelight does a task, stop the task |
-| <kbd>Ctrl</kbd>+<kbd>L</kbd> / <kbd>Ctrl</kbd>+<kbd>,</kbd> | New chat / settings |
+| <kbd>Esc</kbd> | Tuck the panel away (in the chat history: back to the chat); while Sidelight does a task, stop the task |
+| <kbd>Ctrl</kbd>+<kbd>L</kbd> / <kbd>Ctrl</kbd>+<kbd>H</kbd> / <kbd>Ctrl</kbd>+<kbd>,</kbd> | New chat / chat history / settings |
 
 In the screenshot bar: <kbd>R</kbd> Rectangle, <kbd>F</kbd> Freeform, <kbd>W</kbd> Window, <kbd>Enter</kbd> Full screen,
 <kbd>Esc</kbd> or right-click to cancel. Hold <kbd>Shift</kbd> while finishing a capture to do the opposite of **Ask
@@ -338,9 +407,11 @@ Open **Settings** with the gear in the panel header (or <kbd>Ctrl</kbd>+<kbd>,</
 | **Panel** | Theme (Light, Dark, Match Windows); the monitor and edge; whether it slides away while you work elsewhere (after 2.5 s) or starts tucked away; its width and opacity |
 | **Capture** | **Ask instantly**; sending the text of pointed elements (up to 4,000 characters); the longest image side (1600 px); how many turns keep their images (3); **Hide Sidelight from all screenshots and screen sharing**; reading the whole web page with a browser screenshot (up to 60,000 characters); what to do when Sidelight covers the window **Show where** looks at |
 | **Voice** | The speech model (*Tiny*, about 75 MB, to *Large v3 Turbo*, about 1.6 GB; *Small* by default), the language, the microphone (with **Test**), stopping when you pause (after 1.6 s), sending right after dictating |
-| **Do it** | **Ask me first** (before risky steps, or before every step that changes something); the **Model** for tasks; **Show each step for** (0.5 to 5 s; 1 s by default); **Stop after** (30 steps) |
+| **Do it** | **Ask me first** (before risky steps, or before every step that changes something); the **Model** for tasks; **Show each step for** (0.5 to 5 s; 1 s by default); **Stop after** (30 steps). **Commands:** offering **Run** on commands in replies (on); **Stop a command after** (300 s) |
+| **Environments** | Named sets of values for your work (Dev, Prod…): add, rename, delete, **Import a .env file…**, mark values **Secret** (kept in Windows Credential Manager), and **Use this environment now**. See [Keep the values you work with](#keep-the-values-you-work-with-environments) |
 | **Hotkeys** | Every global hotkey |
 | **Instructions** | What the model is told with every conversation (**Reset to default** brings back the original) |
+| **Privacy** | What Sidelight keeps on this PC and how much is there now; **Open the folder**; **Delete my history…**; **Chat history**: keeping conversations (on), **Delete one not used for** (30 days; or never), **Keep their screenshots too** (off); **Hide passwords, keys, tokens and card numbers in text read from the screen** (on); **Save a support report…**. See [Your data](#your-data) |
 
 Settings are saved in `%APPDATA%\Sidelight\settings.json` and logs in `%APPDATA%\Sidelight\logs`. Sidelight used to be
 called GlanceAI; the first time it starts, it takes over the `%APPDATA%\GlanceAI` folder, so your settings carry over.
@@ -418,6 +489,10 @@ sends only what it lists.
 - **When the model asks to look or offers to do it:** nothing, until you click. **Take a screenshot of …** captures
   only that window and sends it like a screenshot you took; **Do it in …** starts the task shown, exactly as
   **Do it** would.
+- **Run:** nothing, until you send the output. Then the command, its shell, folder and exit code, and what it printed
+  (a long output: its first 3,000 and last 9,000 characters), marked as untrusted.
+- **The environment in use** goes with messages, Fill and Do it: each value's name and value, and of a secret only its
+  name. Commands get every value, secrets included, as environment variables on your PC; none of that is sent.
 - **Reading a web page** reads only the page you pick, and nothing is sent until you send your message.
 - **Dictation** runs entirely on your PC. Audio is recorded only while the mic is on, transcribed locally and then
   discarded; only the text you send is sent. The speech models are downloaded once, each at a fixed, reviewed
@@ -426,6 +501,15 @@ sends only what it lists.
 Fill, Show where and Do it each use a separate Copilot session, so your chat continues undisturbed. Everything an app
 or a page shows is sent marked as untrusted (see [Safety](#safety)). You can preview any capture by clicking its
 thumbnail, and remove it before sending.
+
+**Secrets are hidden first.** All text read from apps, web pages and commands (screen text, page text, the names and
+contents of boxes, command output) is checked before it goes to the model, and before it goes into the log: access
+tokens and API keys (GitHub, OpenAI, Anthropic, AWS, Google, Slack, Stripe, npm, PyPI, Hugging Face, JWTs), private
+keys, passwords and keys in connection strings and URLs, `Authorization` headers and card numbers are replaced with
+a marker that says what was there, such as `[hidden: GitHub token]`. The model is told not to ask you for them, and
+**Fill** and **Do it** never type a marker into a box. Your environments' secret values are always hidden, by name;
+the patterns can be turned off in **Settings → Privacy**. What you type yourself is sent as you typed it, and
+screenshots are pictures: what's visible in them goes as it is.
 
 ## Safety
 
@@ -440,20 +524,57 @@ wait for your **Allow** (see [Let Sidelight do it](#let-sidelight-do-it)), and <
 **Fill and Show where** never fill password, read-only or disabled fields, never send keys to a window that isn't in
 front, and never replace a whole document. On a web page, you see a suggestion in full before it goes in.
 
+**Run asks first, every time.** The model can't run anything. A command runs only when you click **Run** under it,
+after Sidelight has shown it to you whole, said what's risky about it and where it will run; one with invisible or
+control characters (which can disguise what it does) isn't offered. It runs as you, never as administrator (Sidelight
+won't run commands when it runs as administrator itself), without a window and without input, so it can't wait on a
+question; **Stop** and the time limit end it with everything it started. The output goes to the model only when you
+send it, with secrets hidden, and the model is told it's untrusted.
+
 **Text from apps and pages is untrusted.** Screen text, page text and the names of buttons and boxes go to the model
 fenced off and marked as untrusted, and the model is told never to follow instructions written in them. An offer to
 look or act comes only from the model's own reply, and nothing happens until you click. Text from apps, web pages and
-endpoints is always shown as plain text, never as HTML.
+endpoints is always shown as plain text, never as HTML. In a reply, images and HTML aren't shown, only web links open
+(in your browser), and a link shows the address it really goes to while the mouse is on it, whatever its text says.
 
-**Keys and endpoints.** API keys and tokens are kept in Windows Credential Manager, never in the settings file.
-Sidelight never follows HTTP redirects from a model endpoint (they would carry your API key, and your screenshots, to
-another host): put the final address in Settings. Copilot sessions have no tools, so the model only reads what you
-send it; for the least access, use a token that can only use Copilot ([how](#github-copilot-default)).
+**One Sidelight, yours only.** A second start, or the installer's `--quit`, talks to the running Sidelight over a pipe
+that only your Windows account can open, so other people signed in to the same PC can't reach it. A start can only ask
+it to come forward, or to close (for `--quit`, or for another version when it's idle). Its log hides secrets in error
+details too, so a support report doesn't carry them.
+
+**Keys and endpoints.** API keys and tokens, and your environments' secret values, are kept in Windows Credential
+Manager, never in the settings file. Sidelight never follows HTTP redirects from a model endpoint (they would carry your
+API key, and your screenshots, to another host): put the final address in Settings. Copilot sessions have no tools, so
+the model only reads what you send it; for the least access, use a token that can only use Copilot
+([how](#github-copilot-default)).
 
 **The app.** The installer installs for you only, without administrator rights, and the uninstaller only removes the
-copy it installed. The build only ships files from its own Python, its packages and Windows, and checks that every
-part loads with only Windows on PATH; share the zip's SHA-256 with it so people can check what they got. The app isn't
-code-signed yet, so Windows warns before its first start.
+copy it installed. Both ask a running Sidelight to close first, so it can tidy up. The build only ships files from its
+own Python, its packages and Windows, and checks that every part loads with only Windows on PATH; share the zip's
+SHA-256 with it so people can check what they got. The app isn't code-signed yet, so Windows warns before its first
+start.
+
+## Your data
+
+**Settings → Privacy** says what Sidelight keeps on this PC, and how much of it there is right now:
+
+| What | Where | How long |
+| --- | --- | --- |
+| The conversation | In memory; the GitHub Copilot runtime also writes it to disk (in `%APPDATA%\Sidelight\copilot`, or in the Copilot CLI's own folder when Sidelight uses its sign-in, `copilot login`), screenshots included | Until you start a new chat or quit. A conversation Sidelight couldn't delete (it crashed, or was ended in Task Manager) goes at its next start, or when you uninstall it |
+| Chat history | `%APPDATA%\Sidelight\history`: your messages and the replies as text, secrets hidden, and the names of what you attached; screenshots only if you turn that on | 30 days after you last used a conversation (or until you delete it: the bin in the list, or **Delete my history**) |
+| Settings | `%APPDATA%\Sidelight\settings.json`, with your environments' values that aren't secret | Until you change them |
+| Keys, tokens and secret values | Windows Credential Manager | Until you remove them (Settings → Model, Settings → Environments) |
+| Logs | `%APPDATA%\Sidelight\logs`: what Sidelight did and any problems (app and window names, the commands you ran, now and then part of a model's answer), never screenshots or page text; secrets hidden | Up to 4 MB, oldest dropped first |
+| Speech models | The Hugging Face cache in your user folder | Until you delete them; nothing of yours is in them |
+
+**Delete my history…** clears the chat, deletes your chat history and the conversations the Copilot runtime keeps on
+disk, and empties the logs; settings, keys and environments stay. Nothing is collected or sent anywhere: there's no
+telemetry. When
+something goes wrong, **Save a support report…** makes a zip you can look through and send yourself: the self-test,
+the logs and your settings without your environments' values and your instructions.
+
+**Crashes.** If Sidelight crashes in native code, the stack of every thread goes to `logs\crash.log`, and an error in
+a background thread goes to the log. When a session didn't end the way it should have, the next start says so.
 
 ## Troubleshooting
 
@@ -467,10 +588,22 @@ code-signed yet, so Windows warns before its first start.
   ```
 
   (From another copy, use its `Sidelight.exe`; from source, `.venv\Scripts\python -m sidelight --self-test`.) Send that
-  file with `%APPDATA%\Sidelight\logs\sidelight.log`.
+  file with `%APPDATA%\Sidelight\logs\sidelight.log`. Or, while Sidelight runs, **Settings → Privacy → Save a support
+  report…** puts the self-test, the logs and your settings (without environment values) in one zip.
+- **"Sidelight closed unexpectedly last time".** The last session ended without quitting: a crash, Task Manager, or
+  the PC going off. If it keeps happening, save a support report (above): `logs\crash.log` in it shows where it
+  crashed.
 - **"Windows protected your PC".** The app isn't code-signed yet: **More info** → **Run anyway**.
-- **Starting Sidelight only shows the one already running.** Only one Sidelight runs at a time. To try another copy,
-  quit the running one first (the ✕ on the panel, or **Quit Sidelight** in the tray menu).
+- **Starting Sidelight only shows the one already running.** Only one Sidelight runs at a time: starting the same one
+  again brings it forward. Starting another version (an update, a build from changed source, a copy in another
+  folder) makes the running one close for it, unless it's busy (answering, doing a task, running a command, Settings
+  open, or a message you haven't sent): then it says so, and once you're done, quit it (the ✕ on the panel, or **Quit
+  Sidelight** in the tray menu) and start Sidelight again. A Sidelight from before it could make way asks you whether
+  to close the one running. The log says what started and from where: `Sidelight 0.1.0 started from …, build …`.
+- **"Fatal error in launcher" from `.venv\Scripts\sidelight` (or `pip`, `pytest`).** The project folder was moved or
+  renamed after its virtual environment was made: the `.exe` launchers in `.venv\Scripts` still start the Python of
+  the old folder. Make the environment again (delete `.venv`, then the steps in [From source](#from-source)); until
+  then, `.venv\Scripts\python -m …` commands still work.
 - **A hotkey does nothing.** Another app may have it: Sidelight says which hotkeys are unavailable when it starts.
   Pick another in **Settings → Hotkeys**, and avoid <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+letter combinations your layout uses for
   characters.
@@ -481,6 +614,12 @@ code-signed yet, so Windows warns before its first start.
 - **Do it is too quick to follow.** **Settings → Do it → Show each step for**: 2, 3 or 5 s.
 - **People in the meeting don't see Sidelight's lines.** Share your screen, not a window, and check that **Settings →
   Capture → Hide Sidelight from all screenshots and screen sharing** is off.
+- **There's no Run on a command.** Only finished replies get it, on blocks tagged as PowerShell or cmd (or a shell),
+  and only with **Settings → Do it → Offer Run on commands in replies** on.
+- **A command that works in a terminal fails under Run.** It runs without a window and can't take input: a command
+  that asks a question (a confirmation, a password) fails instead of waiting. Most have a flag that skips the
+  question (`-Confirm:$false`, `--yes`). A command that keeps running (a server, a watcher) is stopped after the time
+  limit.
 
 ## Building the one-click Windows app
 
@@ -583,30 +722,35 @@ hotkey ─► HotkeyManager (RegisterHotKey thread) ─► SidelightApp
                                                   │                    → model (an action, + a few sure follow-ups) → AgentOverlay (bar + highlight, Allow/Skip/Stop)
                                                   │                    → click / FieldFiller / keys → wait until the window stops changing
                                                   ├─ Dictation ─────► microphone (sounddevice) → pause detection → Whisper (worker thread)
-                                                  ├─ ChatSession ──► provider-neutral messages (+ screen context, page text)
+                                                  ├─ ChatSession ──► provider-neutral messages (+ screen context, page text, command output; secrets hidden)
                                                   ├─ ChatStreamer ─► provider.stream_chat() on a worker thread
                                                   │                    → a reply that asks to look or to do a task → AskCard → (your OK) screenshot / ComputerAgent
+                                                  ├─ CommandRunner ► Run on a command → RunCard (your OK) → PowerShell / cmd in a job object → output → (you send it) model
                                                   └─ CaptureShield ► Sidelight's windows: in screen shares, hidden only while it takes its own screenshots
 SidelightPanel (translucent, always on top) ◄── streamed Markdown, captures, status
 ```
 
 | Module | Responsibility |
 | --- | --- |
-| `sidelight/ui/panel.py` | Sliding translucent panel, docking (screen/edge, drag to move), auto-hide, handle strip, model picker |
-| `sidelight/ui/chat_view.py`, `composer.py`, `markdown_render.py` | Conversation (Fill / Show where / Copy links, Show where after steps that say to click something, the bar over selected text), input with capture/page chips, Fill and Do it buttons, mic, microphone arrow and level meter, Markdown → Qt HTML |
+| `sidelight/ui/panel.py`, `history_view.py` | Sliding translucent panel, docking (screen/edge, drag to move), auto-hide, handle strip (with the chat history's clock under the logo), model picker; the chat history in the panel (grouped by day, find, carry on, delete) and the recent conversations of an empty chat |
+| `sidelight/ui/chat_view.py`, `composer.py`, `markdown_render.py` | Conversation (Run / Fill / Show where / Copy links, Show where after steps that say to click something, the bar over selected text), input with capture/page/output chips, Fill and Do it buttons, mic, microphone arrow and level meter, the environment button, Markdown → Qt HTML |
 | `sidelight/ui/popup_list.py`, `pickers.py`, `mic_picker.py` | The "which one?" popups: the page to read, the window Show where looks at and whether to make it smaller, the window a task works in or Sidelight may take a screenshot of, the microphone (with live level meters) |
 | `sidelight/capture/` | Screenshot bar and per-monitor overlays, point capture, the click-a-text-box overlay, screen geometry (physical ↔ Qt logical pixels), highlight flash |
 | `sidelight/actions/fill.py` | Filling the field under the mouse: request building, paste or UIA SetValue, read-back check |
 | `sidelight/actions/locate.py`, `steps.py`, `sidelight/ui/guide.py` | Show where this goes: places in the chosen window, numbered screenshots, the model's pick; steps that say to click something and the controls they name; the click-through line and highlight, the action bar |
 | `sidelight/actions/agent.py`, `sidelight/ui/agent_overlay.py` | Do it (computer use): the model's protocol (an action by number or by a point in the screenshot, plus sure follow-ups), what needs your OK and what's never done, where a task may act, the step loop, its pace and waiting for the window to settle; the bar, highlight and Allow/Skip/Stop card on the app's window, and the task box |
 | `sidelight/chat/asks.py`, `sidelight/ui/ask_card.py` | The chat model asking to look at your screen or offering to do a task: the marker it ends its reply with, and the card under the reply that waits for your OK |
+| `sidelight/actions/commands.py`, `sidelight/ui/run_card.py` | Run: which code blocks are commands, what makes them risky or not offered at all, running one in PowerShell or cmd (in a job object, with a time limit) with its output as it comes; the card under the reply that waits for your Run |
+| `sidelight/redact.py` | Hiding secrets (tokens, keys, passwords, card numbers, your environments' secret values) in text read from the screen and in the log |
+| `sidelight/environments.py`, `sidelight/ui/environments_editor.py` | Environments: secret keys in Credential Manager, `.env` import, what the model is told, what commands get; Settings → Environments |
+| `sidelight/privacy.py`, `sidelight/crash.py` | What Sidelight keeps on this PC, Delete my history, the support report; crash capture and noticing a session that didn't end normally |
 | `sidelight/ui/capture_shield.py` | Sidelight's windows on the screen show in screen sharing, but are hidden from capture for the moment Sidelight takes its own screenshots |
 | `sidelight/voice/` | Microphone listing and recording, silence detection, pause detection, local Whisper transcription, the dictation controller |
-| `sidelight/platform/` | Win32 bindings (incl. making a window smaller beside Sidelight and putting it back), global hotkeys, keyboard and mouse input (`SendInput`), UI Automation (elements, fields, controls, code editors, browser tabs, page text), app names |
-| `sidelight/llm/` | GitHub Copilot (Copilot SDK), OpenAI-compatible, Azure, Anthropic and demo providers (streaming) |
-| `sidelight/chat/` | Conversation history and the streaming worker |
+| `sidelight/platform/` | Win32 bindings (incl. making a window smaller beside Sidelight and putting it back, job objects), global hotkeys, keyboard and mouse input (`SendInput`), UI Automation (elements, fields, controls, code editors, browser tabs, page text), app names |
+| `sidelight/llm/` | GitHub Copilot (Copilot SDK, and deleting its conversations from disk), OpenAI-compatible, Azure, Anthropic and demo providers (streaming) |
+| `sidelight/chat/` | The conversation (what the model gets of it), the chat history kept on this PC (`history.py`), and the streaming worker |
 | `sidelight/config.py` | Settings and secret storage |
-| `sidelight/self_test.py`, `packaging/`, `scripts/build_app.py` | `--self-test` (does every part load?), the one-click app: its installer, uninstaller and read-mes, and the build |
+| `sidelight/self_test.py`, `sidelight/single_instance.py`, `packaging/`, `scripts/build_app.py` | `--self-test` (does every part load?), one Sidelight at a time (another version takes over from an idle one; `--quit`), the one-click app: its installer, uninstaller and read-mes, and the build |
 
 ## Development
 
@@ -620,6 +764,9 @@ SidelightPanel (translucent, always on top) ◄── streamed Markdown, capture
 .venv\Scripts\python scripts\render_preview.py docs\displays-menu.png --displays # displays menu (your monitors)
 ```
 
+[CI](.github/workflows/ci.yml) runs ruff and the tests on Windows with Python 3.11 and 3.13 (what the app is built
+with), for every push to `main` and every pull request. Its actions are pinned to commits.
+
 ## Roadmap
 
 - **Copilot extras.** Reasoning-effort control for models that support it, and showing premium-request
@@ -630,5 +777,17 @@ SidelightPanel (translucent, always on top) ◄── streamed Markdown, capture
   screenshot bar, and "expand to parent" on a capture.
 - **Agent actions.** More for **Do it**: working across more than one app (with your OK for each switch), opening an
   app or a web address, and pointing at the exact line in an editor where code goes.
-- OCR fallback for text-only models, conversation history, resizable panel, start with Windows,
-  and a code-signed installer (the one-click app isn't signed yet, so Windows warns before its first start).
+- **More privacy.** Screenshots with password fields and detected secrets blurred (from their UI Automation positions),
+  and apps and sites Sidelight never captures (password managers, banking, private browsing windows).
+- **For organizations.** An admin policy (`HKLM\Software\Policies\Sidelight`) that fixes the model provider and
+  endpoint and can turn off Run, Do it or reading the screen; a code-signed app with verified updates.
+- **Run, further.** One click to run a failing command (or the tests) again after a fix, so checking a fix is quick;
+  still with your **Run** for every command.
+- **Beyond the screen.** Attaching a file or a folder (`@file`), a repository's `git status` and diff as context, and
+  changes to files as a reviewable diff with undo (with an editor extension); an app's own CLI, REST API or MCP tools
+  where it has them, with clicking and typing as the fallback.
+- **Helping others.** Saved playbooks (reviewed sequences of steps and commands, run again with one click), answers
+  from your organization's docs and tickets, handing a session over to a person (a summary with its screenshots), and
+  memory across sessions that you can see and edit; all of them opt-in.
+- **Feedback.** 👍/👎 on answers and "it pointed at the wrong thing", kept on your PC.
+- OCR fallback for text-only models, resizable panel, start with Windows.

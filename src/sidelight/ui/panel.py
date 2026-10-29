@@ -50,6 +50,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QSizePolicy,
+    QStackedWidget,
     QToolButton,
     QToolTip,
     QVBoxLayout,
@@ -61,6 +62,7 @@ from sidelight.config import PanelSettings
 from sidelight.platform import win32
 from sidelight.ui.chat_view import ChatView
 from sidelight.ui.composer import Composer
+from sidelight.ui.history_view import HistoryView
 from sidelight.ui.icons import glyph_icon, logo_pixmap, refresh_glyphs, set_glyph
 from sidelight.ui.text import plain_tooltip
 from sidelight.ui.theme import PALETTE, QUIT_HOVER_GLYPH
@@ -124,10 +126,11 @@ def screens_left_to_right() -> list[QScreen]:
     return sorted(QGuiApplication.screens(), key=lambda s: (s.geometry().x(), s.geometry().y()))
 
 
-def _tool_button(glyph: str, tooltip: str, *, checkable: bool = False) -> QToolButton:
+def _tool_button(glyph: str, tooltip: str, *, checkable: bool = False, name: str = "") -> QToolButton:
     button = QToolButton()
     set_glyph(button, glyph, "text_dim", 16)
     button.setToolTip(tooltip)
+    button.setAccessibleName(name or tooltip.split(" (")[0])  # it has no text: screen readers read this instead
     button.setCheckable(checkable)
     button.setAutoRaise(True)
     return button
@@ -207,11 +210,15 @@ class DockPreview(QWidget):
 
 
 class HandleStrip(QWidget):
-    """The always-visible grip on the panel's edge: click it to slide the panel in or out."""
+    """The always-visible grip on the panel's edge: click it to slide the panel in or out. Under the Sidelight logo at
+    its top, the clock opens the chat history (it's there even when the panel is tucked away)."""
 
     clicked = Signal()
+    history_clicked = Signal()
 
-    STATUS_Y = 38  # centre of the streaming/unread dot
+    HISTORY_Y = 36  # top of the history button, under the logo
+    STATUS_Y = 68  # centre of the streaming/unread dot, under the history button
+    MIN_BUTTON_WIDTH = 18  # a narrower strip has no room for the history button
 
     def __init__(self, width: int, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -223,6 +230,14 @@ class HandleStrip(QWidget):
         self.side = "right"
         self._logo = logo_pixmap(16)
         self.toggle_tip = "Open / tuck away Sidelight"
+        self.setAccessibleName("Open or tuck away Sidelight")
+        self.history = QToolButton(self)
+        set_glyph(self.history, "history", "text_dim", 16)
+        self.history.setAutoRaise(True)
+        self.history.setFixedSize(20, 20)
+        self.history.setToolTip("Chat history (Ctrl+H)")
+        self.history.setAccessibleName("Chat history")
+        self.history.clicked.connect(self.history_clicked)
         self._anim = QVariantAnimation(self)
         self._anim.setStartValue(0.0)
         self._anim.setEndValue(1.0)
@@ -262,6 +277,11 @@ class HandleStrip(QWidget):
     def reset_press(self) -> None:
         """Forget a pending click (the press turned into a drag)."""
         self._pressed = False
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.history.move((self.width() - self.history.width()) // 2, self.HISTORY_Y)
+        self.history.setVisible(self.width() >= self.MIN_BUTTON_WIDTH)
 
     def _on_pulse(self, value: float) -> None:
         self._pulse = float(value)
@@ -342,6 +362,7 @@ class Header(QWidget):
         self.model = QComboBox()
         self.model.setObjectName("ModelCombo")
         self.model.setToolTip("Model")
+        self.model.setAccessibleName("Model")
         self.model.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.model.setMinimumContentsLength(8)
         self.model.setMaxVisibleItems(28)
@@ -349,13 +370,14 @@ class Header(QWidget):
         layout.addWidget(self.model, 1)
         layout.addSpacing(4)
         self.snip = _tool_button("camera", "Take a screenshot")
-        self.displays = _tool_button("displays", "Move Sidelight to another screen or edge")
+        self.displays = _tool_button("displays", "Move Sidelight to another screen or edge", name="Move Sidelight")
         self.displays.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.displays.setStyleSheet("QToolButton::menu-indicator { image: none; width: 0px; }")
-        self.pin = _tool_button("pin", "Keep open (don't auto-hide)", checkable=True)
+        self.pin = _tool_button("pin", "Keep open (don't auto-hide)", checkable=True, name="Keep open")
+        self.history = _tool_button("history", "Chat history (Ctrl+H)", checkable=True)
         self.new_chat = _tool_button("add", "New chat (Ctrl+L)")
         self.settings = _tool_button("settings", "Settings (Ctrl+,)")
-        for button in (self.snip, self.displays, self.pin, self.new_chat, self.settings):
+        for button in (self.snip, self.displays, self.pin, self.history, self.new_chat, self.settings):
             layout.addWidget(button)
         self.quit = QuitButton()  # tucking away is the handle's job (or Esc)
         layout.addSpacing(2)
@@ -409,6 +431,10 @@ class PanelContent(QWidget):
         column.setSpacing(8)
         self.header = Header()
         self.chat = ChatView()
+        self.history_view = HistoryView()  # shown in place of the chat
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self.chat)
+        self.pages.addWidget(self.history_view)
         self.status = QLabel()
         self.status.setObjectName("Status")
         self.status.setTextFormat(Qt.TextFormat.PlainText)  # quotes page titles and what endpoints said
@@ -417,7 +443,7 @@ class PanelContent(QWidget):
         self.room_banner = RoomBanner()
         self.composer = Composer()
         column.addWidget(self.header)
-        column.addWidget(self.chat, 1)
+        column.addWidget(self.pages, 1)
         column.addWidget(self.status)
         column.addWidget(self.room_banner)
         column.addWidget(self.composer)
@@ -449,6 +475,10 @@ class SidelightPanel(QWidget):
     stop_requested = Signal()
     region_requested = Signal()
     new_chat_requested = Signal()
+    history_requested = Signal()  # the clock under the logo or in the header, Ctrl+H: the chat history
+    chat_requested = Signal(str)  # a conversation picked in the chat history or an empty chat: its id
+    chat_delete_requested = Signal(str)  # its bin in the chat history: its id
+    history_settings_requested = Signal()  # Privacy settings… under the chat history
     quit_requested = Signal()
     room_done_requested = Signal()  # "Done" on the banner shown while a window is smaller beside Sidelight
     settings_requested = Signal()
@@ -475,6 +505,7 @@ class SidelightPanel(QWidget):
         self.content = PanelContent(settings, self)
         self.header, self.chat = self.content.header, self.content.chat
         self.composer, self.handle = self.content.composer, self.content.handle
+        self.history_view = self.content.history_view
         self._screen: QScreen | None = None
         self._progress = 0.0 if settings.start_collapsed else 1.0
         self._collapsed = settings.start_collapsed
@@ -501,9 +532,11 @@ class SidelightPanel(QWidget):
         self._status_timer.timeout.connect(lambda: self.content.status.setVisible(False))
 
         self.handle.clicked.connect(self.toggle)
+        self.handle.history_clicked.connect(self.history_requested)
         self.header.snip.clicked.connect(self.region_requested)
         self.header.pin.toggled.connect(self._on_pin_toggled)
         self.header.new_chat.clicked.connect(self.new_chat_requested)
+        self.header.history.clicked.connect(self.history_requested)
         self.header.settings.clicked.connect(self.settings_requested)
         self.header.quit.clicked.connect(self.quit_requested)
         self.content.room_banner.done_clicked.connect(self.room_done_requested)
@@ -519,12 +552,19 @@ class SidelightPanel(QWidget):
         self.composer.dictate_requested.connect(self.dictate_requested)
         self.composer.microphone_chosen.connect(self.microphone_chosen)
         self.composer.voice_settings_requested.connect(self.voice_settings_requested)
-        self.composer.escape_pressed.connect(lambda: self.collapse())
+        self.composer.escape_pressed.connect(self._on_escape)
         self.chat.empty.settings_requested.connect(self.settings_requested)
+        self.chat.empty.history_requested.connect(self.history_requested)
+        self.chat.empty.chat_requested.connect(self.chat_requested)
+        self.history_view.chosen.connect(self.chat_requested)
+        self.history_view.delete_requested.connect(self.chat_delete_requested)
+        self.history_view.settings_requested.connect(self.history_settings_requested)
+        self.history_view.back_requested.connect(self.back_to_chat)
         for keys, slot in (
             ("Ctrl+L", self.new_chat_requested.emit),
+            ("Ctrl+H", self.history_requested.emit),
             ("Ctrl+,", self.settings_requested.emit),
-            ("Esc", lambda: self.cancel_drag() if self._dragging else self.collapse()),
+            ("Esc", lambda: self.cancel_drag() if self._dragging else self._on_escape()),
         ):
             QShortcut(QKeySequence(keys), self).activated.connect(slot)
         for widget in (self.header, self.handle):
@@ -829,6 +869,33 @@ class SidelightPanel(QWidget):
         else:
             self.collapse()
 
+    # ---- the chat history, in place of the chat ------------------------------------------------------------------
+
+    @property
+    def history_open(self) -> bool:
+        return self.content.pages.currentWidget() is self.history_view
+
+    def show_history_view(self) -> None:
+        self.content.pages.setCurrentWidget(self.history_view)
+        self.header.history.setChecked(True)
+        self.history_view.focus_search()
+
+    def show_chat_view(self) -> None:
+        self.content.pages.setCurrentWidget(self.chat)
+        self.header.history.setChecked(False)
+
+    def back_to_chat(self) -> None:
+        self.show_chat_view()
+        self.composer.focus_input()
+
+    def _on_escape(self) -> None:
+        """Esc: out of the search, then out of the chat history, then the panel tucks itself away."""
+        if self.history_open:
+            if not self.history_view.clear_search():
+                self.back_to_chat()
+        else:
+            self.collapse()
+
     def _animate_to(self, target: float) -> None:
         self._slide.stop()
         if abs(self._progress - target) < 1e-3:
@@ -909,6 +976,7 @@ class SidelightPanel(QWidget):
     def _on_pin_toggled(self, pinned: bool) -> None:
         set_glyph(self.header.pin, "unpin" if pinned else "pin", "text" if pinned else "text_dim", 16)
         self.header.pin.setToolTip("Unpin (allow auto-hide)" if pinned else "Keep open (don't auto-hide)")
+        self.header.pin.setAccessibleName("Unpin" if pinned else "Keep open")
         if pinned:
             self._hide_timer.stop()
         elif not self.isActiveWindow():

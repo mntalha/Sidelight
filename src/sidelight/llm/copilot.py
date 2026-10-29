@@ -9,6 +9,10 @@ Sign-in, in order: a GitHub token saved in Sidelight's settings, ``COPILOT_GITHU
 runtime runs in the SDK's isolated "empty" mode under ``%APPDATA%\\Sidelight\\copilot``, so Sidelight never touches
 your Copilot CLI sessions, MCP servers or custom instructions. Sessions get no tools: the model can only read
 what you send it.
+
+The runtime writes each session to disk while it lasts, screenshots included. Sidelight deletes a conversation as soon
+as it's done with it (a new chat, quitting, Delete my history), and at the next start whatever a run that ended
+abruptly left behind (:class:`SessionLedger`).
 """
 
 from __future__ import annotations
@@ -17,16 +21,21 @@ import asyncio
 import contextlib
 import hashlib
 import importlib.util
+import json
 import logging
 import os
 import queue
+import re
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from sidelight.config import DEFAULT_SYSTEM_PROMPT, ProviderSettings, app_home
@@ -43,10 +52,149 @@ ABORT_GRACE_S = 5.0
 # Copilot CLI system-prompt sections that only make sense for a coding agent with tools.
 AGENT_SECTIONS = ("tool_efficiency", "environment_context", "code_change_rules", "guidelines", "tool_instructions")
 SIGN_IN_HINT = "Sign in with the GitHub CLI (gh auth login), add a GitHub token in Settings → Model, or run `copilot login`."
+LEDGER_FILE = "open-sessions.json"
+_SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{7,127}")
 
 
 def sdk_available() -> bool:
     return sys.version_info >= (3, 11) and importlib.util.find_spec("copilot") is not None
+
+
+# ---- conversations on disk ------------------------------------------------------------------------------------------
+# The Copilot runtime writes every session to disk as it goes (screenshots included), under its home folder's
+# session-state. Sidelight deletes a conversation when it's done with it (a new chat, quitting), and keeps a ledger of
+# the ones it hasn't deleted yet, so the next start deletes whatever a run that ended abruptly left behind.
+
+
+def runtime_home() -> Path:
+    """The runtime's home when Sidelight runs it isolated (with a token): Sidelight's alone."""
+    return app_home() / "copilot"
+
+
+def default_runtime_home() -> Path:
+    """The runtime's home otherwise: the Copilot CLI's own folder, where only Sidelight's own sessions are touched."""
+    return Path(os.environ.get("COPILOT_HOME") or Path.home() / ".copilot")
+
+
+class SessionLedger:
+    """The Copilot sessions Sidelight made and hasn't deleted yet, kept in a file next to the runtime's data."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        self.path = path or runtime_home() / LEDGER_FILE
+        self._lock = threading.Lock()
+
+    def ids(self) -> list[str]:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        if not isinstance(data, list):
+            return []
+        return [item for item in data if isinstance(item, str) and _SESSION_ID.fullmatch(item)]
+
+    def add(self, session_id: str) -> None:
+        if session_id and _SESSION_ID.fullmatch(session_id):
+            with self._lock:
+                ids = self.ids()
+                if session_id not in ids:
+                    self._write([*ids, session_id])
+
+    def remove(self, session_id: str) -> None:
+        with self._lock:
+            ids = self.ids()
+            if session_id in ids:
+                self._write([item for item in ids if item != session_id])
+
+    def _write(self, ids: list[str]) -> None:
+        try:
+            if not ids:
+                self.path.unlink(missing_ok=True)
+                return
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".sessions-", suffix=".json")
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(ids, fh)
+            os.replace(tmp, self.path)
+        except OSError as exc:
+            log.info("Could not update the list of open conversations: %s", exc)
+
+
+def folder_size(folder: Path) -> int:
+    total = 0
+    for root, _dirs, files in os.walk(folder):
+        for name in files:
+            with contextlib.suppress(OSError):
+                total += os.lstat(os.path.join(root, name)).st_size
+    return total
+
+
+def _remove_tree(folder: Path) -> None:
+    def retry(function, path, *_args) -> None:  # a read-only file: make it writable, then delete it
+        os.chmod(path, stat.S_IWRITE)
+        function(path)
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(folder, onexc=retry)
+    else:
+        shutil.rmtree(folder, onerror=retry)
+
+
+def stored_sessions(ledger: SessionLedger | None = None) -> tuple[int, int]:
+    """(conversations, bytes) the runtime has on disk for Sidelight right now."""
+    ledger = ledger or SessionLedger()
+    folders = {path for path in (runtime_home() / "session-state").glob("*") if path.is_dir() and not path.is_symlink()}
+    folders |= {default_runtime_home() / "session-state" / sid for sid in ledger.ids()}
+    folders = {folder for folder in folders if folder.is_dir()}
+    return len(folders), sum(folder_size(folder) for folder in folders)
+
+
+def delete_session_files(ledger: SessionLedger | None = None) -> tuple[int, int]:
+    """Delete the conversations the runtime keeps on disk for Sidelight: every one in Sidelight's own runtime home,
+    and in the Copilot CLI's folder only those the ledger lists (Sidelight's). Returns (conversations, bytes)."""
+    ledger = ledger or SessionLedger()
+    isolated, default = runtime_home(), default_runtime_home()
+    deleted = size = 0
+
+    def remove(folder: Path) -> bool:
+        nonlocal deleted, size
+        if not folder.is_dir() or folder.is_symlink():
+            return not folder.exists()
+        bytes_ = folder_size(folder)
+        try:
+            _remove_tree(folder)
+        except OSError as exc:
+            log.info("Could not delete a conversation's files (%s): %s", folder.name, exc)
+            return False
+        deleted, size = deleted + 1, size + bytes_
+        return True
+
+    state = isolated / "session-state"
+    if state.is_dir():
+        for child in state.iterdir():
+            remove(child)
+    for session_id in ledger.ids():
+        gone = True
+        for home in {isolated, default}:
+            gone = remove(home / "session-state" / session_id) and gone
+        if gone:
+            ledger.remove(session_id)
+    return deleted, size
+
+
+_cleanup_lock = threading.Lock()
+_cleaned_up = False
+
+
+def clean_up_left_over_sessions(ledger: SessionLedger | None = None) -> None:
+    """Once per run, before the runtime starts: delete the conversations an earlier run left on disk."""
+    global _cleaned_up
+    with _cleanup_lock:
+        if _cleaned_up:
+            return
+        _cleaned_up = True
+    count, size = delete_session_files(ledger)
+    if count:
+        log.info("Deleted %d conversation(s) an earlier run left on disk (%.1f MB)", count, size / 1e6)
 
 
 @dataclass(frozen=True)
@@ -210,6 +358,7 @@ class CopilotService:
         self._conversations: dict[str, _Conversation] = {}
         self._client_lock: asyncio.Lock | None = None
         self._turn_lock: asyncio.Lock | None = None
+        self._ledger = SessionLedger()
         self.auth_source = ""
 
     @classmethod
@@ -271,8 +420,9 @@ class CopilotService:
 
         loop = asyncio.get_running_loop()
         token, source = await loop.run_in_executor(None, find_token, saved_token)
+        await loop.run_in_executor(None, clean_up_left_over_sessions, self._ledger)
         cli = find_cli(settings.base_url)
-        home = app_home() / "copilot"
+        home = runtime_home()
         workdir = home / "workspace"
         workdir.mkdir(parents=True, exist_ok=True)
         options: dict[str, Any] = {"log_level": "error", "working_directory": str(workdir)}
@@ -312,10 +462,26 @@ class CopilotService:
                 await asyncio.wait_for(client.stop(), 3.0)
             with contextlib.suppress(Exception):
                 await client.force_stop()
+            # What the stopped runtime still has on disk: a conversation it couldn't delete, say.
+            with contextlib.suppress(Exception):
+                await asyncio.get_running_loop().run_in_executor(None, delete_session_files, self._ledger)
 
     async def _close(self, timeout: float) -> None:
         with contextlib.suppress(Exception):
             await asyncio.wait_for(self._discard_client(), timeout)
+
+    async def erase(self) -> tuple[int, int]:
+        """Delete every conversation now (Delete my history): the runtime deletes its sessions and stops, then
+        whatever it left on disk goes too; it starts again with the next request. Returns (conversations, bytes) that
+        were on disk and are gone."""
+        loop = asyncio.get_running_loop()
+        client_lock, turn_lock = self._locks()
+        async with turn_lock, client_lock:
+            before = await loop.run_in_executor(None, stored_sessions, self._ledger)
+            await self._discard_client()
+            await loop.run_in_executor(None, delete_session_files, self._ledger)
+            after = await loop.run_in_executor(None, stored_sessions, self._ledger)
+        return max(0, before[0] - after[0]), max(0, before[1] - after[1])
 
     # ---- models -------------------------------------------------------------------------------------------------
 
@@ -398,12 +564,13 @@ class CopilotService:
             streaming=True,
             available_tools=[],
             client_name="Sidelight",
-            working_directory=str(app_home() / "copilot" / "workspace"),
+            working_directory=str(runtime_home() / "workspace"),
             system_message=system_message(system),
             skip_custom_instructions=True,
             enable_config_discovery=False,
             enable_session_store=False,
         )
+        self._ledger.add(str(getattr(session, "session_id", "") or ""))
         conversation = _Conversation(session, client, model, system)
         conversation.unsubscribe = session.on(lambda event: self._on_event(conversation, event))
         self._conversations[channel] = conversation
@@ -421,8 +588,13 @@ class CopilotService:
         if conversation.unsubscribe is not None:
             with contextlib.suppress(Exception):
                 conversation.unsubscribe()
-        with contextlib.suppress(Exception):
-            await asyncio.wait_for(conversation.client.delete_session(conversation.session.session_id), 5.0)
+        session_id = str(getattr(conversation.session, "session_id", "") or "")
+        try:
+            await asyncio.wait_for(conversation.client.delete_session(session_id), 5.0)
+        except Exception as exc:  # noqa: BLE001 - the ledger keeps it: deleted from disk at the latest next start
+            log.info("Could not delete a Copilot conversation now: %s", exc)
+        else:
+            self._ledger.remove(session_id)
 
     async def reset(self) -> None:
         """Forget the chat's conversation (e.g. "New chat")."""

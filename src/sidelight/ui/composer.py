@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QScrollArea,
     QSizePolicy,
     QTextEdit,
@@ -19,18 +20,19 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from sidelight.capture.models import ScreenCapture, WebPage
+from sidelight.capture.models import CommandOutput, ScreenCapture, WebPage
 from sidelight.capture.screens import encode_png
-from sidelight.ui.chat_view import CaptureThumb
+from sidelight.ui.chat_view import CaptureThumb, output_tooltip
 from sidelight.ui.icons import set_glyph
 from sidelight.ui.mic_picker import MicMonitor, MicPicker, draw_level_bars
 from sidelight.ui.text import plain_tooltip
 from sidelight.ui.theme import PALETTE
 
 MAX_INPUT_LINES = 8
+ENV_LABEL_CHARS = 14  # longer environment names are shortened on the button
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"}
 PLACEHOLDER = "Ask Sidelight anything…"
-Attachment = ScreenCapture | WebPage
+Attachment = ScreenCapture | WebPage | CommandOutput
 
 
 def image_files(mime) -> list[Path]:
@@ -56,13 +58,13 @@ class CaptureChip(QFrame):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(4, 4, 2, 4)
         layout.setSpacing(6)
-        if isinstance(capture, WebPage):
+        if isinstance(capture, (WebPage, CommandOutput)):
             icon = QLabel()
-            set_glyph(icon, "globe", "accent", 20)
+            set_glyph(icon, "globe" if isinstance(capture, WebPage) else "terminal", "accent", 20)
             icon.setFixedSize(QSize(30, 40))
             icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
             layout.addWidget(icon)
-            tooltip = page_tooltip(capture)
+            tooltip = page_tooltip(capture) if isinstance(capture, WebPage) else output_tooltip(capture)
         else:
             layout.addWidget(CaptureThumb(capture, QSize(64, 40)))
             tooltip = plain_tooltip(capture.short_label)
@@ -77,6 +79,7 @@ class CaptureChip(QFrame):
         set_glyph(close, "close", "text_dim", 10)
         close.setIconSize(QSize(10, 10))
         close.setToolTip("Remove")
+        close.setAccessibleName(f"Remove {capture.short_label}")
         close.clicked.connect(lambda: self.removed.emit(capture.id))
         layout.addWidget(close)
 
@@ -228,6 +231,7 @@ class Composer(QFrame):
 
         self.input = InputBox(self)
         self.input.setPlaceholderText(PLACEHOLDER)
+        self.input.setAccessibleName("Message")
         self.input.submit.connect(self.submit)
         self.input.escape.connect(self.escape_pressed)
         self.input.image_pasted.connect(self._add_pasted_image)
@@ -239,11 +243,13 @@ class Composer(QFrame):
         self.fill_button = QToolButton()
         set_glyph(self.fill_button, "fill", "text_dim", 16)
         self.fill_button.setToolTip("Fill a text box: click the box next, and the model writes what belongs there")
+        self.fill_button.setAccessibleName("Fill a text box")
         self.fill_button.clicked.connect(self.fill_requested)
         bar.addWidget(self.fill_button)
         self.page_button = QToolButton()
         set_glyph(self.page_button, "globe", "text_dim", 16)
         self.page_button.setToolTip("Read a web page you have open (adds its full text): you pick which one")
+        self.page_button.setAccessibleName("Read a web page")
         self.page_button.clicked.connect(self.page_requested)
         bar.addWidget(self.page_button)
         self.mic_button = QToolButton()
@@ -256,8 +262,18 @@ class Composer(QFrame):
         set_glyph(self.mic_menu_button, "chevron_down", "text_dim", 10)
         self.mic_menu_button.setIconSize(QSize(10, 10))
         self.mic_menu_button.setFixedWidth(16)
+        self.mic_menu_button.setAccessibleName("Choose the microphone")
         self.mic_menu_button.clicked.connect(self.toggle_mic_picker)
         bar.addWidget(self.mic_menu_button)
+        self.env_button = QToolButton()  # the environment in use; its menu is filled in by the app as it opens
+        self.env_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.env_button.setStyleSheet("QToolButton::menu-indicator { image: none; width: 0px; }")
+        self.env_menu = QMenu(self.env_button)
+        self.env_menu.setToolTipsVisible(True)
+        self.env_button.setMenu(self.env_menu)
+        bar.addWidget(self.env_button)
+        self.environment = ""
+        self.set_environment("")
         self.level_meter = LevelMeter()
         self.level_meter.setVisible(False)
         bar.addWidget(self.level_meter)
@@ -323,9 +339,28 @@ class Composer(QFrame):
         if busy:
             set_glyph(self.send_button, "stop", "text", 16)
             self.send_button.setToolTip("Stop generating")
+            self.send_button.setAccessibleName("Stop generating")
         else:
             set_glyph(self.send_button, "send", "on_accent", 16)
             self.send_button.setToolTip("Send (Enter) · new line: Shift+Enter")
+            self.send_button.setAccessibleName("Send")
+
+    def set_environment(self, name: str) -> None:
+        """The environment in use ("" = none): its name shows on the button."""
+        self.environment = name
+        set_glyph(self.env_button, "layers", "accent" if name else "text_dim", 16)
+        self.env_button.setToolButtonStyle(
+            Qt.ToolButtonStyle.ToolButtonTextBesideIcon if name else Qt.ToolButtonStyle.ToolButtonIconOnly
+        )
+        self.env_button.setText(name if len(name) <= ENV_LABEL_CHARS else name[: ENV_LABEL_CHARS - 1] + "…")
+        tip = (
+            f"Environment in use: {name}. Its values go with your messages, Fill, Do it and the commands Sidelight "
+            "runs; secret values never go to the model."
+            if name
+            else "Environment: none. Use the values you saved for your work (endpoints, IDs, keys) with one."
+        )
+        self.env_button.setToolTip(plain_tooltip(tip))
+        self.env_button.setAccessibleName(f"Environment: {name or 'none'}")
 
     def set_hotkeys(self, hotkeys: dict[str, str]) -> None:
         fill = hotkeys.get("fill")
@@ -359,6 +394,7 @@ class Composer(QFrame):
         listening, transcribing = state == "listening", state == "transcribing"
         set_glyph(self.mic_button, "mic_on" if listening else "mic", "danger" if listening else "text_dim", 16)
         self.mic_button.setEnabled(not transcribing)
+        self.mic_button.setAccessibleName("Stop dictating" if listening else "Dictate")
         # Microphone names come from the devices: shown as written, never as markup.
         self.mic_button.setToolTip(plain_tooltip(
             (f"Stop and transcribe{key}" if listening else f"Dictate instead of typing{key}")

@@ -6,7 +6,7 @@ import html
 import math
 
 from PySide6.QtCore import QPoint, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QCursor, QDesktopServices, QGuiApplication, QPixmap, QTextOption
+from PySide6.QtGui import QCursor, QDesktopServices, QFont, QGuiApplication, QPixmap, QTextOption
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
@@ -22,12 +22,28 @@ from PySide6.QtWidgets import (
 )
 
 from sidelight.actions.steps import looks_like_instruction
-from sidelight.capture.models import ScreenCapture, WebPage
+from sidelight.capture.models import CommandOutput, KeptAttachment, ScreenCapture, WebPage
 from sidelight.ui.dialogs import attach_to
+from sidelight.ui.history_view import RecentRow
 from sidelight.ui.icons import logo_pixmap, set_glyph
 from sidelight.ui.markdown_render import parse_action, render_markdown
 from sidelight.ui.text import plain_tooltip
 from sidelight.ui.theme import PALETTE, document_css
+
+KEPT_GLYPHS = {"page": "globe", "output": "terminal"}  # anything else a message had attached was a screenshot
+RECENT_CHATS = 5  # the conversations an empty chat offers to carry on with
+MAX_LINK_TIP = 300
+
+
+def link_tooltip(url: QUrl) -> str:
+    """What a web link in a reply shows while the mouse is on it: the whole address as the browser gets it (a
+    look-alike name shows as the xn--… it really is), never as markup. "" for anything else."""
+    if url.scheme() not in ("http", "https"):
+        return ""
+    address = bytes(url.toEncoded().data()).decode("ascii", "replace")
+    if len(address) > MAX_LINK_TIP:
+        address = address[: MAX_LINK_TIP - 1] + "…"
+    return plain_tooltip(f"Opens {address}")
 
 
 def capture_pixmap(capture: ScreenCapture) -> QPixmap:
@@ -98,6 +114,7 @@ class MarkdownView(QTextBrowser):
 
     place_requested = Signal(str)  # "Show where" on a code block: its text
     fill_requested = Signal(str)  # "Fill" on a code block: its text
+    run_requested = Signal(str, str)  # "Run" on a command's code block: its text and language tag
     step_requested = Signal(str)  # "Show where" after a step that says to click something: the step
     selection_finished = Signal(str, QPoint)  # text selected with the mouse in a finished reply, where it ended
     selection_cleared = Signal()
@@ -114,12 +131,16 @@ class MarkdownView(QTextBrowser):
         self.document().setDocumentMargin(1)
         self.document().documentLayout().documentSizeChanged.connect(self._fit)
         self.anchorClicked.connect(self._on_anchor)
+        self.highlighted.connect(self._on_link_hovered)
+        self._link_tip = False
         self.selectionChanged.connect(self._on_selection_changed)
         self.code_blocks: list[str] = []
+        self.code_langs: list[str] = []
         self.steps: list[str] = []
         self.action_key = ""
         self._source: tuple[str, str] = ("plain", "")
         self._placeable = False
+        self._runnable = False
         self._apply_colors()
         self.setFixedHeight(20)
 
@@ -145,15 +166,17 @@ class MarkdownView(QTextBrowser):
         self._apply_colors()
         kind, text = self._source
         if kind == "markdown":
-            self.set_markdown(text, placeable=self._placeable)
+            self.set_markdown(text, placeable=self._placeable, runnable=self._runnable)
         else:
             self.set_plain(text)
 
-    def set_markdown(self, text: str, *, placeable: bool = False) -> None:
+    def set_markdown(self, text: str, *, placeable: bool = False, runnable: bool = False) -> None:
         self._source = ("markdown", text)
         self._placeable = placeable
-        rendered = render_markdown(text, placeable)
+        self._runnable = runnable
+        rendered = render_markdown(text, placeable, runnable)
         self.code_blocks = rendered.code_blocks
+        self.code_langs = rendered.code_langs
         self.steps = rendered.steps
         self.action_key = rendered.action_key
         self.setHtml(rendered.html)
@@ -162,6 +185,7 @@ class MarkdownView(QTextBrowser):
     def set_plain(self, text: str) -> None:
         self._source = ("plain", text)
         self.code_blocks = []
+        self.code_langs = []
         self.steps = []
         self.action_key = ""
         self.setPlainText(text)
@@ -179,6 +203,16 @@ class MarkdownView(QTextBrowser):
     def wheelEvent(self, event) -> None:
         event.ignore()  # let the conversation scroll
 
+    def _on_link_hovered(self, url: QUrl) -> None:
+        """Where a link in a reply really goes, while the mouse is on it: its text can say anything."""
+        tip = link_tooltip(url)
+        if tip:
+            QToolTip.showText(QCursor.pos(), tip, self)
+            self._link_tip = True
+        elif self._link_tip:
+            QToolTip.hideText()
+            self._link_tip = False
+
     def _on_anchor(self, url: QUrl) -> None:
         action = parse_action(url.toString(), self.action_key)  # links in the model's own text never match
         if action is not None:
@@ -191,6 +225,9 @@ class MarkdownView(QTextBrowser):
                     self.place_requested.emit(self.code_blocks[index])
                 elif kind == "fill" and self._placeable:
                     self.fill_requested.emit(self.code_blocks[index])
+                elif kind == "run" and self._placeable and self._runnable:
+                    lang = self.code_langs[index] if index < len(self.code_langs) else ""
+                    self.run_requested.emit(self.code_blocks[index], lang)
                 elif kind == "copy":
                     QGuiApplication.clipboard().setText(self.code_blocks[index])
                     QToolTip.showText(QCursor.pos(), "Copied", self)
@@ -250,9 +287,60 @@ class PageBadge(QFrame):
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
 
 
+def output_tooltip(output: CommandOutput) -> str:
+    return plain_tooltip(f"{output.command.strip()[:600]}\n\n{output.shell} · {output.state} · {output.folder}")
+
+
+class OutputBadge(QFrame):
+    """A command's output attached to a message: the command and how it ended."""
+
+    def __init__(self, output: CommandOutput, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.output = output
+        self.setObjectName("Chip")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(8, 4, 10, 4)
+        layout.setSpacing(8)
+        icon = QLabel()
+        set_glyph(icon, "terminal", "accent", 16)
+        layout.addWidget(icon)
+        label = QLabel()
+        label.setObjectName("Dim")
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        label.setText(label.fontMetrics().elidedText(f"{output.first_line} · {output.state}", Qt.TextElideMode.ElideRight, 300))
+        self.setToolTip(output_tooltip(output))
+        layout.addWidget(label, 1)
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+
+
+class KeptBadge(QFrame):
+    """What a message reopened from the history had attached, of which only the name was kept."""
+
+    def __init__(self, kept: KeptAttachment, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.kept = kept
+        self.setObjectName("Chip")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(8, 4, 10, 4)
+        layout.setSpacing(8)
+        icon = QLabel()
+        set_glyph(icon, KEPT_GLYPHS.get(kept.kind, "camera"), "text_faint", 16)
+        layout.addWidget(icon)
+        label = QLabel()
+        label.setObjectName("Faint")
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        label.setText(label.fontMetrics().elidedText(kept.label or "Attachment", Qt.TextElideMode.ElideRight, 300))
+        what = {"page": "The page's text", "output": "The command's output"}.get(kept.kind, "The screenshot")
+        self.setToolTip(plain_tooltip(f"{kept.label}\n\n{what} wasn't kept in the history, only its name."))
+        self.setAccessibleName(f"{kept.label} (not kept)")
+        layout.addWidget(label, 1)
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+
+
 class MessageWidget(QFrame):
     place_requested = Signal(str, bool)  # text, exact (a code block or selection) or not (the whole reply: the model picks)
     fill_requested = Signal(str)  # a code block or selection to put into the text box the user clicks next
+    run_requested = Signal(str, str)  # a command's code block to run once the user allows it: its text, language
 
     def __init__(
         self,
@@ -262,11 +350,13 @@ class MessageWidget(QFrame):
         parent: QWidget | None = None,
         *,
         placeable: bool = False,
+        runnable: bool = False,
     ) -> None:
         super().__init__(parent)
         self.role = role
         self.text = ""
         self.placeable = placeable  # a model's reply: offer "Show where this goes" once it's complete
+        self.runnable = runnable  # and Run on its commands
         self.setObjectName("UserMessage" if role == "user" else "AssistantMessage")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(*((10, 8, 10, 8) if role == "user" else (2, 2, 2, 2)))
@@ -288,19 +378,23 @@ class MessageWidget(QFrame):
         self.place_button = QToolButton()
         set_glyph(self.place_button, "place", "text_faint", 14)
         self.place_button.setToolTip("Show where this goes on your screen")
+        self.place_button.setAccessibleName("Show where this goes")
         self.place_button.clicked.connect(lambda: self.place_requested.emit(self.text, False))
         self.place_button.setVisible(False)
         header.addWidget(self.place_button)
         self.copy_button = QToolButton()
         set_glyph(self.copy_button, "copy", "text_faint", 14)
         self.copy_button.setToolTip("Copy response")
+        self.copy_button.setAccessibleName("Copy response")
         self.copy_button.clicked.connect(self._copy_all)
         self.copy_button.setVisible(False)
         header.addWidget(self.copy_button)
         layout.addLayout(header)
 
-        shots = [c for c in captures or [] if not isinstance(c, WebPage)]
+        outputs = [c for c in captures or [] if isinstance(c, CommandOutput)]
         pages = [c for c in captures or [] if isinstance(c, WebPage)]
+        shots = [c for c in captures or [] if isinstance(c, ScreenCapture)]
+        kept = [c for c in captures or [] if isinstance(c, KeptAttachment)]
         if shots:
             thumbs = QHBoxLayout()
             thumbs.setSpacing(6)
@@ -313,11 +407,16 @@ class MessageWidget(QFrame):
             layout.addLayout(thumbs)
         for page in pages:
             layout.addWidget(PageBadge(page))
+        for output in outputs:
+            layout.addWidget(OutputBadge(output))
+        for item in kept:
+            layout.addWidget(KeptBadge(item))
 
         self.body = MarkdownView()
         self.body.place_requested.connect(lambda text: self.place_requested.emit(text, True))
         self.body.step_requested.connect(lambda text: self.place_requested.emit(text, False))  # the model reads the step
         self.body.fill_requested.connect(self.fill_requested)
+        self.body.run_requested.connect(self.run_requested)
         self.body.selection_finished.connect(self._show_selection_bar)
         self.body.selection_cleared.connect(self._hide_selection_bar)
         layout.addWidget(self.body)
@@ -365,7 +464,7 @@ class MessageWidget(QFrame):
     def set_markdown(self, text: str, *, done: bool = False) -> None:
         self.text = text
         placeable = self.placeable and done and bool(text.strip())
-        self.body.set_markdown(text if text else "…", placeable=placeable)
+        self.body.set_markdown(text if text else "…", placeable=placeable, runnable=placeable and self.runnable)
         self.copy_button.setVisible(done and bool(text))
         self.place_button.setVisible(placeable)
 
@@ -390,6 +489,8 @@ class MessageWidget(QFrame):
 
 class EmptyState(QWidget):
     settings_requested = Signal()
+    history_requested = Signal()  # "Show all chats"
+    chat_requested = Signal(str)  # a recent conversation clicked: its id
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -417,6 +518,46 @@ class EmptyState(QWidget):
         self.model_hint.setObjectName("Faint")
         self.model_hint.linkActivated.connect(lambda _link: self.settings_requested.emit())
         layout.addWidget(self.model_hint)
+        self.recent_chats: list = []
+        self.recent_rows: list[RecentRow] = []
+        self.recent = QWidget()  # the last few conversations, to carry on with a click, and Show all chats
+        self.recent.setAccessibleName("Recent conversations")
+        recent = QVBoxLayout(self.recent)
+        recent.setContentsMargins(0, 14, 0, 0)
+        recent.setSpacing(2)
+        heading = QLabel("Recent conversations")
+        heading.setObjectName("Dim")
+        heading.setContentsMargins(6, 0, 0, 4)
+        bold = QFont(heading.font())
+        bold.setBold(True)
+        heading.setFont(bold)
+        recent.addWidget(heading)
+        self._recent_list = QVBoxLayout()
+        self._recent_list.setSpacing(2)
+        recent.addLayout(self._recent_list)
+        self.show_all = QLabel()  # rich text: only Sidelight's own words and link
+        self.show_all.setObjectName("Faint")
+        self.show_all.setContentsMargins(6, 4, 0, 0)
+        self.show_all.linkActivated.connect(lambda _href: self.history_requested.emit())
+        recent.addWidget(self.show_all)
+        self.recent.setVisible(False)
+        layout.addWidget(self.recent)
+
+    def set_recent(self, chats: list) -> None:
+        """The last few conversations kept (:class:`sidelight.chat.history.ChatSummary`), to open again with a click."""
+        self.recent_chats = list(chats[:RECENT_CHATS])
+        for row in self.recent_rows:
+            row.setParent(None)
+            row.deleteLater()
+        self.recent_rows = [RecentRow(chat) for chat in self.recent_chats]
+        for row in self.recent_rows:
+            row.clicked.connect(lambda _checked=False, value=row.value: self.chat_requested.emit(value))
+            self._recent_list.addWidget(row)
+            row.show()
+        self.show_all.setText(
+            f'<a href="history" style="color: {PALETTE.accent}; text-decoration: none;">Show all chats</a> (Ctrl+H)'
+        )
+        self.recent.setVisible(bool(self.recent_rows))
 
     def set_info(self, hotkeys: dict[str, str], model_label: str, is_demo: bool) -> None:
         key = f'<span style="color: {PALETTE.text};"><b>{{}}</b></span>'
@@ -479,6 +620,7 @@ class ChatView(QScrollArea):
     def apply_theme(self) -> None:
         for message in self.messages():
             message.apply_theme()
+        self.empty.set_recent(self.empty.recent_chats)  # its link has the theme's colour
 
     def scroll_to_bottom(self) -> None:
         bar = self.verticalScrollBar()

@@ -38,7 +38,16 @@ class AskCard(QFrame):
     pick_requested = Signal()
     declined = Signal()
 
-    def __init__(self, ask: Ask, window: int, window_name: str, model_label: str, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        ask: Ask,
+        window: int,
+        window_name: str,
+        model_label: str,
+        parent: QWidget | None = None,
+        *,
+        environment: str = "",
+    ) -> None:
         super().__init__(parent)
         self.ask = ask
         self.window = window
@@ -67,6 +76,7 @@ class AskCard(QFrame):
             self.detail.setText(
                 f"It works in {where}: it clicks and types there, shows you each step and asks before risky ones. "
                 f"Screenshots of it go to {model_label}. Esc stops it."
+                + (f" It uses the values of the environment “{environment}”." if environment else "")
             )
             yes = f"Do it in {window_name}" if window_name else ""
         else:
