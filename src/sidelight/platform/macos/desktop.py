@@ -259,7 +259,10 @@ def top_level_windows(exclude_pid: int | None = None, include_minimized: bool = 
 
 
 def root_window_at(x: int, y: int, see_through: Collection[int] = ()) -> int:
-    return window_at(_windows(ON_SCREEN), x, y, set(see_through), os.getpid())
+    """Sidelight's click-through windows (lines, highlights) are seen through, as on Windows."""
+    windows, own = _windows(ON_SCREEN), os.getpid()
+    clicks_through = {w.number for w in windows if w.pid == own and w.number in _click_through}
+    return window_at(windows, x, y, set(see_through) | clicks_through, own)
 
 
 def window_rect(hwnd: int) -> Rect | None:
@@ -413,9 +416,19 @@ def make_room(hwnd: int, area: Rect) -> SavedWindow | None:
 
 def _move(element: ax.Node, area: Rect) -> None:
     # Position, size, position again: macOS keeps a window on its screen, so a size that doesn't fit yet is cut short.
-    element.set("AXPosition", (float(area.x), float(area.y)))
-    element.set("AXSize", (float(area.w), float(area.h)))
-    element.set("AXPosition", (float(area.x), float(area.y)))
+    # A Chromium browser woken for its page (AXEnhancedUserInterface) animates such moves and can end elsewhere:
+    # that's off while it moves, as window managers do.
+    app = ax.application(element.pid()) if element.pid() else None
+    enhanced = app is not None and app.get("AXEnhancedUserInterface") is True
+    if enhanced:
+        app.set("AXEnhancedUserInterface", False)
+    try:
+        element.set("AXPosition", (float(area.x), float(area.y)))
+        element.set("AXSize", (float(area.w), float(area.h)))
+        element.set("AXPosition", (float(area.x), float(area.y)))
+    finally:
+        if enhanced:
+            app.set("AXEnhancedUserInterface", True)
 
 
 def still_moved(saved: SavedWindow) -> bool:
@@ -525,12 +538,20 @@ def overlay_behavior(behavior: int) -> int:
     return (behavior & ~MOVE_TO_ACTIVE_SPACE) | CAN_JOIN_ALL_SPACES | FULL_SCREEN_AUXILIARY
 
 
+_click_through: set[int] = set()  # Sidelight's windows that let clicks through (WindowTransparentForInput)
+
+
 def prepare_overlay(widget: Any, *, above_menu_bar: bool = False) -> None:
     window = _ns_window(widget)
     if window is None:
         return
     from PySide6.QtCore import Qt
 
+    number = int(window.windowNumber())
+    if widget.windowFlags() & Qt.WindowType.WindowTransparentForInput:
+        _click_through.add(number)
+    else:
+        _click_through.discard(number)
     widget.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow, True)  # Qt keeps it if it remakes the window
     window.setHidesOnDeactivate_(False)  # a Mac hides an app's tool windows once another app is active
     window.setCollectionBehavior_(overlay_behavior(int(window.collectionBehavior())))

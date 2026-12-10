@@ -6,6 +6,7 @@ Security → Accessibility; without that the API answers "disabled" and these fu
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from sidelight.geometry import Rect
@@ -204,16 +205,24 @@ def application(pid: int) -> Node:
     return Node(_ax().AXUIElementCreateApplication(pid))
 
 
-def element_at(x: float, y: float) -> Node | None:
-    """The element shown at (x, y) (points), whatever app it belongs to."""
+def element_at(x: float, y: float, pid: int = 0) -> Node | None:
+    """The element shown at (x, y) (points) in the app ``pid`` (whatever is in front of it), or in whatever app
+    shows there. Never ask Sidelight's own windows this way: macOS answers a request to its own process on the
+    calling thread, and Qt's accessibility must run on the main thread."""
+    if pid == os.getpid():
+        return None
     try:
-        error, ref = _ax().AXUIElementCopyElementAtPosition(system().ref, float(x), float(y), None)
+        where = application(pid).ref if pid else system().ref
+        error, ref = _ax().AXUIElementCopyElementAtPosition(where, float(x), float(y), None)
     except Exception:  # noqa: BLE001
         return None
     return Node(ref) if error == SUCCESS and ref is not None else None
 
 
 def focused() -> Node | None:
-    """What has the keyboard focus, in whatever app."""
-    node = system().get("AXFocusedUIElement")
+    """What has the keyboard focus, in whatever app; None when that's Sidelight (see :func:`element_at`)."""
+    app = system().get("AXFocusedApplication")
+    if not isinstance(app, Node) or app.pid() in (0, os.getpid()):
+        return None
+    node = app.get("AXFocusedUIElement")
     return node if isinstance(node, Node) else None

@@ -328,9 +328,16 @@ class MacAccessibilityService:
             current = current.parent()
         return False
 
+    @staticmethod
+    def _app_at(x: int, y: int, see_through: frozenset[int] = frozenset()) -> int:
+        """The app whose window shows at (x, y), from Quartz (no Accessibility request); 0 for none, or for Sidelight
+        itself (its own windows are never asked off the main thread, see :func:`ax.element_at`)."""
+        pid = mac.window_pid(mac.root_window_at(x, y, see_through))
+        return 0 if pid == os.getpid() else pid
+
     def _wake(self, pid: int) -> bool:
         """Ask a Chromium browser or an Electron app to build its accessibility tree; whether it was asked now."""
-        if pid in self._woken:
+        if pid in self._woken or pid == os.getpid():
             return False
         self._woken.add(pid)
         app = ax.application(pid)
@@ -460,13 +467,14 @@ class MacAccessibilityService:
         return UIElementInfo(seen.name, seen.control_type, seen.classes or seen.role, seen.rect, value[:2000], pid)
 
     def _inspect(self, x: int, y: int, min_size: tuple[int, int], max_chars: int, budget: float) -> PointedElement:
-        leaf = ax.element_at(x, y)
+        app = self._app_at(x, y)
+        leaf = ax.element_at(x, y, app) if app else None
         if leaf is None:
             raise LookupError("No accessibility element at the pointer (is Sidelight allowed in Accessibility?)")
         pid = leaf.pid()
         if pid and self._wake(pid) and look(leaf).role in ("AXWindow", "AXGroup"):
             time.sleep(WAKE_WAIT_S)  # a Chromium or Electron window builds its tree on first use
-            leaf = ax.element_at(x, y) or leaf
+            leaf = ax.element_at(x, y, app) or leaf
         chain = self._chain(leaf)
         seen = [look(node) for node in chain]
         infos = [self._info(element, pid) for element in seen]
@@ -532,13 +540,14 @@ class MacAccessibilityService:
     # ---- form fields -------------------------------------------------------------------------------------------------
 
     def _inspect_field(self, x: int, y: int, max_chars: int) -> FieldInfo | None:
-        leaf = ax.element_at(x, y)
+        app = self._app_at(x, y)
+        leaf = ax.element_at(x, y, app) if app else None
         if leaf is None:
             return None
         pid = leaf.pid()
         if pid and self._wake(pid) and look(leaf).role in ("AXWindow", "AXGroup"):
             time.sleep(WAKE_WAIT_S)
-            leaf = ax.element_at(x, y) or leaf
+            leaf = ax.element_at(x, y, app) or leaf
         chain = self._chain(leaf, 10)
         seen = [look(node) for node in chain]
         for element in seen[:8]:
@@ -1002,11 +1011,13 @@ class MacAccessibilityService:
         if rect is None or node is None:
             return None, False
         x, y = point if point is not None else rect.center
-        hit = ax.element_at(x, y)
+        app = self._app_at(x, y)
+        hit = ax.element_at(x, y, app) if app and app == node.pid() else None  # another app's window: covered
         return rect, hit is not None and (self._within(hit, node) or self._within(node, hit))
 
     def _element_at(self, x: int, y: int, see_through: frozenset[int] = frozenset()) -> PlaceTarget | None:
-        leaf = ax.element_at(x, y)
+        app = self._app_at(x, y, see_through)
+        leaf = ax.element_at(x, y, app) if app else None
         if leaf is None or leaf.pid() == os.getpid():
             return None
         seen = look(leaf)

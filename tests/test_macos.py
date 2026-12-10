@@ -11,6 +11,7 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+from PySide6.QtCore import Qt
 
 from sidelight.actions.fill import FieldFiller
 from sidelight.config import CaptureSettings
@@ -201,6 +202,64 @@ def test_a_minimized_window_is_off_the_screen_and_still_found(quartz):
     assert window is not None and not window.onscreen and window.owner == "Safari"
     assert all(w.onscreen for w in mac.parse(SCREEN))
     assert 900 not in [w.number for w in mac._windows(mac.ON_SCREEN)]
+
+
+def test_sidelights_click_through_lines_are_seen_through(quartz, monkeypatch):
+    quartz.windows.insert(0, entry(5000, OWN_PID, "Python", (0, 0, 1470, 956), layer=3))  # a line over the screen
+    assert mac.root_window_at(700, 500) == 5000
+    monkeypatch.setattr(mac, "_click_through", {5000})
+    assert mac.root_window_at(700, 500) == 33011  # what's under it, as on Windows
+
+
+def test_a_chromium_browser_is_moved_without_its_animations(monkeypatch):
+    calls = []
+
+    class Window:
+        def pid(self):
+            return 31286
+
+        def set(self, name, value):
+            calls.append((name, value))
+
+    class Browser:
+        def get(self, name):
+            return name == "AXEnhancedUserInterface"  # on: Sidelight woke it to read its page
+
+        def set(self, name, value):
+            calls.append(("app", name, value))
+
+    monkeypatch.setattr(ax, "application", lambda pid: Browser())
+    mac._move(Window(), Rect(10, 20, 300, 400))
+    assert calls[0] == ("app", "AXEnhancedUserInterface", False) and calls[-1] == ("app", "AXEnhancedUserInterface", True)
+    assert calls[1:-1] == [("AXPosition", (10.0, 20.0)), ("AXSize", (300.0, 400.0)), ("AXPosition", (10.0, 20.0))]
+
+
+def test_sidelight_never_asks_its_own_windows_through_the_accessibility_api(monkeypatch):
+    class App(ax.Node):
+        __slots__ = ("number", "focus")
+
+        def __init__(self, number, focus=None):
+            super().__init__(f"app{number}")
+            self.number, self.focus = number, focus
+
+        def pid(self):
+            return self.number
+
+        def get(self, name, default=None):
+            return self.focus if name == "AXFocusedUIElement" else default
+
+    box, front = ax.Node("box"), {}
+    monkeypatch.setattr(ax, "system", lambda: SimpleNamespace(get=lambda name: front["app"]))
+    front["app"] = App(OWN_PID, box)
+    assert ax.focused() is None  # Sidelight's panel has the keyboard: macOS would answer on this worker thread
+    front["app"] = App(300, box)
+    assert ax.focused() is box
+    asked = []
+    services = SimpleNamespace(AXUIElementCreateApplication=lambda pid: f"app{pid}",
+                               AXUIElementCopyElementAtPosition=lambda *args: asked.append(args) or (0, "button"))
+    monkeypatch.setattr(ax, "_ax", lambda: services)
+    assert ax.element_at(5, 5, OWN_PID) is None and asked == []
+    assert ax.element_at(5, 5, 300) == ax.Node("button") and asked[0][0] == "app300"  # only that app's windows
 
 
 def test_the_front_window_is_the_active_apps(quartz, monkeypatch):
@@ -715,18 +774,18 @@ def test_a_task_sees_the_text_boxes_and_buttons_but_never_a_password_field(servi
 
 
 def test_a_field_under_the_pointer_or_next_to_its_label_is_found(service, monkeypatch):
-    monkeypatch.setattr(ax, "element_at", lambda x, y: service.nodes.email)
+    monkeypatch.setattr(ax, "element_at", lambda x, y, pid=0: service.nodes.email)
     info = service.inspect_field(130, 150).result(timeout=10)
     assert (info.name, info.control_type, info.value, info.multiline, info.is_password) == (
         "Email", "Edit", "dana@contoso.com", False, False)
     assert "Your email" in info.context and not info.in_page
     label = service.nodes.window.kids[0].kids[0]
-    monkeypatch.setattr(ax, "element_at", lambda x, y: label)  # pointing at the label: the box next to it
+    monkeypatch.setattr(ax, "element_at", lambda x, y, pid=0: label)  # pointing at the label: the box next to it
     assert service.inspect_field(40, 150).result(timeout=10).name == "Email"
 
 
 def test_a_password_field_is_reported_as_one_and_never_filled(service, monkeypatch, qtbot):
-    monkeypatch.setattr(ax, "element_at", lambda x, y: service.nodes.password)
+    monkeypatch.setattr(ax, "element_at", lambda x, y, pid=0: service.nodes.password)
     info = service.inspect_field(130, 190).result(timeout=10)
     assert info.is_password and info.value == ""  # its dots aren't read either
     assert service.set_field_value(info.token, "hunter2").result(timeout=10) is False
@@ -751,7 +810,7 @@ def test_show_where_lists_the_boxes_the_buttons_a_step_names_and_the_window(serv
 
 
 def test_what_is_under_the_pointer_comes_with_its_container_and_text(service, monkeypatch):
-    monkeypatch.setattr(ax, "element_at", lambda x, y: service.nodes.send)
+    monkeypatch.setattr(ax, "element_at", lambda x, y, pid=0: service.nodes.send)
     pointed = service.inspect(150, 230, min_size=(240, 80)).result(timeout=10)
     assert pointed.leaf.control_type == "Button" and pointed.leaf.name == "Sign in"
     assert pointed.target.control_type == "Group" and pointed.text_at_point == "Sign in"
@@ -905,15 +964,21 @@ def test_sidelights_windows_show_on_every_space_and_stay_when_another_app_is_act
         def collectionBehavior(self):
             return qt_tool_window
 
+        def windowNumber(self):  # noqa: N802
+            return 77
+
         def __getattr__(self, name):
             return lambda *args: self.calls.append((name, *args))
 
     window, attributes = Window(), []
-    widget = SimpleNamespace(setAttribute=lambda attribute, on: attributes.append(on))
+    widget = SimpleNamespace(setAttribute=lambda attribute, on: attributes.append(on),
+                             windowFlags=lambda: Qt.WindowType.WindowTransparentForInput)  # a line: clicks go through
     monkeypatch.setattr(mac, "_ns_window", lambda w: window)
+    monkeypatch.setattr(mac, "_click_through", set())
     mac.prepare_overlay(widget, above_menu_bar=True)
     assert ("setHidesOnDeactivate_", False) in window.calls and ("setLevel_", mac.OVER_MENU_BAR_LEVEL) in window.calls
     assert ("setCollectionBehavior_", behavior) in window.calls and attributes == [True]
+    assert mac._click_through == {77}  # what's under it is found through it, as on Windows
 
 
 # ---- Do it's rules on a Mac --------------------------------------------------------------------------------------------
