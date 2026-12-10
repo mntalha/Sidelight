@@ -60,6 +60,9 @@ def _off_the_real_desktop(monkeypatch):
     """On macOS and Linux the tests never touch the real desktop: Sidelight's desktop functions find no windows
     (the Linux stub) and the macOS frameworks are inert (the macOS backend has tests of its own, with fakes)."""
     monkeypatch.setattr(capabilities, "current", lambda: EVERYTHING)
+    from sidelight.platform.macos import input as mac_input
+
+    monkeypatch.setattr(mac_input, "_read_layout", lambda command: {})  # US key positions, whatever this Mac has
     if sys.platform == "win32":
         return
     from sidelight.platform import desktop

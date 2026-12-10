@@ -8,6 +8,7 @@ Cmd) the Command key (⌘); :func:`sidelight.platform.hotkeys.hotkey_label` show
 from __future__ import annotations
 
 import ctypes
+import itertools
 import logging
 import plistlib
 from collections.abc import Callable
@@ -25,6 +26,8 @@ EVENT_HOTKEY_PRESSED = 5
 PARAM_DIRECT_OBJECT = int.from_bytes(b"----", "big")
 TYPE_HOTKEY_ID = int.from_bytes(b"hkid", "big")
 HOTKEY_EXISTS = -9878  # eventHotKeyExistsErr: another app has it
+EVENT_NOT_HANDLED = -9874  # eventNotHandledErr: Carbon passes the event on to the next handler
+_ids = itertools.count(1)  # one count for every CarbonHotkeys: each sees the others' presses too
 # Carbon modifier bits for Windows' MOD_ALT, MOD_CONTROL, MOD_SHIFT and MOD_WIN (see hotkeys.parse_hotkey).
 CMD_KEY, SHIFT_KEY, OPTION_KEY, CONTROL_KEY = 0x0100, 0x0200, 0x0800, 0x1000
 MODIFIERS = {0x0001: OPTION_KEY, 0x0002: CONTROL_KEY, 0x0004: SHIFT_KEY, 0x0008: CMD_KEY}
@@ -167,13 +170,12 @@ class CarbonHotkeys:
             hotkey = EventHotKeyID()
             if carbon.GetEventParameter(
                 event, PARAM_DIRECT_OBJECT, TYPE_HOTKEY_ID, None, ctypes.sizeof(hotkey), None, ctypes.byref(hotkey)
-            ) == 0:
-                action = self._actions.get(hotkey.id)
-                if action:
-                    try:
-                        self._on_activated(action)
-                    except Exception:  # noqa: BLE001 - an exception must never cross into Carbon
-                        log.exception("Hotkey handler failed")
+            ) != 0 or hotkey.signature != SIGNATURE or hotkey.id not in self._actions:
+                return EVENT_NOT_HANDLED  # another CarbonHotkeys' (the Esc stop key's), or not Sidelight's
+            try:
+                self._on_activated(self._actions[hotkey.id])
+            except Exception:  # noqa: BLE001 - an exception must never cross into Carbon
+                log.exception("Hotkey handler failed")
             return 0
 
         self._handler = HANDLER(handle)
@@ -200,7 +202,8 @@ class CarbonHotkeys:
 
         carbon = self._library()
         target = carbon.GetApplicationEventTarget()
-        for number, (action, text, modifiers, vk) in enumerate(parsed, start=1):
+        for action, text, modifiers, vk in parsed:
+            number = next(_ids)
             code, label = hotkey_code(vk), hotkey_label(text)
             if code is None:
                 errors[action] = f"{label} has a key a Mac keyboard doesn't have"

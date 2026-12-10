@@ -5,14 +5,21 @@ Keys are named as on Windows everywhere else in Sidelight ("ctrl+s", "enter"): h
 command an app become ⌘ ones (⌘S, ⌘C, ⌘V…), Ctrl+arrows and Ctrl+Backspace move and delete by word with ⌥, and
 Ctrl+Home/End go to the start and end of the document with ⌘↑/⌘↓; Ctrl+Tab stays ⌃Tab (the next tab). Posting events
 to other apps needs the Accessibility permission: without it nothing is sent and the functions say so (False).
+
+A key event carries a key's position, and the keyboard layout decides which character that key types (on a French
+keyboard, the US "A" key types "q"), so letters and signs are pressed on the key that gives them in the layout in
+use (:func:`layout_table`), as Windows' virtual keys do.
 """
 
 from __future__ import annotations
 
+import ctypes
 import logging
 import re
+import threading
 import time
 from collections.abc import Callable
+from functools import cache
 from typing import Any
 
 from sidelight.platform.macos import api, ax
@@ -55,10 +62,75 @@ PASTEBOARD_STRING = "public.utf8-plain-text"
 TRANSIENT = "org.nspasteboard.TransientType"  # clipboard managers leave it out of their history
 CONCEALED = "org.nspasteboard.ConcealedType"  # …and don't show it (a secret)
 RESTORE_FALLBACK_MS = 4000
+CARBON = "/System/Library/Frameworks/Carbon.framework/Carbon"
+CORE_FOUNDATION = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+KEY_ACTION_DISPLAY, NO_DEAD_KEYS, COMMAND_STATE = 3, 1, 0x100 >> 8  # UCKeyTranslate's; cmdKey as it takes it
+
+_layouts: dict[bool, dict[str, int]] = {}  # the layout last read on the main thread: {with ⌘: {character: key}}
 
 
-def key_code(name: str) -> int | None:
-    """The macOS key code of a key named as Sidelight names keys ("a", "7", "f5", "enter", "pageup", "/"…)."""
+def layout_table(command: bool) -> dict[str, int]:
+    """{character: key code} of the keyboard layout in use, typed with ⌘ (``command``: how shortcuts are matched,
+    "Dvorak - QWERTY ⌘" included) or alone; {} when it can't be read (then US positions are used). macOS's input
+    sources may only be read on the main thread: elsewhere it's the layout read there last."""
+    if threading.current_thread() is threading.main_thread():
+        try:
+            _layouts[command] = _read_layout(command)
+        except Exception:  # noqa: BLE001 - never let this keep a key from going out
+            log.debug("keyboard layout unreadable", exc_info=True)
+    return _layouts.get(command) or {}
+
+
+@cache
+def _layout_api() -> tuple[Any, Any]:
+    carbon, core = ctypes.CDLL(CARBON), ctypes.CDLL(CORE_FOUNDATION)
+    carbon.TISCopyCurrentKeyboardLayoutInputSource.restype = ctypes.c_void_p
+    carbon.TISCopyCurrentKeyboardLayoutInputSource.argtypes = []
+    carbon.TISGetInputSourceProperty.restype = ctypes.c_void_p
+    carbon.TISGetInputSourceProperty.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    carbon.LMGetKbdType.restype = ctypes.c_uint8
+    carbon.LMGetKbdType.argtypes = []
+    carbon.UCKeyTranslate.restype = ctypes.c_int32
+    carbon.UCKeyTranslate.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint32), ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_uint16),
+    ]
+    core.CFDataGetBytePtr.restype = ctypes.c_void_p
+    core.CFDataGetBytePtr.argtypes = [ctypes.c_void_p]
+    core.CFRelease.argtypes = [ctypes.c_void_p]
+    return carbon, core
+
+
+def _read_layout(command: bool) -> dict[str, int]:
+    carbon, core = _layout_api()
+    source = carbon.TISCopyCurrentKeyboardLayoutInputSource()
+    if not source:
+        return {}
+    try:
+        key = ctypes.c_void_p.in_dll(carbon, "kTISPropertyUnicodeKeyLayoutData").value
+        data = carbon.TISGetInputSourceProperty(source, key)
+        layout = core.CFDataGetBytePtr(data) if data else None
+        if not layout:
+            return {}
+        kind, table = carbon.LMGetKbdType(), {}
+        for code in range(128):
+            dead, length, chars = ctypes.c_uint32(0), ctypes.c_ulong(0), (ctypes.c_uint16 * 4)()
+            status = carbon.UCKeyTranslate(
+                layout, code, KEY_ACTION_DISPLAY, COMMAND_STATE if command else 0, kind, NO_DEAD_KEYS,
+                ctypes.byref(dead), 4, ctypes.byref(length), chars,
+            )
+            if status == 0 and length.value == 1 and chr(chars[0]).isprintable() and not chr(chars[0]).isspace():
+                table.setdefault(chr(chars[0]).lower(), code)  # the main keys come before the keypad's
+        return table
+    finally:
+        core.CFRelease(source)
+
+
+def key_code(name: str, *, command: bool = False) -> int | None:
+    """The macOS key code of a key named as Sidelight names keys ("a", "7", "f5", "enter", "pageup", "/"…): a letter or
+    a sign on the key that types it in the layout in use (with ⌘ when ``command``)."""
+    if len(name) == 1 and (code := layout_table(command).get(name)) is not None:
+        return code
     if name in LETTERS:
         return LETTERS[name]
     if name in DIGITS:
@@ -84,7 +156,7 @@ def mac_keys(modifiers: tuple[str, ...], key: str) -> tuple[int, int] | None:
             key = DOCUMENT_ENDS[key]
         else:
             mods.add("win")
-    code = key_code(key)
+    code = key_code(key, command="win" in mods)
     if code is None:
         return None
     flags = 0
@@ -95,10 +167,8 @@ def mac_keys(modifiers: tuple[str, ...], key: str) -> tuple[int, int] | None:
 
 def hotkey_code(vk: int) -> int | None:
     """A Windows virtual-key code (from :func:`sidelight.platform.hotkeys.parse_hotkey`) as a macOS key code."""
-    if 0x41 <= vk <= 0x5A:
-        return LETTERS[chr(vk).lower()]
-    if 0x30 <= vk <= 0x39:
-        return DIGITS[chr(vk)]
+    if 0x41 <= vk <= 0x5A or 0x30 <= vk <= 0x39:
+        return key_code(chr(vk).lower())  # the key labelled with it, as Windows' virtual keys are
     if 0x70 <= vk <= 0x83:
         return FUNCTION_KEYS.get(vk - 0x70 + 1)
     name = VK_NAMES.get(vk)
@@ -347,11 +417,12 @@ def paste(
         log.info("Not pasting: could not put the text on the clipboard")
         return None
     pending = MacPaste(text, saved, change, sandboxed=sandboxed)
-    keys = ([(LETTERS["a"], COMMAND)] if select_all else []) + ([(NAMED["down"], COMMAND)] if to_end else [])
+    keys = ([(key_code("a", command=True), COMMAND)] if select_all else []) + (
+        [(NAMED["down"], COMMAND)] if to_end else [])
     if not allowed():
         pending.restore()  # no keys went out: nothing can paste the user's clipboard
         return None
-    for code, flags in [*keys, (LETTERS["v"], COMMAND)]:
+    for code, flags in [*keys, (key_code("v", command=True), COMMAND)]:
         _post(*_key_events(code, flags))
         time.sleep(0.01)
     try:

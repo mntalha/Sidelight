@@ -85,7 +85,7 @@ def parse(entries: Iterable[Any]) -> list[CGWindow]:
                     int(entry.get("kCGWindowLayer") or 0),
                     rect,
                     float(entry.get("kCGWindowAlpha", 1.0)),
-                    bool(entry.get("kCGWindowIsOnscreen", True)),
+                    bool(entry.get("kCGWindowIsOnscreen", False)),  # left out for a window off the screen
                 )
             )
         except (KeyError, TypeError, ValueError):
@@ -156,9 +156,16 @@ def _windows(options: int = ON_SCREEN, relative_to: int = 0) -> list[CGWindow]:
 
 
 def _info(number: int) -> CGWindow | None:
+    """One window, also when it's off the screen (minimized, in another Space), which the window list's "including
+    window" option leaves out."""
     if not number:
         return None
-    return next((w for w in _windows(JUST_THIS, number) if w.number == number), None)
+    try:
+        found = parse(api.quartz().CGWindowListCreateDescriptionFromArray([number]) or [])
+    except Exception:  # noqa: BLE001
+        log.debug("window description failed", exc_info=True)
+        found = _windows(JUST_THIS, number)
+    return next((w for w in found if w.number == number), None)
 
 
 def _cocoa() -> bool:

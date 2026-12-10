@@ -7,6 +7,7 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -31,8 +32,9 @@ def entry(number, pid, owner, rect, *, layer=0, name=None, alpha=1.0, onscreen=T
     data = {
         "kCGWindowNumber": number, "kCGWindowOwnerPID": pid, "kCGWindowOwnerName": owner, "kCGWindowLayer": layer,
         "kCGWindowBounds": {"X": x, "Y": y, "Width": w, "Height": h}, "kCGWindowAlpha": alpha,
-        "kCGWindowIsOnscreen": onscreen,
     }
+    if onscreen:
+        data["kCGWindowIsOnscreen"] = True  # Quartz leaves it out for a window off the screen
     if name is not None:
         data["kCGWindowName"] = name
     return data
@@ -73,11 +75,14 @@ class FakeQuartz:
         self.screen_recording = False
 
     def CGWindowListCopyWindowInfo(self, options, number):  # noqa: N802 - pyobjc's names
-        if options & mac.JUST_THIS:
-            return [w for w in self.windows if w["kCGWindowNumber"] == number]
+        if options & mac.JUST_THIS:  # as on a Mac: only a window that's on the screen
+            return [w for w in self.windows if w["kCGWindowNumber"] == number and w.get("kCGWindowIsOnscreen")]
         if options & 1:  # on screen only
-            return [w for w in self.windows if w.get("kCGWindowIsOnscreen", True)]
+            return [w for w in self.windows if w.get("kCGWindowIsOnscreen", False)]
         return list(self.windows)
+
+    def CGWindowListCreateDescriptionFromArray(self, numbers):  # noqa: N802
+        return [w for w in self.windows if w["kCGWindowNumber"] in numbers]
 
     def CGEventCreate(self, source):  # noqa: N802
         return None
@@ -188,6 +193,14 @@ def test_a_sheet_belongs_to_the_window_it_hangs_from():
         entry(3, 11, "Mail", (0, 0, 1400, 900)),
     ])
     assert mac.owner_of(windows, 2) == 1 and mac.owner_of(windows, 1) == 0 and mac.owner_of(windows, 3) == 0
+
+
+def test_a_minimized_window_is_off_the_screen_and_still_found(quartz):
+    quartz.windows.append(entry(900, 48719, "Safari", (8, 33, 1450, 837), name="Docs", onscreen=False))
+    window = mac._info(900)
+    assert window is not None and not window.onscreen and window.owner == "Safari"
+    assert all(w.onscreen for w in mac.parse(SCREEN))
+    assert 900 not in [w.number for w in mac._windows(mac.ON_SCREEN)]
 
 
 def test_the_front_window_is_the_active_apps(quartz, monkeypatch):
@@ -333,27 +346,39 @@ class FakeCarbon:
     def __init__(self, taken=()):
         self.taken = set(taken)
         self.registered: dict[int, tuple[int, int]] = {}
-        self.handler = None
+        self.handlers = []
+
+    def press(self, hotkey_id):
+        """Carbon calls the handlers of the app's event target, the newest first, until one takes the event."""
+        for handler in reversed(self.handlers):
+            if handler(None, hotkey_id, None) != mac_hotkeys.EVENT_NOT_HANDLED:
+                return True
+        return False
+
+    def id_of(self, code):
+        return next(number for number, (registered, _modifiers) in self.registered.items() if registered == code)
 
     def GetApplicationEventTarget(self):  # noqa: N802
         return 1
 
     def InstallEventHandler(self, target, handler, count, spec, data, ref):  # noqa: N802
-        self.handler = handler
+        self.handlers.append(handler)
         return 0
 
     def RegisterEventHotKey(self, code, modifiers, hotkey_id, target, options, ref):  # noqa: N802
         if (code, modifiers) in self.taken:
             return mac_hotkeys.HOTKEY_EXISTS
         self.registered[hotkey_id.id] = (code, modifiers)
+        ref._obj.value = hotkey_id.id  # the EventHotKeyRef Carbon hands back
         return 0
 
     def UnregisterEventHotKey(self, ref):  # noqa: N802
-        self.registered.clear()
+        self.registered.pop(ref.value, None)
         return 0
 
     def GetEventParameter(self, event, name, kind, actual, size, out_size, out):  # noqa: N802
-        ctypes.cast(out, ctypes.POINTER(mac_hotkeys.EventHotKeyID))[0].id = event
+        hotkey = ctypes.cast(out, ctypes.POINTER(mac_hotkeys.EventHotKeyID))[0]
+        hotkey.signature, hotkey.id = mac_hotkeys.SIGNATURE, event
         return 0
 
 
@@ -367,10 +392,24 @@ def test_carbon_hotkeys_register_say_which_are_taken_and_report_presses(monkeypa
     registered, errors = CarbonHotkeys.start(bindings)
     assert registered == {"region": "Ctrl+Alt+R", "toggle": "Ctrl+Alt+Space"}
     assert errors == {"point": f"{hotkey_label('Ctrl+Alt+P')} is already used by another application"}
-    carbon.handler(None, 1, None)  # Carbon calls back with the pressed hotkey's id
-    assert pressed == ["region"]
+    region = carbon.id_of(0x0F)  # ⌃⌥R
+    assert carbon.press(region) and pressed == ["region"]
     keys.stop()
     assert carbon.registered == {}
+
+
+def test_the_esc_stop_key_and_the_hotkeys_each_get_their_own_presses(monkeypatch):
+    monkeypatch.setattr(mac_hotkeys, "system_shortcut", lambda code, modifiers: "")
+    carbon, pressed = FakeCarbon(), []
+    hotkeys = mac_hotkeys.CarbonHotkeys(lambda action: pressed.append(("hotkeys", action)), carbon)
+    stop_key = mac_hotkeys.CarbonHotkeys(lambda action: pressed.append(("stop key", action)), carbon)
+    hotkeys.start([(action, text, *parse_hotkey(text)) for action, text in
+                   [("toggle", "Ctrl+Alt+Space"), ("agent", "Ctrl+Alt+A")]])
+    stop_key.start([("stop", "Esc", *parse_hotkey("Esc", allow_bare=True))])  # while a task runs: its handler is the newest
+    assert carbon.press(carbon.id_of(0x31)) and carbon.press(carbon.id_of(0x35))  # ⌃⌥Space, then Esc
+    stop_key.stop()  # the task is over: its handler stays, and lets the hotkeys' presses through
+    assert carbon.press(carbon.id_of(0x00))  # ⌃⌥A
+    assert pressed == [("hotkeys", "toggle"), ("stop key", "stop"), ("hotkeys", "agent")]
 
 
 def test_a_hotkey_macos_keeps_for_itself_is_reported_not_registered(monkeypatch):
@@ -514,6 +553,21 @@ def test_pasting_borrows_the_pasteboard_and_puts_everything_back(pasteboard, eve
     pending.restore()
     (item,) = pasteboard.items
     assert item.data["public.html"] == b"<b>mine</b>" and item.data["public.utf8-plain-text"] == b"mine"
+
+
+def test_keys_go_on_the_key_that_types_them_in_the_layout_in_use(pasteboard, events, monkeypatch):
+    azerty = {"q": 0x00, "a": 0x0C, "z": 0x0D, "w": 0x06, "v": 0x09}  # a French keyboard: US "A" types "q"
+    monkeypatch.setattr(mac_input, "_read_layout", lambda command: azerty)
+    assert mac_input.mac_keys(("ctrl",), "a") == (0x0C, mac_input.COMMAND)  # ⌘A, never ⌘Q
+    assert mac_input.mac_keys(("ctrl",), "z") == (0x0D, mac_input.COMMAND)  # ⌘Z, never ⌘W
+    assert mac_input.mac_keys((), "enter") == (0x24, 0) and mac_input.hotkey_code(ord("A")) == 0x0C
+    mac_input.paste("Suggested text", select_all=True, restore_fallback_ms=60000).restore()
+    assert [e["code"] for e in events if e["kind"] == "key" and e["down"]] == [0x0C, 0x09]
+    off_main = []
+    worker = threading.Thread(target=lambda: off_main.append(mac_input.key_code("a", command=True)))
+    worker.start()
+    worker.join()
+    assert off_main == [0x0C]  # macOS's input sources are read on the main thread: the layout read there last
 
 
 def test_a_pasteboard_that_cant_be_put_back_is_never_borrowed(pasteboard, events):
