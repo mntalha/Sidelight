@@ -57,7 +57,7 @@ from sidelight.llm.registry import create_provider, is_ready
 from sidelight.llm.types import ProviderError
 from sidelight.platform import win32
 from sidelight.platform.apps import app_label
-from sidelight.platform.hotkeys import HotkeyManager
+from sidelight.platform.hotkeys import HotkeyManager, shortcut_label
 from sidelight.platform.input import NO_HISTORY_DATA, NO_HISTORY_FORMAT, click_at
 from sidelight.platform.uia import TAB_SWITCH_WAIT_S, BrowserTab, PlaceTarget, UIAutomationService
 from sidelight.redact import HIDDEN_PROMPT, LogFilter, redact, redactor
@@ -897,7 +897,7 @@ class SidelightApp(QObject):
         message = MessageWidget("assistant", "Sidelight · put it there" if put else "Sidelight · filled a field")
         message.set_markdown(body, done=True)
         self.panel.chat.add_message(message)
-        undo = " Press Ctrl+Z in the field to undo." if result.method == "paste" else ""
+        undo = f" Press {shortcut_label('Ctrl+Z')} in the field to undo." if result.method == "paste" else ""
         status = "Put it into" if put else "Filled"
         self.panel.show_status(f"{status} “{result.target.label()}”.{undo}", timeout_ms=8000)
         self.panel.notify_reply_ready()
@@ -1500,7 +1500,7 @@ class SidelightApp(QObject):
         if click:
             hint = "Click it yourself; Sidelight stops pointing once you have."
         elif place.kind == "window":
-            hint = "Click where the text should go in this window and press Ctrl+V, or use Copy."
+            hint = f"Click where the text should go in this window and press {shortcut_label('Ctrl+V')}, or use Copy."
         elif not self._place.text:
             hint = "Copy the reply, then paste the part you need here."
         elif self._place_inserts(place):
@@ -1577,7 +1577,9 @@ class SidelightApp(QObject):
     def _copy_place(self) -> None:
         if self._place is not None:
             QGuiApplication.clipboard().setText(self._place.text or self._place.original)
-            self.panel.show_status("Copied. Click into the highlighted place and press Ctrl+V.", timeout_ms=10000)
+            self.panel.show_status(
+                f"Copied. Click into the highlighted place and press {shortcut_label('Ctrl+V')}.", timeout_ms=10000
+            )
 
     def _put_place(self) -> None:
         place = self._current_place()

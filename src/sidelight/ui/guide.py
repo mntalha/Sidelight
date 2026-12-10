@@ -43,6 +43,7 @@ from sidelight.geometry import Rect
 from sidelight.platform import win32
 from sidelight.ui.capture_shield import shield
 from sidelight.ui.icons import set_glyph
+from sidelight.ui.theme import mono_font
 
 LINE_COLOR = QColor("#2f7cf6")
 HALO_COLOR = QColor(255, 255, 255, 215)
@@ -305,8 +306,7 @@ class GuideBar(QWidget):
         self.preview.setWordWrap(True)
         self.preview.setTextFormat(Qt.TextFormat.PlainText)
         self.preview.setContentsMargins(8, 5, 8, 5)
-        mono = QFont("Cascadia Mono")
-        mono.setStyleHint(QFont.StyleHint.Monospace)
+        mono = mono_font()
         mono.setPointSizeF(self.preview.font().pointSizeF() * 0.95)
         self.preview.setFont(mono)
         layout.addWidget(self.preview)

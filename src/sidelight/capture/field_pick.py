@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QWidget
 from sidelight.capture.screens import ScreenGeom, screen_geoms
 from sidelight.geometry import Rect
 from sidelight.platform import win32
+from sidelight.ui.theme import pt
 
 OUTLINE = QColor("#2f7cf6")
 VEIL = QColor(15, 23, 42, 26)  # light enough to see through; not transparent, so the layer gets the clicks
@@ -70,7 +71,7 @@ class PickLayer(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.fillRect(self.rect(), VEIL)
         font = QFont(self.font())
-        font.setPointSizeF(max(10.0, font.pointSizeF()))
+        font.setPointSizeF(max(pt(10.0), font.pointSizeF()))
         painter.setFont(font)
         metrics = QFontMetricsF(font)
         target = self._picker.hovered

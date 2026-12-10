@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from sidelight.capture.models import CommandOutput, ScreenCapture, WebPage
 from sidelight.capture.screens import encode_png
+from sidelight.platform.hotkeys import hotkey_label, shortcut_label
 from sidelight.ui.chat_view import CaptureThumb, output_tooltip
 from sidelight.ui.icons import set_glyph
 from sidelight.ui.mic_picker import MicMonitor, MicPicker, draw_level_bars
@@ -342,7 +343,9 @@ class Composer(QFrame):
             self.send_button.setAccessibleName("Stop generating")
         else:
             set_glyph(self.send_button, "send", "on_accent", 16)
-            self.send_button.setToolTip("Send (Enter) · new line: Shift+Enter")
+            self.send_button.setToolTip(
+                f"Send ({shortcut_label('Enter')}) · new line: {shortcut_label('Shift+Enter')}"
+            )
             self.send_button.setAccessibleName("Send")
 
     def set_environment(self, name: str) -> None:
@@ -363,6 +366,7 @@ class Composer(QFrame):
         self.env_button.setAccessibleName(f"Environment: {name or 'none'}")
 
     def set_hotkeys(self, hotkeys: dict[str, str]) -> None:
+        hotkeys = {action: hotkey_label(keys) for action, keys in hotkeys.items()}  # "⌃⌥F" on a Mac
         fill = hotkeys.get("fill")
         tip = "Fill a text box: click the box next, and the model writes what belongs there"
         self.fill_button.setToolTip(f"{tip} (or point at it and press {fill})" if fill else tip)

@@ -6,6 +6,8 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
+from sidelight.platform.hotkeys import hotkey_label
+
 
 class Tray(QSystemTrayIcon):
     toggle_requested = Signal()
@@ -34,8 +36,9 @@ class Tray(QSystemTrayIcon):
         return action
 
     def set_hotkeys(self, hotkeys: dict[str, str]) -> None:
-        self._toggle.setText("Show / tuck away" + (f"\t{hotkeys['toggle']}" if hotkeys.get("toggle") else ""))
-        self._region.setText("Take a screenshot…" + (f"\t{hotkeys['region']}" if hotkeys.get("region") else ""))
+        toggle, region = hotkey_label(hotkeys.get("toggle", "")), hotkey_label(hotkeys.get("region", ""))
+        self._toggle.setText("Show / tuck away" + (f"\t{toggle}" if toggle else ""))
+        self._region.setText("Take a screenshot…" + (f"\t{region}" if region else ""))
 
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason == QSystemTrayIcon.ActivationReason.Trigger:

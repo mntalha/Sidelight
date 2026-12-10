@@ -17,7 +17,6 @@ from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, S
 from PySide6.QtGui import (
     QColor,
     QCursor,
-    QFont,
     QFontMetricsF,
     QGuiApplication,
     QImage,
@@ -41,6 +40,7 @@ from sidelight.capture.screens import ScreenGeom, crop_physical, encode_png, gra
 from sidelight.geometry import Rect
 from sidelight.platform import win32
 from sidelight.ui.icons import set_glyph
+from sidelight.ui.theme import pt, system_font
 
 log = logging.getLogger(__name__)
 
@@ -354,7 +354,8 @@ class SelectionOverlay(QWidget):
         return size
 
     def _draw_pill(self, painter: QPainter, text: str, anchor: QPointF, *, centered: bool = True) -> None:
-        font = QFont("Segoe UI", 10)
+        font = system_font()
+        font.setPointSizeF(pt(10))
         painter.setFont(font)
         metrics = QFontMetricsF(font)
         width, height = metrics.horizontalAdvance(text) + 24, metrics.height() + 12

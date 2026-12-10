@@ -46,7 +46,15 @@ from sidelight.config import (
 )
 from sidelight.llm.registry import KIND_LABELS, PROVIDER_CLASSES, resolve_api_key
 from sidelight.llm.types import Message
-from sidelight.platform.hotkeys import HotkeyError, parse_hotkey
+from sidelight.platform import BACKEND
+from sidelight.platform.hotkeys import (
+    HotkeyError,
+    from_key_sequence,
+    hotkey_label,
+    parse_hotkey,
+    shortcut_label,
+    to_key_sequence,
+)
 from sidelight.ui.async_call import run_async
 from sidelight.ui.composer import LevelMeter
 from sidelight.ui.environments_editor import EnvironmentsEditor
@@ -610,7 +618,8 @@ class SettingsDialog(QDialog):
         form = QFormLayout(page)
         self.hotkey_edits: dict[str, QKeySequenceEdit] = {}
         for action, label in HOTKEY_LABELS.items():
-            edit = QKeySequenceEdit(QKeySequence(getattr(self._settings.hotkeys, action)))
+            # On a Mac, Qt names the Control key "Meta": the editor shows and records the keys the hotkey uses.
+            edit = QKeySequenceEdit(QKeySequence(to_key_sequence(getattr(self._settings.hotkeys, action))))
             edit.setMaximumSequenceLength(1)
             edit.setAccessibleName(label)
             if hasattr(edit, "setClearButtonEnabled"):
@@ -619,10 +628,18 @@ class SettingsDialog(QDialog):
                     clear.setAccessibleName(f"Clear the hotkey: {label}")
             self.hotkey_edits[action] = edit
             form.addRow(label, edit)
-        note = QLabel(
-            "Hotkeys work system-wide. Avoid Ctrl+Alt+letter combinations your keyboard layout uses for "
-            "characters (AltGr), e.g. Ctrl+Alt+Q for @ on Turkish/German layouts."
-        )
+        if BACKEND == "macos":
+            text = (
+                f"Hotkeys work system-wide, in every app. {hotkey_label('Ctrl+Alt')} (Control-Option) shortcuts "
+                "rarely clash with Mac apps; one that another app (or macOS, like ⌃Space for input sources) uses "
+                "can't be registered, and Sidelight says so when it starts."
+            )
+        else:
+            text = (
+                "Hotkeys work system-wide. Avoid Ctrl+Alt+letter combinations your keyboard layout uses for "
+                "characters (AltGr), e.g. Ctrl+Alt+Q for @ on Turkish/German layouts."
+            )
+        note = QLabel(text)
         note.setObjectName("Faint")
         note.setWordWrap(True)
         form.addRow("", note)
@@ -683,7 +700,11 @@ class SettingsDialog(QDialog):
         kept.setObjectName("Title")
         form.addRow(kept)
         history = self._settings.history
-        self.keep_history_check = QCheckBox("Keep my conversations on this PC, to open them again (Ctrl+H)")
+        self.keep_history_check = QCheckBox(
+            f"Keep my conversations on this computer, to open them again ({shortcut_label('Ctrl+H')})"
+            if BACKEND == "macos"
+            else "Keep my conversations on this PC, to open them again (Ctrl+H)"
+        )
         self.keep_history_check.setChecked(history.enabled)
         form.addRow("", self.keep_history_check)
         self.keep_days_spin = _spin(history.keep_days, 0, MAX_KEEP_DAYS, suffix=" days")
@@ -808,7 +829,7 @@ class SettingsDialog(QDialog):
             self._store_provider_form(self._current_pid)
         hotkeys = {}
         for action, edit in self.hotkey_edits.items():
-            text = edit.keySequence().toString(QKeySequence.SequenceFormat.PortableText)
+            text = from_key_sequence(edit.keySequence().toString(QKeySequence.SequenceFormat.PortableText))
             if text:
                 try:
                     parse_hotkey(text)

@@ -22,6 +22,7 @@ from sidelight.capture.models import WebPage
 from sidelight.config import CaptureSettings, MemorySecretStore, ProviderSettings, Settings
 from sidelight.geometry import Rect
 from sidelight.llm.base import ChatProvider
+from sidelight.platform.hotkeys import shortcut_label
 from sidelight.platform.input import INPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_V, chord_inputs
 from sidelight.platform.uia import (
     COMBO_BOX,
@@ -629,7 +630,7 @@ def test_fill_uses_the_typed_instructions_and_reports_the_result(sidelight, qtbo
     sidelight._on_filled(FillResult(field_info(), "I'm in!", "outlook.exe", "paste", True, "reply that I'm in"))
     assert sidelight.panel.composer.input.toPlainText() == ""
     assert "Filled **Subject** in outlook" in sidelight.panel.chat.messages()[-1].text
-    assert "Ctrl+Z" in sidelight.panel.content.status.text()
+    assert shortcut_label("Ctrl+Z") in sidelight.panel.content.status.text()
     sidelight._on_filled(FillResult(field_info(value="old ``` draft"), "new", "notepad.exe", "value", True))
     text = sidelight.panel.chat.messages()[-1].text
     assert "It replaced this text" in text and "````text\nold ``` draft\n````" in text  # no undo: keep the old text

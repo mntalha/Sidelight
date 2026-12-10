@@ -15,6 +15,7 @@ from sidelight.capture.field_pick import FieldPicker, PickTarget
 from sidelight.config import CaptureSettings, MemorySecretStore, Settings
 from sidelight.geometry import Rect
 from sidelight.platform.apps import app_label, is_browser
+from sidelight.platform.hotkeys import hotkey_label
 from sidelight.platform.uia import (
     BrowserTab,
     FieldInfo,
@@ -322,7 +323,7 @@ def test_composer_has_fill_and_no_camera(qtbot):
     composer = Composer()
     qtbot.addWidget(composer)
     composer.set_hotkeys({"fill": "Ctrl+Alt+F"})
-    assert "Ctrl+Alt+F" in composer.fill_button.toolTip() and not hasattr(composer, "region_button")
+    assert hotkey_label("Ctrl+Alt+F") in composer.fill_button.toolTip() and not hasattr(composer, "region_button")
     with qtbot.waitSignal(composer.fill_requested):
         composer.fill_button.click()
 
@@ -335,7 +336,7 @@ def test_a_long_hint_is_shortened_rather_than_pushing_send_out(qtbot):
     composer.show()
     qtbot.waitExposed(composer)
     composer.grab()  # paints the shortened hint
-    assert composer.hint.text() == "Ctrl+Alt+P: capture what's under the mouse"
+    assert composer.hint.text() == f"{hotkey_label('Ctrl+Alt+P')}: capture what's under the mouse"
     assert composer.send_button.geometry().right() <= composer.contentsRect().right()
     assert composer.hint.geometry().right() < composer.send_button.geometry().left()
 
