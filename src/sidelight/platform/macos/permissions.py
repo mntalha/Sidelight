@@ -89,7 +89,9 @@ def open_settings(permission: str) -> bool:
 
 
 def holder() -> str:
-    """Who the permissions are for: Sidelight as an app, or the app it was started from."""
-    if getattr(sys, "frozen", False):
+    """Who the permissions are for: Sidelight as an app (the frozen app, or a Sidelight.app that starts this copy:
+    macOS sets __CFBundleIdentifier for an app it opens, and what that app starts inherits it), or the app it was
+    started from."""
+    if getattr(sys, "frozen", False) or os.environ.get("__CFBundleIdentifier", "").startswith("com.sidelight."):
         return "Sidelight"
     return TERMINALS.get(os.environ.get("TERM_PROGRAM", ""), "the app you started Sidelight from (Terminal)")

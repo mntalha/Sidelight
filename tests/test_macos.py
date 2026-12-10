@@ -1039,3 +1039,16 @@ def test_a_task_never_starts_in_system_settings_or_a_password_manager(qtbot, mon
     agent = agent_module.ComputerAgent(object(), filler, overlay, lambda: None)
     problem = agent.start("Turn on dark mode", 77, provider_factory=lambda: None, model="m")
     assert "never works in it" in problem and not agent.busy
+
+
+def test_the_permissions_are_named_for_the_app_that_holds_them(monkeypatch):
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    monkeypatch.setenv("__CFBundleIdentifier", "com.sidelight.desktop.source")  # opened as Sidelight.app
+    monkeypatch.delenv("TERM_PROGRAM", raising=False)
+    assert permissions.holder() == "Sidelight"
+    monkeypatch.setenv("__CFBundleIdentifier", "com.apple.Terminal")  # typed in Terminal
+    monkeypatch.setenv("TERM_PROGRAM", "Apple_Terminal")
+    assert permissions.holder() == "Terminal"
+    monkeypatch.setenv("__CFBundleIdentifier", "com.microsoft.VSCode")
+    monkeypatch.setenv("TERM_PROGRAM", "vscode")
+    assert permissions.holder() == "Visual Studio Code"
