@@ -951,6 +951,33 @@ def test_the_hidden_app_menu_lets_cmd_h_through_to_the_panel():
     assert hide.key == others.key == "" and quit_item.key == "q"  # ⌘Q still quits (and tidies up first)
 
 
+def test_opening_the_app_again_shows_the_sidelight_that_runs(monkeypatch):
+    class NSObject:
+        @classmethod
+        def alloc(cls):
+            return cls()
+
+        def init(self):
+            return self
+
+    class ObjC:
+        lookUpClass = staticmethod(lambda name: NSObject)  # noqa: N815
+        typedSelector = staticmethod(lambda signature: lambda method: method)  # noqa: N815
+
+    registered, shown = [], []
+    manager = SimpleNamespace(setEventHandler_andSelector_forEventClass_andEventID_=lambda *args: registered.append(args))
+    monkeypatch.setattr(api, "objc", lambda: ObjC())
+    monkeypatch.setattr(api, "appkit", lambda: SimpleNamespace(
+        NSAppleEventManager=SimpleNamespace(sharedAppleEventManager=lambda: manager)))
+    monkeypatch.setattr(mac, "_cocoa", lambda: True)
+    monkeypatch.setattr(mac, "_reopen", [])
+    mac.on_reopen(lambda: shown.append(True))
+    handler, selector, event_class, event_id = registered[0]
+    assert selector == "handleReopen:withReplyEvent:" and (event_class, event_id) == (0x61657674, 0x72617070)
+    handler.handleReopen_withReplyEvent_(None, None)  # what macOS calls: the Finder opened Sidelight.app again
+    assert shown == [True]
+
+
 def test_sidelights_windows_show_on_every_space_and_stay_when_another_app_is_active(monkeypatch):
     qt_tool_window = 1 << 1 | 1 << 8  # what Qt gives a tool window: move to the active Space, full-screen auxiliary
     behavior = mac.overlay_behavior(qt_tool_window)

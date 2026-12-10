@@ -17,7 +17,7 @@ pixels per point, which :func:`sidelight.capture.screens.crop_physical` takes ca
 from __future__ import annotations
 
 import importlib
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from functools import cache
 from types import ModuleType
 from typing import Any
@@ -199,6 +199,13 @@ def prepare_app(app: Any) -> None:
     """Once the QApplication exists. On a Mac: no Dock icon or menu bar of Sidelight's own, as it has no taskbar
     button on Windows (it lives at the screen's edge and in the menu bar)."""
     backend().prepare_app(app)
+
+
+def on_reopen(callback: Callable[[], None]) -> None:
+    """Call ``callback`` when Sidelight is opened again while it runs and the system tells this one instead of
+    starting another (a Mac: the app opened from the Finder, Launchpad or Spotlight). Elsewhere a second start
+    finds this one through :mod:`sidelight.single_instance`."""
+    backend().on_reopen(callback)
 
 
 def process_handle(process: Any) -> int:

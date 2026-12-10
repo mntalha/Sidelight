@@ -12,8 +12,9 @@ import ctypes
 import logging
 import os
 import time
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
+from functools import cache
 from typing import Any
 
 from sidelight.geometry import Rect
@@ -575,6 +576,49 @@ def prepare_app(app: Any) -> None:
         free_menu_keys(ns_app.mainMenu())
     except Exception:  # noqa: BLE001
         log.debug("couldn't make Sidelight an accessory app", exc_info=True)
+
+
+_reopen: list[Any] = []  # the Apple event handler: kept, or it would be freed while macOS still calls it
+
+
+def on_reopen(callback: Callable[[], None]) -> None:
+    """Opened again while it runs (the Finder, Launchpad, Spotlight): macOS doesn't start a second Sidelight, it sends
+    this one a "reopen" Apple event; then ``callback`` runs (on the main thread)."""
+    if not _cocoa() or _reopen:
+        return
+    try:
+        objc, appkit = api.objc(), api.appkit()
+        handler_class = _reopen_handler_class(objc)
+        handler = handler_class.alloc().init()
+        handler.callback = callback
+        appkit.NSAppleEventManager.sharedAppleEventManager().setEventHandler_andSelector_forEventClass_andEventID_(
+            handler, "handleReopen:withReplyEvent:", fourcc("aevt"), fourcc("rapp")
+        )
+        _reopen.append(handler)
+    except Exception:  # noqa: BLE001
+        log.debug("couldn't listen for the app being opened again", exc_info=True)
+
+
+def fourcc(code: str) -> int:
+    return int.from_bytes(code.encode("ascii"), "big")
+
+
+@cache
+def _reopen_handler_class(objc: Any) -> Any:
+    ns_object = objc.lookUpClass("NSObject")
+
+    class SidelightReopenHandler(ns_object):  # an Objective-C class: defined once per process
+        callback = None
+
+        @objc.typedSelector(b"v@:@@")
+        def handleReopen_withReplyEvent_(self, event, reply):  # noqa: N802 - the selector macOS calls
+            try:
+                if self.callback is not None:
+                    self.callback()
+            except Exception:  # noqa: BLE001 - never into AppKit
+                log.exception("Showing Sidelight again failed")
+
+    return SidelightReopenHandler
 
 
 def free_menu_keys(menu: Any) -> int:

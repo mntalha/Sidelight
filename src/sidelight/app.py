@@ -62,7 +62,7 @@ from sidelight.platform.apps import app_label
 from sidelight.platform.hotkeys import HotkeyManager, shortcut_label
 from sidelight.platform.input import click_at, copy_text
 from sidelight.redact import HIDDEN_PROMPT, LogFilter, redact, redactor
-from sidelight.single_instance import BUSY, HANDING_OVER, HANDOVER, OTHER, QUIT, SingleInstance, send
+from sidelight.single_instance import BUSY, HANDING_OVER, HANDOVER, OTHER, QUIT, SHOW, SingleInstance, send
 from sidelight.ui.agent_overlay import AgentOverlay, TaskBox
 from sidelight.ui.ask_card import AskCard
 from sidelight.ui.async_call import run_async
@@ -2378,6 +2378,7 @@ def run(argv: list[str] | None = None) -> int:
     instance.can_hand_over = controller.can_hand_over
     if BACKEND == "macos":
         app.aboutToQuit.connect(controller.tidy_up)
+    desktop.on_reopen(lambda: controller.on_instance_message(SHOW))  # a Mac: Sidelight.app opened again
 
     def on_message(message: str) -> None:
         controller.on_instance_message(message)

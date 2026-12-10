@@ -129,3 +129,7 @@ def set_app_user_model_id(app_id: str) -> None:
 
 def prepare_app(app: Any) -> None:
     return None
+
+
+def on_reopen(callback: Any) -> None:
+    return None

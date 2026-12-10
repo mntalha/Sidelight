@@ -584,6 +584,10 @@ def prepare_app(app) -> None:
     """Nothing to do here: Sidelight's tool windows have no taskbar buttons."""
 
 
+def on_reopen(callback) -> None:
+    """Nothing to do here: a second start finds the running Sidelight through its pipe."""
+
+
 def protected_app(pid: int) -> str:
     """Windows refuses apps that run as administrator instead (see :func:`process_elevated`)."""
     return ""
