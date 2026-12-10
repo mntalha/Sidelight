@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "sidelight"
 version = "0.1.0"
-description = "A helper at the side of your Windows screen: talk to it and show it things, so it sees what you see."
+description = "A helper at the side of your screen (Windows, macOS): talk to it and show it things, so it sees what you see."
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "Talha Kilic" }]
@@ -18,6 +18,10 @@ dependencies = [
   "azure-identity>=1.15",
   "github-copilot-sdk>=1.0; python_version >= '3.11'",
   "comtypes>=1.4; sys_platform == 'win32'",
+  # macOS: windows, events, the pasteboard and the Accessibility API (sidelight.platform.macos)
+  "pyobjc-framework-Cocoa>=10.3; sys_platform == 'darwin'",
+  "pyobjc-framework-Quartz>=10.3; sys_platform == 'darwin'",
+  "pyobjc-framework-ApplicationServices>=10.3; sys_platform == 'darwin'",
   "numpy>=1.24",
   "faster-whisper>=1.1",
   "sounddevice>=0.5",
@@ -26,7 +30,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-qt>=4.4", "ruff>=0.6"]
-build = ["pyinstaller>=6.10"]  # scripts/build_app.py: the one-click Windows app
+build = ["pyinstaller>=6.10"]  # scripts/build_app.py: the one-click app (Windows; Sidelight.app on a Mac)
 
 [project.gui-scripts]
 sidelight = "sidelight.__main__:main"

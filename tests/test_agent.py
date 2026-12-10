@@ -24,6 +24,7 @@ from sidelight.actions.agent import (
     Hands,
     Shot,
     agent_request,
+    agent_system_prompt,
     allowed_windows,
     changed_share,
     click_verdict,
@@ -627,7 +628,7 @@ def desktop(monkeypatch):
     """One Notepad window in front; everything the agent asks Windows is answered here."""
     state = {"front": HWND, "under": HWND, "elevated": False, "fronted": [], "sticky": True}
     windows = [WindowInfo(HWND, WINDOW, "Untitled - Notepad", "Notepad", PID), WindowInfo(99, WINDOW, "Mail", "M", 555)]
-    w = agent_module.win32
+    w = agent_module.desktop
 
     def bring_to_front(hwnd):
         state["fronted"].append(hwnd)
@@ -708,7 +709,7 @@ def test_a_task_clicks_types_presses_keys_and_finishes(qtbot, screen, desktop):
     assert ("Step 1 · Click the “File” menu item in notepad", "Opening the File menu") in overlay.statuses
     assert overlay.finished == ("Wrote Hello and saved it.", True) and not overlay.confirms
     system, user = script.requests[0]
-    assert system.text == AGENT_SYSTEM_PROMPT and len(user.images) == 1 and script.channel == "agent"
+    assert system.text == agent_system_prompt() and len(user.images) == 1 and script.channel == "agent"
     assert user.images[0].mime == "image/jpeg" and user.images[0].data[:2] == b"\xff\xd8"
     assert "The screenshot is 800 x 600 pixels." in user.text
     assert '[1] MenuItem "File" at 10,10 40x30' in user.text and '[2] Edit "Text editor" at 0,60 800x500' in user.text
@@ -807,7 +808,7 @@ def test_a_task_never_starts_in_sidelight_an_admin_app_or_a_missing_window(qtbot
     assert "runs as administrator" in start()
     desktop["elevated"] = False
     assert start(12345) == "That window is gone."
-    monkeypatch.setattr(agent_module.win32, "window_pid", lambda hwnd: agent_module.os.getpid())
+    monkeypatch.setattr(agent_module.desktop, "window_pid", lambda hwnd: agent_module.os.getpid())
     assert "not Sidelight" in start()
     assert not agent.busy
 
@@ -900,7 +901,7 @@ def test_typing_at_a_point_goes_into_the_text_box_there(qtbot, screen, desktop):
 
 
 def test_typing_at_a_point_never_goes_into_the_browsers_address_bar(qtbot, screen, desktop, monkeypatch):
-    monkeypatch.setattr(agent_module.win32, "process_name", lambda pid: "msedge.exe")
+    monkeypatch.setattr(agent_module.desktop, "process_name", lambda pid: "msedge.exe")
     agent, uia, filler, _overlay, *_rest = make_agent(qtbot, screen, [])
     uia.field_at = FieldInfo(point=(200, 20), name="Address and search bar", control_type="Edit",
                              rect=Rect(100, 5, 500, 30), class_name="OmniboxViewViews")
@@ -1109,8 +1110,8 @@ def test_do_it_needs_a_real_model_and_a_task(sidelight):
 
 def test_do_it_asks_which_window_and_starts_there(sidelight, qtbot, monkeypatch):
     windows = [WindowInfo(HWND, WINDOW, "Untitled - Notepad", "Notepad", PID)]
-    monkeypatch.setattr("sidelight.app.win32.top_level_windows", lambda exclude_pid=None, include_minimized=False: windows)
-    monkeypatch.setattr("sidelight.app.win32.process_name", lambda pid: "notepad.exe")
+    monkeypatch.setattr("sidelight.app.desktop.top_level_windows", lambda exclude_pid=None, include_minimized=False: windows)
+    monkeypatch.setattr("sidelight.app.desktop.process_name", lambda pid: "notepad.exe")
     starts = []
     monkeypatch.setattr(sidelight.agent, "start", lambda task, hwnd, **kwargs: starts.append((task, hwnd, kwargs)))
     sidelight.panel.composer.input.setPlainText("Write hello and save it")
@@ -1133,7 +1134,7 @@ def test_do_it_asks_which_window_and_starts_there(sidelight, qtbot, monkeypatch)
 
 
 def test_tasks_use_the_model_chosen_for_do_it(sidelight, monkeypatch):
-    monkeypatch.setattr("sidelight.app.win32.window_pid", lambda hwnd: PID)
+    monkeypatch.setattr("sidelight.app.desktop.window_pid", lambda hwnd: PID)
     starts = []
     monkeypatch.setattr(sidelight.agent, "start", lambda task, hwnd, **kwargs: starts.append(kwargs["model"]))
     sidelight.settings.providers["ollama"].models = ["llava", "llava-fast"]
@@ -1172,11 +1173,11 @@ def test_settings_offer_a_model_for_do_it(qtbot):
 
 
 def test_the_hotkey_asks_on_the_window_in_front(sidelight, monkeypatch):
-    monkeypatch.setattr("sidelight.app.win32.foreground_window", lambda: HWND)
-    monkeypatch.setattr("sidelight.app.win32.root_of", lambda hwnd: hwnd)
-    monkeypatch.setattr("sidelight.app.win32.window_pid", lambda hwnd: PID)
-    monkeypatch.setattr("sidelight.app.win32.process_name", lambda pid: "notepad.exe")
-    monkeypatch.setattr("sidelight.app.win32.window_rect", lambda hwnd: WINDOW)
+    monkeypatch.setattr("sidelight.app.desktop.foreground_window", lambda: HWND)
+    monkeypatch.setattr("sidelight.app.desktop.root_of", lambda hwnd: hwnd)
+    monkeypatch.setattr("sidelight.app.desktop.window_pid", lambda hwnd: PID)
+    monkeypatch.setattr("sidelight.app.desktop.process_name", lambda pid: "notepad.exe")
+    monkeypatch.setattr("sidelight.app.desktop.window_rect", lambda hwnd: WINDOW)
     opened, starts = [], []
     monkeypatch.setattr(sidelight.task_box, "open_for_task", lambda area, app, *_environments: opened.append((area, app)))
     monkeypatch.setattr(sidelight.agent, "start", lambda task, hwnd, **kwargs: starts.append((task, hwnd)))
@@ -1184,7 +1185,7 @@ def test_the_hotkey_asks_on_the_window_in_front(sidelight, monkeypatch):
     assert opened == [(WINDOW, "Notepad")]
     sidelight.task_box.submitted.emit("Rename it to report.txt")
     assert starts == [("Rename it to report.txt", HWND)]
-    monkeypatch.setattr("sidelight.app.win32.window_pid", lambda hwnd: os.getpid())
+    monkeypatch.setattr("sidelight.app.desktop.window_pid", lambda hwnd: os.getpid())
     sidelight._on_hotkey("agent")  # Sidelight itself is in front
     assert "Click the app Sidelight should work in" in sidelight.panel.content.status.text() and len(opened) == 1
 

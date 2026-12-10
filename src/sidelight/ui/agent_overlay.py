@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
 
 from sidelight.capture.screens import ScreenGeom, geom_for_physical_point, screen_geoms
 from sidelight.geometry import Rect
-from sidelight.platform import win32
+from sidelight.platform import desktop
 from sidelight.ui.capture_shield import HIDE_DELAY_MS, shield
 from sidelight.ui.guide import (
     DRAW_IN_MS,
@@ -287,7 +287,7 @@ class TaskBox(QWidget):
         shield.track(self)
         self.raise_()
         self.activateWindow()
-        win32.force_foreground(int(self.winId()))
+        desktop.force_foreground(desktop.native_id(self))
         self.edit.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def keyPressEvent(self, event) -> None:
@@ -436,11 +436,11 @@ class AgentOverlay(QObject):
     def window_ids(self) -> list[int]:
         """Sidelight's windows on the screen during the task: what's under them still counts as on show."""
         widgets = [self.bar, self.question_box, *self.canvases.values()]
-        return [int(widget.winId()) for widget in widgets if widget.isVisible()]
+        return [desktop.native_id(widget) for widget in widgets if widget.isVisible()]
 
     def click_through_ids(self) -> list[int]:
         """The highlight layers, which clicks go through (unlike the bar)."""
-        return [int(canvas.winId()) for canvas in self.canvases.values()]
+        return [desktop.native_id(canvas) for canvas in self.canvases.values()]
 
     def out_of_capture(self) -> tuple[Callable[[], None], int]:
         """Hide what's on the screen from capture for a screenshot of the task's window (people watching a screen share

@@ -1,7 +1,9 @@
-"""System-wide hotkeys via Win32 ``RegisterHotKey`` on a dedicated message-loop thread.
+"""System-wide hotkeys: Win32 ``RegisterHotKey`` on a dedicated message-loop thread on Windows, Carbon's
+``RegisterEventHotKey`` on a Mac (:mod:`sidelight.platform.macos.hotkeys`); none on Linux yet.
 
-Using a private thread (instead of Qt's native event filter) keeps hotkeys independent of Qt internals and lets
-us re-register them at any time by restarting the thread.
+Hotkeys are written the same way everywhere ("Ctrl+Alt+R"); on a Mac Ctrl is the Control key and Alt the Option key,
+shown as "⌃⌥R" (:func:`hotkey_label`). On Windows a private thread (instead of Qt's native event filter) keeps
+hotkeys independent of Qt internals and lets us re-register them at any time by restarting the thread.
 """
 
 from __future__ import annotations
@@ -181,6 +183,7 @@ class HotkeyManager(QObject):
         self._thread_id = 0
         self._ready = threading.Event()
         self._errors: dict[str, str] = {}
+        self._mac = None  # the Carbon hotkeys, on a Mac
         self.registered: dict[str, str] = {}
 
     def start(self, bindings: dict[str, str], *, allow_bare: bool = False) -> dict[str, str]:
@@ -194,6 +197,8 @@ class HotkeyManager(QObject):
                 parsed.append((action, text, *parse_hotkey(text, allow_bare=allow_bare)))
             except HotkeyError as exc:
                 errors[action] = str(exc)
+        if BACKEND == "macos" and parsed:
+            return self._start_mac(parsed, errors)
         if not IS_WINDOWS or not parsed:
             return errors
         self._errors = {}
@@ -206,7 +211,24 @@ class HotkeyManager(QObject):
             log.warning("Hotkey for %s not registered: %s", action, error)
         return errors
 
+    def _start_mac(self, parsed: list[tuple[str, str, int, int]], errors: dict[str, str]) -> dict[str, str]:
+        from PySide6.QtGui import QGuiApplication
+
+        if QGuiApplication.platformName() != "cocoa":
+            return errors  # not on the real screen (the tests' offscreen Qt): nothing to register
+        if self._mac is None:
+            from sidelight.platform.macos.hotkeys import CarbonHotkeys
+
+            self._mac = CarbonHotkeys(self.activated.emit)
+        self.registered, failed = self._mac.start(parsed)
+        errors.update(failed)
+        for action, error in errors.items():
+            log.warning("Hotkey for %s not registered: %s", action, error)
+        return errors
+
     def stop(self) -> None:
+        if self._mac is not None:
+            self._mac.stop()
         thread = self._thread
         if thread and thread.is_alive() and self._thread_id:
             from sidelight.platform.win32 import user32

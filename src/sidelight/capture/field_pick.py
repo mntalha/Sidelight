@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QWidget
 
 from sidelight.capture.screens import ScreenGeom, screen_geoms
 from sidelight.geometry import Rect
-from sidelight.platform import win32
+from sidelight.platform import desktop
 from sidelight.ui.theme import pt
 
 OUTLINE = QColor("#2f7cf6")
@@ -123,7 +123,7 @@ class FieldPicker(QObject):
 
     def window_ids(self) -> list[int]:
         """The layers' native windows, to look through when checking what's on show under them."""
-        return [int(layer.winId()) for layer in self._layers]
+        return [desktop.native_id(layer) for layer in self._layers]
 
     def start(self, hint: str) -> None:
         self._close_all()
@@ -139,14 +139,14 @@ class FieldPicker(QObject):
         if front is not None:
             front.raise_()
             front.activateWindow()
-            win32.force_foreground(int(front.winId()))  # so Esc reaches it
+            desktop.force_foreground(desktop.native_id(front))  # so Esc reaches it
             front.setFocus()
 
     def set_targets(self, targets: list[PickTarget]) -> None:
         """The text boxes on screen (found in the background): the one under the mouse gets outlined."""
         self.targets = targets
         if self.active:
-            self.hover(*win32.cursor_pos())
+            self.hover(*desktop.cursor_pos())
 
     def hover(self, x: int, y: int) -> None:
         under = [target for target in self.targets if target.rect.contains(x, y)]

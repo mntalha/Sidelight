@@ -32,9 +32,9 @@ from sidelight.capture.screens import (
 from sidelight.chat.streamer import describe_error
 from sidelight.llm.base import ChatProvider
 from sidelight.llm.types import ImageInput, Message
-from sidelight.platform import win32
+from sidelight.platform import desktop
+from sidelight.platform.accessibility import FieldInfo
 from sidelight.platform.input import Keyboard, Paste
-from sidelight.platform.uia import FieldInfo
 from sidelight.redact import has_hidden
 
 log = logging.getLogger(__name__)
@@ -285,12 +285,12 @@ class FieldFiller(QObject):
     ) -> bool:
         if self._job is not None or self._uia is None:
             return False
-        hwnd = win32.root_window_at(x, y)
-        if hwnd and win32.window_pid(hwnd) == os.getpid():
+        hwnd = desktop.root_window_at(x, y)
+        if hwnd and desktop.window_pid(hwnd) == os.getpid():
             self.failed.emit("Point at a text field in another app (not at Sidelight) and press the hotkey again.")
             return False
         geom, image = self._grab(x, y)
-        app, title = win32.describe_window(hwnd)
+        app, title = desktop.describe_window(hwnd)
         job = FillJob(x, y, instructions, history, provider, model, geom, image, hwnd, app, title, facts=facts)
         self._job = job
         self.progress.emit("Looking at the field under the mouse…")
@@ -315,7 +315,7 @@ class FieldFiller(QObject):
         isn't in front, the text is set through UI Automation, without keys.
         """
         if self._job is not None or self._uia is None:
-            self.failed.emit("Still filling the previous field…" if self._job is not None else "Filling needs Windows UI Automation.")
+            self.failed.emit("Still filling the previous field…" if self._job is not None else "Filling isn't available on this system.")
             return False
         if target.is_password:
             self.failed.emit("Sidelight doesn't fill password fields.")
@@ -397,7 +397,7 @@ class FieldFiller(QObject):
     def _screenshot(self, job: FillJob) -> bytes:
         if job.image is None or job.geom is None:
             return b""
-        window = win32.window_rect(job.hwnd) if job.hwnd else None
+        window = desktop.window_rect(job.hwnd) if job.hwnd else None
         area = (window.intersected(job.geom.physical) if window else None) or job.geom.physical
         image = crop_physical(job.image, job.geom, area)
         rect = job.target.rect if job.target else None
@@ -490,15 +490,15 @@ class FieldFiller(QObject):
         if not job.bring_to_front and not self._in_front(job):
             self._on_prepared(job, {"focused": False}, None)  # focusing it could pull it forward: no keys, set the value
             return
-        if job.hwnd and win32.foreground_window() != job.hwnd:
-            win32.force_foreground(job.hwnd)
+        if job.hwnd and desktop.foreground_window() != job.hwnd:
+            desktop.force_foreground(job.hwnd)
         replace = bool(job.target.value.strip()) and not job.insert
         self._watch(self._uia.prepare_fill(job.target.token, replace, job.insert), self._prepared, job)
 
     @staticmethod
     def _in_front(job: FillJob) -> bool:
         """Whether the field's window has the keyboard focus; keys are only ever sent to that window."""
-        return bool(job.hwnd) and win32.root_of(win32.foreground_window()) == job.hwnd
+        return bool(job.hwnd) and desktop.root_of(desktop.foreground_window()) == job.hwnd
 
     def _on_prepared(self, job: FillJob, state: dict | None, error: BaseException | None) -> None:
         if job is not self._job:

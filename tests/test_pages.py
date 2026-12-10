@@ -172,13 +172,13 @@ def test_read_page_button_messages(sidelight, qtbot, monkeypatch):
 def test_frontmost_browser_prefers_visible_windows_then_minimized_ones(monkeypatch):
     from sidelight.app import SidelightApp
     from sidelight.geometry import Rect
-    from sidelight.platform import win32
+    from sidelight.platform import desktop
 
     def window(hwnd, pid, minimized=False, title="t"):
-        return win32.WindowInfo(hwnd, Rect(0, 0, 100, 100), title, "C", pid, minimized)
+        return desktop.WindowInfo(hwnd, Rect(0, 0, 100, 100), title, "C", pid, minimized)
 
     names = {1: "notepad.exe", 2: "msedge.exe", 3: "chrome.exe", 4: "firefox.exe"}
-    monkeypatch.setattr(win32, "process_name", lambda pid: names[pid])
+    monkeypatch.setattr(desktop, "process_name", lambda pid: names[pid])
     windows = [window(10, 1), window(20, 2, minimized=True), window(25, 4, title=""), window(30, 3)]
     calls = []
 
@@ -186,7 +186,7 @@ def test_frontmost_browser_prefers_visible_windows_then_minimized_ones(monkeypat
         calls.append(include_minimized)
         return [w for w in windows if include_minimized or not w.minimized]
 
-    monkeypatch.setattr(win32, "top_level_windows", fake_windows)
+    monkeypatch.setattr(desktop, "top_level_windows", fake_windows)
     assert SidelightApp._frontmost_browser().hwnd == 30 and calls == [True]  # a visible browser wins over a minimized one
     windows.pop()
     assert SidelightApp._frontmost_browser().hwnd == 20  # otherwise the most recent minimized browser

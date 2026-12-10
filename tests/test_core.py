@@ -1,5 +1,6 @@
 import json
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +12,7 @@ from sidelight.config import (
     PanelSettings,
     SecretStore,
     Settings,
+    app_home,
     migrate_legacy_home,
 )
 from sidelight.geometry import Rect
@@ -86,28 +88,49 @@ def test_memory_secret_store():
 # ---- carried over from the earlier name (GlanceAI) -----------------------------------------------------------------
 
 
-def test_the_old_settings_folder_is_taken_over_once(tmp_path, monkeypatch):
+def _data_folders_in(tmp_path, monkeypatch) -> Path:
+    """Sidelight's data folder goes under ``tmp_path`` on every OS (%APPDATA% on Windows, the home folder elsewhere);
+    returns the folder it's in."""
     monkeypatch.delenv("SIDELIGHT_HOME", raising=False)
     monkeypatch.setenv("APPDATA", str(tmp_path))
-    old = tmp_path / "GlanceAI"
+    monkeypatch.setenv("HOME", str(tmp_path))  # Path.home() on a Mac and Linux (Windows reads USERPROFILE)
+    parent = app_home().parent
+    assert tmp_path in parent.parents or parent == tmp_path
+    parent.mkdir(parents=True, exist_ok=True)
+    return parent
+
+
+def test_the_old_settings_folder_is_taken_over_once(tmp_path, monkeypatch):
+    folders = _data_folders_in(tmp_path, monkeypatch)
+    old = folders / "GlanceAI"
     (old / "logs").mkdir(parents=True)
     (old / "settings.json").write_text('{"provider": "copilot", "model": "claude-opus-5.5"}', encoding="utf-8")
     assert migrate_legacy_home() == old
-    assert not old.exists() and (tmp_path / "Sidelight" / "logs").is_dir()
+    assert not old.exists() and (folders / "Sidelight" / "logs").is_dir()
     assert (Settings.load().provider, Settings.load().model) == ("copilot", "claude-opus-5.5")
     old.mkdir()
     assert migrate_legacy_home() is None and old.exists()  # once Sidelight has its own settings, it keeps them
 
 
 def test_the_old_settings_come_over_even_if_something_made_the_folder_first(tmp_path, monkeypatch):
-    monkeypatch.delenv("SIDELIGHT_HOME", raising=False)
-    monkeypatch.setenv("APPDATA", str(tmp_path))
-    old = tmp_path / "GlanceAI"
+    folders = _data_folders_in(tmp_path, monkeypatch)
+    old = folders / "GlanceAI"
     old.mkdir()
     (old / "settings.json").write_text('{"provider": "copilot"}', encoding="utf-8")
-    (tmp_path / "Sidelight" / "cache").mkdir(parents=True)  # e.g. an icon cache, before the first start
+    (folders / "Sidelight" / "cache").mkdir(parents=True)  # e.g. an icon cache, before the first start
     assert migrate_legacy_home() == old
-    assert not old.exists() and Settings.load().provider == "copilot" and (tmp_path / "Sidelight" / "cache").is_dir()
+    assert not old.exists() and Settings.load().provider == "copilot" and (folders / "Sidelight" / "cache").is_dir()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the Mac's folder for app data")
+def test_a_mac_keeps_its_data_in_application_support_and_brings_over_the_config_folder(tmp_path, monkeypatch):
+    folders = _data_folders_in(tmp_path, monkeypatch)
+    assert folders == tmp_path / "Library" / "Application Support"
+    old = tmp_path / ".config" / "Sidelight"
+    (old / "history").mkdir(parents=True)
+    (old / "settings.json").write_text('{"provider": "copilot"}', encoding="utf-8")
+    assert migrate_legacy_home() == old
+    assert not old.exists() and (folders / "Sidelight" / "history").is_dir() and Settings.load().provider == "copilot"
 
 
 def test_the_old_default_prompt_becomes_the_new_one_but_an_edited_one_stays():

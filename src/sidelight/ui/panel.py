@@ -59,7 +59,7 @@ from PySide6.QtWidgets import (
 
 from sidelight.capture.models import ScreenCapture
 from sidelight.config import PanelSettings
-from sidelight.platform import win32
+from sidelight.platform import desktop
 from sidelight.platform.hotkeys import hotkey_label, shortcut_label
 from sidelight.ui.chat_view import ChatView
 from sidelight.ui.composer import Composer
@@ -837,8 +837,8 @@ class SidelightPanel(QWidget):
         elif self._screen is None:
             self.place_on_screen()
         if activate and _native_windows():
-            foreground = win32.foreground_window()
-            if foreground and win32.window_pid(foreground) != os.getpid():
+            foreground = desktop.foreground_window()
+            if foreground and desktop.window_pid(foreground) != os.getpid():
                 self._previous_foreground = foreground
         self._collapsed = False
         self._hide_timer.stop()
@@ -851,7 +851,7 @@ class SidelightPanel(QWidget):
             self.raise_()
             self.activateWindow()
             if _native_windows():
-                win32.force_foreground(int(self.winId()))
+                desktop.force_foreground(desktop.native_id(self))
             if focus_input:
                 self.composer.focus_input()
 
@@ -862,7 +862,7 @@ class SidelightPanel(QWidget):
         self._animate_to(0.0)
         self._fade_to(self.settings.collapsed_opacity)
         if was_active and restore_focus and self._previous_foreground and _native_windows():
-            win32.force_foreground(self._previous_foreground)
+            desktop.force_foreground(self._previous_foreground)
 
     def toggle(self) -> None:
         if self._collapsed:

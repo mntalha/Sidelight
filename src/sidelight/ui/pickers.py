@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import html
 
+from sidelight.platform.accessibility import BrowserTab
 from sidelight.platform.apps import app_label
-from sidelight.platform.uia import BrowserTab
-from sidelight.platform.win32 import WindowInfo
+from sidelight.platform.desktop import WindowInfo
 from sidelight.ui.popup_list import ChoiceRow, PopupList
 
 ALL_WINDOWS = 0  # the "All my screens" choice

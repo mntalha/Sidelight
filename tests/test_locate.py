@@ -396,12 +396,12 @@ def test_show_where_needs_a_real_model(sidelight):
 
 def test_show_where_asks_which_window_and_only_looks_there(sidelight, qtbot, monkeypatch):
     windows = [WindowInfo(11, Rect(0, 0, 800, 600), "Settings", "C", 101), WindowInfo(22, Rect(0, 0, 9, 9), "Shell", "C", 102)]
-    monkeypatch.setattr("sidelight.app.win32.top_level_windows", lambda exclude_pid=None, include_minimized=False: windows)
-    monkeypatch.setattr("sidelight.app.win32.process_name", lambda pid: {101: "settings.exe", 102: "WindowsTerminal.exe"}.get(pid, ""))
+    monkeypatch.setattr("sidelight.app.desktop.top_level_windows", lambda exclude_pid=None, include_minimized=False: windows)
+    monkeypatch.setattr("sidelight.app.desktop.process_name", lambda pid: {101: "settings.exe", 102: "WindowsTerminal.exe"}.get(pid, ""))
     starts = []
     monkeypatch.setattr(sidelight.locator, "start", lambda text, **kwargs: starts.append((text, kwargs)) or True)
     fronted = []
-    monkeypatch.setattr("sidelight.app.win32.bring_to_front", lambda hwnd: fronted.append(hwnd) or True)
+    monkeypatch.setattr("sidelight.app.desktop.bring_to_front", lambda hwnd: fronted.append(hwnd) or True)
     sidelight.show_where("30", exact=True)
     picker = sidelight._window_picker
     assert [row.value for row in picker.rows] == [11, 22, ALL_WINDOWS] and not starts
@@ -550,18 +550,18 @@ def test_room_beside_the_panel():
 def room(sidelight, monkeypatch):
     """A maximized Edge window (11) that Sidelight's panel covers; records what Sidelight does to it."""
     calls = {"made": [], "restored": [], "starts": [], "area": Rect.from_ltrb(0, 0, 1452, 1040)}
-    monkeypatch.setattr("sidelight.app.win32.bring_to_front", lambda hwnd: True)
-    monkeypatch.setattr("sidelight.app.win32.window_pid", lambda hwnd: 101)
-    monkeypatch.setattr("sidelight.app.win32.process_name", lambda pid: "msedge.exe")
+    monkeypatch.setattr("sidelight.app.desktop.bring_to_front", lambda hwnd: True)
+    monkeypatch.setattr("sidelight.app.desktop.window_pid", lambda hwnd: 101)
+    monkeypatch.setattr("sidelight.app.desktop.process_name", lambda pid: "msedge.exe")
     monkeypatch.setattr(sidelight, "_room_for", lambda hwnd: calls["area"])
 
     def make_room(hwnd, area):
         calls["made"].append((hwnd, area))
         return SavedWindow(hwnd, b"", Rect(-8, -8, 1936, 1056), True, moved_to=area)
 
-    monkeypatch.setattr("sidelight.app.win32.make_room", make_room)
-    monkeypatch.setattr("sidelight.app.win32.restore_window", lambda saved: calls["restored"].append(saved.hwnd) or True)
-    monkeypatch.setattr("sidelight.app.win32.still_moved", lambda saved: True)
+    monkeypatch.setattr("sidelight.app.desktop.make_room", make_room)
+    monkeypatch.setattr("sidelight.app.desktop.restore_window", lambda saved: calls["restored"].append(saved.hwnd) or True)
+    monkeypatch.setattr("sidelight.app.desktop.still_moved", lambda saved: True)
     monkeypatch.setattr(sidelight.locator, "start", lambda text, **kwargs: calls["starts"].append((text, kwargs)) or True)
     monkeypatch.setattr(sidelight.guide, "show", lambda rect, **kwargs: calls.setdefault("shown", []).append(kwargs))
     return calls
@@ -646,7 +646,7 @@ def test_the_window_stays_smaller_through_the_task_until_done(sidelight, qtbot, 
 def test_a_window_the_user_resized_is_left_alone(sidelight, room, monkeypatch):
     sidelight._room = SavedWindow(11, b"", Rect(-8, -8, 1936, 1056), True, moved_to=room["area"])
     sidelight.panel.show_room_banner("Edge")
-    monkeypatch.setattr("sidelight.app.win32.still_moved", lambda saved: False)  # they maximized it themselves
+    monkeypatch.setattr("sidelight.app.desktop.still_moved", lambda saved: False)  # they maximized it themselves
     sidelight._watch_room()
     assert sidelight._room is None and not banner(sidelight).isVisibleTo(sidelight.panel) and not room["restored"]
 
@@ -660,8 +660,8 @@ def test_sidelight_never_quits_with_a_window_made_smaller(sidelight, room, monke
 
 def test_another_windows_task_puts_the_last_window_back_first(sidelight, qtbot, room, monkeypatch):
     order = []
-    monkeypatch.setattr("sidelight.app.win32.restore_window", lambda saved: order.append(("back", saved.hwnd)) or True)
-    monkeypatch.setattr("sidelight.app.win32.bring_to_front", lambda hwnd: order.append(("front", hwnd)) or True)
+    monkeypatch.setattr("sidelight.app.desktop.restore_window", lambda saved: order.append(("back", saved.hwnd)) or True)
+    monkeypatch.setattr("sidelight.app.desktop.bring_to_front", lambda hwnd: order.append(("front", hwnd)) or True)
     sidelight._room = SavedWindow(22, b"", Rect(-8, -8, 1936, 1056), True, moved_to=room["area"])
     sidelight._locate_in(11, "30", True, None, QPoint())
     assert order[:2] == [("back", 22), ("front", 11)] and sidelight._room is None
@@ -725,8 +725,8 @@ def test_the_app_shows_what_to_click(sidelight, room):
 def test_a_click_here_guide_stops_once_the_control_is_clicked(qtbot, screen, monkeypatch):
     guide = Guide(geoms=lambda: [screen])
     mouse = {"state": (False, False), "at": (10, 10)}
-    monkeypatch.setattr("sidelight.ui.guide.win32.mouse_button_state", lambda: mouse["state"])
-    monkeypatch.setattr("sidelight.ui.guide.win32.cursor_pos", lambda: mouse["at"])
+    monkeypatch.setattr("sidelight.ui.guide.desktop.mouse_button_state", lambda: mouse["state"])
+    monkeypatch.setattr("sidelight.ui.guide.desktop.cursor_pos", lambda: mouse["at"])
 
     def mouse_does(*states):  # (down now, pressed since the last look), one per tick of the guide
         for state in states:

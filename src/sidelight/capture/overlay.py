@@ -38,7 +38,7 @@ from PySide6.QtWidgets import (
 from sidelight.capture.models import ScreenCapture
 from sidelight.capture.screens import ScreenGeom, crop_physical, encode_png, grab_screen, screen_geoms
 from sidelight.geometry import Rect
-from sidelight.platform import win32
+from sidelight.platform import desktop
 from sidelight.ui.icons import set_glyph
 from sidelight.ui.theme import pt, system_font
 
@@ -59,14 +59,14 @@ VEIL = QColor(6, 8, 14, 135)
 class WindowSnap:
     local: QRectF  # overlay-local logical rect
     physical: Rect  # absolute physical rect, clipped to the overlay's screen
-    window: win32.WindowInfo
+    window: desktop.WindowInfo
 
 
 @dataclass
 class OverlayResult:
     kind: str  # region | freeform | window | screen
     physical: Rect
-    window: win32.WindowInfo | None = None
+    window: desktop.WindowInfo | None = None
     path: QPainterPath | None = None  # freeform outline in image pixels, relative to ``physical``'s top-left
     invert_send: bool = False  # Shift was held: do the opposite of "Ask instantly" for this capture
 
@@ -184,6 +184,8 @@ class SelectionOverlay(QWidget):
         self.geom = geom
         self._pixmap = QPixmap.fromImage(snapshot)
         self._pixmap.setDevicePixelRatio((snapshot.width() / max(1, geom.logical.width())) or 1.0)
+        # Screenshot pixels per logical pixel: the screen's scale, or on a Mac (where geom.dpr is 1) the Retina one.
+        self._image_scale = self._pixmap.devicePixelRatio() if desktop.PHYSICAL_IS_LOGICAL else geom.dpr
         self._snaps = snaps
         self._mode = mode if mode in MODES else "rect"
         self._send_now = False
@@ -287,8 +289,10 @@ class SelectionOverlay(QWidget):
                 bounds = path.boundingRect()
                 if bounds.width() >= 4 and bounds.height() >= 4:
                     physical = self.geom.local_logical_to_physical(bounds)
-                    to_image = QTransform.fromScale(self.geom.dpr, self.geom.dpr) * QTransform.fromTranslate(
-                        -(physical.x - self.geom.physical.x), -(physical.y - self.geom.physical.y)
+                    scale, per_physical = self._image_scale, self._image_scale / self.geom.dpr
+                    to_image = QTransform.fromScale(scale, scale) * QTransform.fromTranslate(
+                        -(physical.x - self.geom.physical.x) * per_physical,
+                        -(physical.y - self.geom.physical.y) * per_physical,
                     )
                     self._finish(OverlayResult("freeform", physical, path=to_image.map(path), invert_send=invert))
         elif self._mode == "window":
@@ -346,7 +350,7 @@ class SelectionOverlay(QWidget):
         return "   •   ".join(part for part in parts if part)
 
     def _label_text(self, bounds: QRectF) -> str:
-        size = f"{round(bounds.width() * self.geom.dpr)} × {round(bounds.height() * self.geom.dpr)}"
+        size = f"{round(bounds.width() * self._image_scale)} × {round(bounds.height() * self._image_scale)}"
         if self._mode == "window" and self._hover is not None:
             title = self._hover.window.title or self._hover.window.class_name
             title = title[:67] + "..." if len(title) > 70 else title
@@ -383,7 +387,7 @@ class RegionSelector(QObject):
         self.bar: SnipBar | None = None
         self._overlays: list[SelectionOverlay] = []
         self._shots: dict[int, tuple[ScreenGeom, QImage]] = {}
-        self._windows: list[win32.WindowInfo] = []
+        self._windows: list[desktop.WindowInfo] = []
 
     @property
     def active(self) -> bool:
@@ -399,7 +403,7 @@ class RegionSelector(QObject):
         settings = self._settings()
         self.mode = settings.snip_mode if settings.snip_mode in MODES else "rect"
         self.send_now = settings.auto_send
-        self._windows = win32.top_level_windows(exclude_pid=os.getpid())
+        self._windows = desktop.top_level_windows(exclude_pid=os.getpid())
         cursor = QCursor.pos()
         for geom in screen_geoms():
             image = grab_screen(geom)
@@ -428,7 +432,7 @@ class RegionSelector(QObject):
             overlay.show()
         target.raise_()
         target.activateWindow()
-        win32.force_foreground(int(target.winId()))
+        desktop.force_foreground(desktop.native_id(target))
         target.setFocus()
 
     def set_mode(self, mode: str) -> None:
@@ -474,7 +478,7 @@ class RegionSelector(QObject):
         if window is None and result.kind in ("region", "freeform"):
             cx, cy = result.physical.center
             window = next((w for w in self._windows if w.rect.contains(cx, cy)), None)
-        app = win32.process_name(window.pid) if window else ""
+        app = desktop.process_name(window.pid) if window else ""
         title = window.title if window else ""
         capture = ScreenCapture(
             png, width, height, result.kind, result.physical, app, title, hwnd=window.hwnd if window else 0

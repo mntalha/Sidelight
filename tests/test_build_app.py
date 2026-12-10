@@ -12,6 +12,7 @@ build_app = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(build_app)
 
 WINDOWS = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="the Windows build: Windows' folders and paths")
 
 
 def write_toc(path: Path, entries: list[tuple[str, str, str]]) -> Path:
@@ -19,6 +20,7 @@ def write_toc(path: Path, entries: list[tuple[str, str, str]]) -> Path:
     return path
 
 
+@windows_only
 def test_pyinstaller_sees_only_windows_and_this_python(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("PATH", r"C:\Program Files\Amazon\AWSCLIV2;C:\tools")
     monkeypatch.setenv("PYTHONPATH", r"C:\somewhere\else")
@@ -135,6 +137,7 @@ def test_the_zip_has_the_installer_on_top_and_the_app_in_app(tmp_path: Path) -> 
     assert len(names) == len(set(names))
 
 
+@windows_only
 def test_zip_only_packages_dist_exe_as_it_is(monkeypatch, tmp_path: Path, capsys) -> None:
     dist = tmp_path / "dist"
     monkeypatch.setattr(build_app, "DIST", dist)

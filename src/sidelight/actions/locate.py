@@ -29,8 +29,8 @@ from sidelight.chat.streamer import describe_error
 from sidelight.geometry import Rect
 from sidelight.llm.base import ChatProvider
 from sidelight.llm.types import ImageInput, Message
+from sidelight.platform.accessibility import PlaceTarget
 from sidelight.platform.apps import is_browser
-from sidelight.platform.uia import PlaceTarget
 from sidelight.ui.markdown_render import split_fences
 from sidelight.ui.theme import system_font
 

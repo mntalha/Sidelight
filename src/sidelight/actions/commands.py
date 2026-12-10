@@ -1,11 +1,13 @@
-"""Run: a command from a reply, run on this PC once the user has read it and allowed it.
+"""Run: a command from a reply, run on this computer once the user has read it and allowed it.
 
-The model can't run anything. A code block in its reply tagged as PowerShell or cmd (or as a shell) gets a Run link,
-and clicking it shows the whole command, where it would run, with which environment, and what about it is risky.
-Only the user's Run starts it: as the user (never when Sidelight itself runs as administrator), in the folder they
-pick, with the values of the environment in use as environment variables, without a window and without input (a
-command that asks a question fails instead of waiting). Everything it prints shows as it comes. Stop, or the time
-limit, ends it together with every process it started. Its output goes to the model only when the user sends it, and
+The model can't run anything. A code block in its reply tagged as PowerShell or cmd (or as a shell) gets a Run link
+on Windows; on a Mac or Linux, one tagged zsh, bash or sh (or as a shell, which runs in the user's own shell), run
+with ``-c``. Clicking it shows the whole command, where it would run, with which environment, and what about it is
+risky. Only the user's Run starts it: as the user (never when Sidelight itself runs as administrator or root), in the
+folder they pick, with the values of the environment in use as environment variables ($env:NAME in PowerShell, $NAME
+in a Unix shell), without a window and without input (a command that asks a question fails instead of waiting).
+Everything it prints shows as it comes. Stop, or the time limit, ends it together with every process it started (a
+job object on Windows, its process group elsewhere). Its output goes to the model only when the user sends it, and
 then with secrets hidden.
 """
 
@@ -17,7 +19,9 @@ import contextlib
 import logging
 import os
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -30,12 +34,15 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 
 from sidelight.capture.models import CommandOutput
 from sidelight.llm.copilot import find_executable
-from sidelight.platform import win32
+from sidelight.platform import BACKEND, desktop
 from sidelight.redact import has_hidden, redact
 
 log = logging.getLogger(__name__)
 
 POWERSHELL, CMD = "powershell", "cmd"
+SYSTEM = "windows" if BACKEND == "windows" else "posix"  # which shells Run uses: Windows' or a Unix shell
+UNIX_SHELLS = ("zsh", "bash", "sh", "dash", "ksh")
+UNIX_SHELL_LANGS = {"shell", "console", "terminal", "shell-session", "shellsession"}  # the user's own shell
 POWERSHELL_LANGS = {"powershell", "pwsh", "ps1", "ps", "posh", "shell", "sh", "bash", "zsh", "console", "terminal"}
 CMD_LANGS = {"cmd", "bat", "batch", "dos", "winbatch"}
 MAX_COMMAND_CHARS = 8000
@@ -48,6 +55,11 @@ once the user has read the command and clicked Run, it runs on their Windows PC,
 they can send you what it printed. So give each command they should run as such a block, ready to run as it is: no \
 placeholders (ask for what's missing first, or use $env:NAME for a value of their environment). One step per block, \
 so they can check each result. Never say you ran anything yourself."""
+RUN_PROMPT_UNIX = """Sidelight can run commands for the user. A code block tagged zsh, bash or sh gets a Run button: once \
+the user has read the command and clicked Run, it runs on their {system}, as them, in a folder they pick, and they \
+can send you what it printed. So give each command they should run as such a block, ready to run as it is: no \
+placeholders (ask for what's missing first, or use $NAME for a value of their environment). One step per block, so \
+they can check each result. Never say you ran anything yourself. PowerShell and cmd don't run there."""
 
 # Everything the command prints, errors included, comes out as text in one stream (PowerShell would otherwise write
 # its errors as XML), and the exit code says whether it worked: a program's own code, else 1 after a PowerShell error.
@@ -109,9 +121,34 @@ RISKS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+def run_prompt() -> str:
+    """What the model is told about Run on this system."""
+    if SYSTEM == "windows":
+        return RUN_PROMPT
+    return RUN_PROMPT_UNIX.format(system="Mac" if sys.platform == "darwin" else "computer")
+
+
+def user_shell() -> str:
+    """The user's own shell when Run can use it (zsh, bash, sh…); else zsh on a Mac and bash elsewhere."""
+    name = os.path.basename(os.environ.get("SHELL", ""))
+    if name in UNIX_SHELLS:
+        return name
+    return "zsh" if sys.platform == "darwin" else "bash"
+
+
+def default_shell() -> str:
+    """The shell for a command whose block names none."""
+    return POWERSHELL if SYSTEM == "windows" else user_shell()
+
+
 def shell_for(lang: str) -> str | None:
-    """The shell that runs a code block tagged ``lang`` (powershell | cmd), or None when it isn't a command."""
+    """The shell that runs a code block tagged ``lang`` (powershell | cmd on Windows; zsh, bash, sh… elsewhere), or
+    None when it isn't a command that runs here."""
     lang = lang.strip().lower()
+    if SYSTEM != "windows":
+        if lang in UNIX_SHELLS:
+            return lang if shutil.which(lang) else user_shell()
+        return user_shell() if lang in UNIX_SHELL_LANGS else None
     if lang in CMD_LANGS:
         return CMD
     if lang in POWERSHELL_LANGS:
@@ -129,6 +166,8 @@ def powershell() -> tuple[str, str]:
 
 
 def shell_name(shell: str) -> str:
+    if SYSTEM != "windows":
+        return shell
     return "Command Prompt" if shell == CMD else powershell()[1]
 
 
@@ -149,16 +188,39 @@ def command_problem(text: str) -> str | None:
     if _CONTROL.search(text):
         return "It has control characters in it, which can make a command look different from what it does."
     if has_hidden(text):
+        variable = "$env:NAME" if SYSTEM == "windows" else "$NAME"
         return (
             "It has a [hidden: …] marker where a secret goes. Save the secret in an environment (Settings → "
-            "Environments) and use its variable ($env:NAME) instead."
+            f"Environments) and use its variable ({variable}) instead."
         )
     return None
 
 
+# What a Unix shell command can do besides: erase disks, change macOS and system settings, stop programs by name.
+UNIX_RISKS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("deletes files or folders", re.compile(
+        r"\bdiskutil\s+(erase\w*|zeroDisk|secureErase|partitionDisk)\b|\bmkfs(\.\w+)?\b|\bdd\b[^\n]*\bof=/dev/"
+        r"|\bshred\b|\btrash\b", _FLAGS)),
+    ("downloads and runs code", re.compile(r"\|\s*(zsh|dash|ksh|ruby|perl|node)\b|\bsource\s+<\(|\beval\s+\"?\$\(curl", _FLAGS)),
+    ("changes system or security settings", re.compile(
+        r"\b(launchctl|csrutil|spctl|systemsetup|networksetup|scutil|pfctl|dscl|nvram|pmset|tmutil|kextload|systemctl"
+        r"|ufw|iptables|crontab|visudo|update-rc\.d)\b|\bdefaults\s+(write|delete)\b|\bsecurity\s+(delete|add|set)-"
+        r"|\bxattr\s+-[a-z]*d[a-z]*\b[^\n]*quarantine|\bchmod\s+[^\n]*\+s\b", _FLAGS)),
+    ("stops programs", re.compile(r"\b(killall|pkill)\b", _FLAGS)),
+    ("installs or removes software", re.compile(
+        r"\b(port|dnf|yum|pacman|zypper|snap|flatpak|gem|cargo|pipx|uv)\s+(install|uninstall|remove|add|i)\b"
+        r"|\bsoftwareupdate\s+-i|\binstaller\s+-pkg\b", _FLAGS)),
+    ("writes or moves files", re.compile(r"\b(touch|chmod|chown|ln|tee|rsync|ditto)\s", _FLAGS)),
+)
+
+
 def risks(text: str) -> list[str]:
     """What about ``text`` the user should know before running it ("deletes files or folders", …)."""
-    return [what for what, pattern in RISKS if pattern.search(text)]
+    found = [what for what, pattern in RISKS if pattern.search(text)]
+    if SYSTEM != "windows":
+        found += [what for what, pattern in UNIX_RISKS if pattern.search(text) and what not in found]
+        found.sort(key=[what for what, _pattern in RISKS].index)
+    return found
 
 
 @dataclass
@@ -206,6 +268,9 @@ class CommandResult:
 
 def command_line(spec: CommandSpec) -> tuple[list[str], Path | None]:
     """The program and arguments that run ``spec``, and the script file to delete afterwards (cmd's)."""
+    if spec.shell in UNIX_SHELLS:  # the shell's -c: the whole command, no profile asking questions, no terminal
+        path = shutil.which(spec.shell) or f"/bin/{spec.shell}"
+        return [path, "-c", spec.text.replace("\r\n", "\n")], None
     if spec.shell == CMD:
         fd, path = tempfile.mkstemp(prefix="sidelight-", suffix=".cmd")
         with os.fdopen(fd, "w", encoding="utf-8", newline="\r\n") as file:
@@ -256,7 +321,7 @@ class OutputBuffer:
 class _Run:
     spec: CommandSpec
     process: subprocess.Popen
-    job: win32.Job
+    job: desktop.Job
     script: Path | None
     started: float
     shell_name: str
@@ -297,8 +362,9 @@ class CommandRunner(QObject):
         problem = command_problem(spec.text)
         if problem:
             return problem
-        if win32.process_elevated(os.getpid()):
-            return "Sidelight is running as administrator, so it won't run commands. Start it the usual way."
+        if desktop.process_elevated(os.getpid()):
+            who = "administrator" if SYSTEM == "windows" else "root"
+            return f"Sidelight is running as {who}, so it won't run commands. Start it the usual way."
         folder = Path(spec.folder or Path.home())
         if not folder.is_dir():
             return f"The folder {folder} isn't there anymore. Pick another one."
@@ -319,14 +385,15 @@ class CommandRunner(QObject):
                 stderr=subprocess.STDOUT,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
                 | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+                **({} if SYSTEM == "windows" else {"start_new_session": True}),  # its own process group, for Stop
             )
         except OSError as exc:
             if script is not None:
                 with contextlib.suppress(OSError):
                     script.unlink()
             return f"Couldn't start {name}: {exc}"
-        job = win32.Job()
-        job.add(int(getattr(process, "_handle", 0) or 0))
+        job = desktop.Job()
+        job.add(desktop.process_handle(process))
         run = _Run(spec, process, job, script, time.monotonic(), name)
         self._run = run
         threading.Thread(target=self._read, args=(run,), name="sidelight-command", daemon=True).start()

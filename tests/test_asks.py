@@ -106,7 +106,7 @@ def desktop(monkeypatch):
         WindowInfo(HWND, WINDOW, "Untitled - Notepad", "Notepad", PID),
         WindowInfo(OTHER, WINDOW, "Inbox - Mail", "Mail", PID + 1),
     ]
-    w = "sidelight.app.win32"
+    w = "sidelight.app.desktop"
     monkeypatch.setattr(f"{w}.top_level_windows", lambda exclude_pid=None, include_minimized=False: list(windows))
     monkeypatch.setattr(f"{w}.process_name", lambda pid: {PID: "notepad.exe", PID + 1: "outlook.exe"}.get(pid, ""))
     monkeypatch.setattr(f"{w}.window_pid", lambda hwnd: {HWND: PID, OTHER: PID + 1}.get(hwnd, os.getpid()))

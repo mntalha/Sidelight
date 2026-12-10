@@ -1,4 +1,9 @@
-"""Keyboard input and clipboard pasting used to fill fields in other applications."""
+"""Keyboard input and clipboard pasting used to fill fields in other applications.
+
+Key names, :class:`KeyCombo` and the clipboard checks are the same on every OS. Pressing keys, clicking and pasting
+use ``SendInput`` on Windows (here) and Quartz events and NSPasteboard on a Mac
+(:mod:`sidelight.platform.macos.input`); on Linux they do nothing yet (and say so: False, None).
+"""
 
 from __future__ import annotations
 
@@ -13,6 +18,7 @@ from dataclasses import dataclass
 from PySide6.QtCore import QByteArray, QMimeData, QTimer
 from PySide6.QtGui import QGuiApplication, QImage, QPixmap
 
+from sidelight.platform import BACKEND
 from sidelight.platform.win32 import IS_WINDOWS
 
 log = logging.getLogger(__name__)
@@ -102,6 +108,12 @@ class INPUT(ctypes.Structure):
     _fields_ = [("type", wt.DWORD), ("u", _INPUTUNION)]
 
 
+def _mac():
+    from sidelight.platform.macos import input as mac_input
+
+    return mac_input
+
+
 def chord_inputs(*keys: int) -> list[INPUT]:
     """Key-down events in order, then key-up events in reverse order (e.g. Ctrl down, V down, V up, Ctrl up)."""
     events = []
@@ -136,6 +148,8 @@ def _button_flags(button: str) -> tuple[int, int]:
 
 def click_at(x: int, y: int) -> bool:
     """A left click at physical point (x, y): puts the caret where the user clicked while picking a text box."""
+    if BACKEND == "macos":
+        return _mac().click_at(x, y)
     if not IS_WINDOWS:
         return False
     ctypes.windll.user32.SetCursorPos(x, y)
@@ -156,6 +170,8 @@ def _mouse_event(flags: int, data: int = 0) -> INPUT:
 def mouse_click(x: int, y: int, *, button: str = "left", count: int = 1) -> bool:
     """Move the pointer to physical point (x, y) and click there (``count`` 2: a double click), in one SendInput.
     "left" is the primary button and "right" the secondary one, whichever physical buttons those are."""
+    if BACKEND == "macos":
+        return _mac().mouse_click(x, y, button=button, count=count)
     if not IS_WINDOWS:
         return False
     down, up = _button_flags(button)
@@ -165,6 +181,8 @@ def mouse_click(x: int, y: int, *, button: str = "left", count: int = 1) -> bool
 
 def scroll_at(x: int, y: int, *, notches: int, horizontal: bool = False) -> bool:
     """Turn the mouse wheel over physical point (x, y): positive ``notches`` scroll down (or right)."""
+    if BACKEND == "macos":
+        return _mac().scroll_at(x, y, notches=notches, horizontal=horizontal)
     if not IS_WINDOWS or not notches:
         return False
     ctypes.windll.user32.SetCursorPos(x, y)
@@ -241,12 +259,17 @@ def key_inputs(combo: KeyCombo) -> list[INPUT]:
 
 
 def press_keys(combo: KeyCombo) -> bool:
-    """Press ``combo`` in one SendInput call, so nothing the user types can come in between."""
+    """Press ``combo`` in one SendInput call, so nothing the user types can come in between (on a Mac: the Mac's
+    keys for it, see :func:`sidelight.platform.macos.input.mac_keys`)."""
+    if BACKEND == "macos":
+        return _mac().press_keys(combo)
     return send_inputs(key_inputs(combo))
 
 
 def modifiers_down() -> bool:
     """True while Shift, Ctrl, Alt or Win is held (e.g. the user is still holding the hotkey)."""
+    if BACKEND == "macos":
+        return _mac().modifiers_down()
     if not IS_WINDOWS:
         return False
     state = ctypes.windll.user32.GetAsyncKeyState
@@ -376,8 +399,13 @@ class Keyboard:
         (files, Office objects), when the text can't be put on the clipboard, or when ``allowed()``, checked right
         before the keys go out, says no. Call ``restore()`` on the result once the paste has landed, or ``give_up()``
         when it can't be told; after a few seconds it gives up on its own. ``sandboxed``: the text goes to a web page
-        (see :meth:`Paste.give_up`).
+        (see :meth:`Paste.give_up`). On a Mac: ⌘A, ⌘↓ and ⌘V, with the whole pasteboard saved and put back.
         """
+        if BACKEND == "macos":
+            return _mac().paste(
+                text, select_all=select_all, to_end=to_end, allowed=allowed, sandboxed=sandboxed,
+                restore_fallback_ms=self.restore_fallback_ms,
+            )
         formats = clipboard_formats()
         if formats is None or not restorable(formats):
             log.info("Not pasting: the clipboard holds content Sidelight couldn't put back exactly")
@@ -405,3 +433,18 @@ class Keyboard:
             return None
         QTimer.singleShot(self.restore_fallback_ms, lambda: pending.give_up())  # a lambda keeps `pending` alive
         return pending
+
+
+def copy_text(text: str, *, secret: bool = False) -> None:
+    """Put ``text`` on the clipboard. A ``secret`` is kept out of Windows clipboard history and cloud sync (on a Mac:
+    out of clipboard managers)."""
+    if BACKEND == "macos" and _mac().copy_text(text, secret=secret):
+        return
+    clipboard = QGuiApplication.clipboard()
+    if not secret:
+        clipboard.setText(text)
+        return
+    data = QMimeData()
+    data.setText(text)
+    data.setData(NO_HISTORY_FORMAT, QByteArray(NO_HISTORY_DATA))  # kept out of clipboard history and sync
+    clipboard.setMimeData(data)

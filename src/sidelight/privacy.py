@@ -104,12 +104,21 @@ def self_test_command(report: Path) -> list[str]:
     return [sys.executable, "-m", "sidelight", "--self-test", str(report)]
 
 
+def system_text() -> str:
+    """The operating system and its version, for a support report."""
+    if sys.platform == "win32":
+        return f"Windows: {platform.platform()}"
+    if sys.platform == "darwin":
+        return f"macOS: {platform.mac_ver()[0] or 'unknown'} ({platform.machine()})"
+    return f"Linux: {platform.release()} ({platform.machine()})"
+
+
 def about_text(settings: Settings) -> str:
     pid, provider = settings.active_provider()
     return "\n".join(
         [
             f"Sidelight {__version__} ({'app' if getattr(sys, 'frozen', False) else 'from source'})",
-            f"Windows: {platform.platform()}",
+            system_text(),
             f"Python: {sys.version.split()[0]}",
             f"Model: {settings.model or '(none)'} · {provider.label or pid}",
             f"Report made: {time.strftime('%Y-%m-%d %H:%M:%S')}",
@@ -155,6 +164,13 @@ def save_support_report(path: Path, settings: Settings) -> str:
 
 
 def open_folder(folder: Path) -> None:
+    """Show Sidelight's folder in File Explorer (Windows), the Finder (a Mac) or the file manager (Linux)."""
     folder.mkdir(parents=True, exist_ok=True)
     if sys.platform == "win32":
         os.startfile(folder)  # noqa: S606 - Sidelight's own folder, in File Explorer
+        return
+    opener = "/usr/bin/open" if sys.platform == "darwin" else "xdg-open"
+    try:
+        subprocess.Popen([opener, str(folder)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # noqa: S603
+    except OSError as exc:
+        log.warning("Couldn't open %s: %s", folder, exc)

@@ -127,7 +127,7 @@ def sidelight(qtbot):
 def browsers(monkeypatch, sidelight, count=2):
     windows = [SimpleNamespace(hwnd=100 + i, pid=7, minimized=False, title="w") for i in range(count)]
     monkeypatch.setattr(type(sidelight), "_browser_windows", staticmethod(lambda: windows))
-    monkeypatch.setattr("sidelight.app.win32.process_name", lambda pid: "msedge.exe")
+    monkeypatch.setattr("sidelight.app.desktop.process_name", lambda pid: "msedge.exe")
 
 
 def test_globe_asks_which_page_then_reads_only_that_one(sidelight, qtbot, monkeypatch):
@@ -165,7 +165,7 @@ def test_page_reading_problems_are_reported(sidelight, qtbot, monkeypatch):
 
 
 def test_field_picker_outlines_the_box_under_the_mouse_and_reports_the_click(qtbot, monkeypatch):
-    monkeypatch.setattr("sidelight.capture.field_pick.win32.cursor_pos", lambda: (50, 50))
+    monkeypatch.setattr("sidelight.capture.field_pick.desktop.cursor_pos", lambda: (50, 50))
     picker = FieldPicker()
     picker.start("Click the box")
     assert picker.active and picker.hint == "Click the box"
@@ -211,9 +211,9 @@ def put_calls(sidelight, monkeypatch):
         return True
 
     monkeypatch.setattr(sidelight.filler, "put", fake_put)
-    monkeypatch.setattr("sidelight.app.win32.root_window_at", lambda x, y: 4242)
-    monkeypatch.setattr("sidelight.app.win32.window_pid", lambda hwnd: -1)
-    monkeypatch.setattr("sidelight.app.win32.describe_window", lambda hwnd: ("notepad.exe", "Untitled"))
+    monkeypatch.setattr("sidelight.app.desktop.root_window_at", lambda x, y: 4242)
+    monkeypatch.setattr("sidelight.app.desktop.window_pid", lambda hwnd: -1)
+    monkeypatch.setattr("sidelight.app.desktop.describe_window", lambda hwnd: ("notepad.exe", "Untitled"))
     clicks = []
     monkeypatch.setattr("sidelight.app.click_at", lambda x, y: clicks.append((x, y)) or True)
     return calls, clicks
@@ -260,12 +260,12 @@ def test_fill_puts_only_the_body_of_an_http_request_into_a_web_page(sidelight, q
     request = "POST https://<endpoint>/stac/collections\nAuthorization: Bearer <token>\n\n" + body
     box = FieldInfo(point=(0, 0), name="Collection JSON", rect=Rect(100, 100, 400, 200), multiline=True, token=3)
     sidelight.uia = FieldUIA(box)
-    monkeypatch.setattr("sidelight.app.win32.describe_window", lambda hwnd: ("msedge.exe", "GeoCatalog"))
+    monkeypatch.setattr("sidelight.app.desktop.describe_window", lambda hwnd: ("msedge.exe", "GeoCatalog"))
     sidelight.fill_with(request)
     sidelight.field_picker.pick(150, 160, True)
     qtbot.waitUntil(lambda: bool(calls), timeout=3000)
     assert calls[0][1] == body  # never the request line and the Authorization header
-    monkeypatch.setattr("sidelight.app.win32.describe_window", lambda hwnd: ("Code.exe", "requests.http"))
+    monkeypatch.setattr("sidelight.app.desktop.describe_window", lambda hwnd: ("Code.exe", "requests.http"))
     sidelight.fill_with(request)
     sidelight.field_picker.pick(150, 160, True)
     qtbot.waitUntil(lambda: len(calls) == 2, timeout=3000)
@@ -438,8 +438,8 @@ class PasteKeyboard:
 
 @pytest.mark.parametrize(("works", "outcome"), [(True, "verified"), (False, "unconfirmed"), (None, "failed")])
 def test_a_code_editor_is_pasted_into_and_never_set_directly(qtbot, monkeypatch, works, outcome):
-    monkeypatch.setattr(fill_module.win32, "foreground_window", lambda: 9)
-    monkeypatch.setattr(fill_module.win32, "root_of", lambda hwnd: hwnd)
+    monkeypatch.setattr(fill_module.desktop, "foreground_window", lambda: 9)
+    monkeypatch.setattr(fill_module.desktop, "root_of", lambda hwnd: hwnd)
     editor = FieldInfo(point=(0, 0), name="Collection JSON", control_type="Code editor", value="{ }", multiline=True,
                        token=5, editor=True)
     uia = EditorUIA(editor)
@@ -478,8 +478,8 @@ def test_the_model_is_told_when_an_editor_hides_its_text():
 
 
 def test_an_editor_that_hides_its_text_is_checked_once_and_cleared_on_shift_click(qtbot, monkeypatch):
-    monkeypatch.setattr(fill_module.win32, "foreground_window", lambda: 9)
-    monkeypatch.setattr(fill_module.win32, "root_of", lambda hwnd: hwnd)
+    monkeypatch.setattr(fill_module.desktop, "foreground_window", lambda: 9)
+    monkeypatch.setattr(fill_module.desktop, "root_of", lambda hwnd: hwnd)
     editor = FieldInfo(point=(0, 0), control_type="Code editor", multiline=True, token=5, editor=True, readable=False)
     uia = EditorUIA(editor)
     reads = []
