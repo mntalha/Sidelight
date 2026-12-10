@@ -8,12 +8,13 @@ import getpass
 import logging
 import os
 import re
+import subprocess
 import sys
 from collections.abc import Callable
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QPoint, QRect, Qt, QTimer
+from PySide6.QtCore import QObject, QPoint, QRect, Qt, QThread, QTimer
 from PySide6.QtGui import QActionGroup, QCursor, QGuiApplication
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QSystemTrayIcon, QWidget
 from shiboken6 import isValid
@@ -66,7 +67,18 @@ from sidelight.platform.apps import app_label
 from sidelight.platform.hotkeys import HotkeyManager, shortcut_label
 from sidelight.platform.input import click_at, copy_text
 from sidelight.redact import HIDDEN_PROMPT, LogFilter, redact, redactor
-from sidelight.single_instance import BUSY, HANDING_OVER, HANDOVER, OTHER, QUIT, SHOW, SingleInstance, send
+from sidelight.single_instance import (
+    BUSY,
+    HANDING_OVER,
+    HANDOVER,
+    OTHER,
+    PERMISSIONS,
+    QUIT,
+    SHOW,
+    SingleInstance,
+    send,
+    wait_until_gone,
+)
 from sidelight.ui.agent_overlay import AgentOverlay, TaskBox
 from sidelight.ui.apply_card import BrowserCard, RememberCard, ReviewCard
 from sidelight.ui.ask_card import AskCard
@@ -363,7 +375,28 @@ class SidelightApp(QObject):
 
     def quit(self) -> None:
         self.tidy_up()
-        QApplication.quit()
+        leave_event_loop()
+
+    def restart(self) -> None:
+        """Close and start again the way Sidelight was started (Settings → Permissions: a Mac gives an app Screen
+        Recording when it starts)."""
+        from sidelight.platform.macos import permissions
+
+        command = permissions.relaunch_command(os.getpid())
+        try:
+            subprocess.Popen(  # noqa: S603 - our own command: waits for this Sidelight to close, then starts it
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            log.warning("Couldn't start Sidelight again: %s", exc)
+            self.panel.show_status(f"Sidelight couldn't restart itself ({exc}): quit it and start it again.", error=True)
+            return
+        log.info("Restarting Sidelight")
+        self.quit()
 
     def tidy_up(self) -> None:
         """What quitting does first, once: also when a Mac quits Sidelight itself (⌘Q, logging out)."""
@@ -419,6 +452,8 @@ class SidelightApp(QObject):
             self.quit()
         else:
             self.panel.expand(screen=self._target_screen())
+            if message == PERMISSIONS:
+                self.show_permissions()
             if message == OTHER:
                 self.panel.show_status(
                     "Another version of Sidelight was started. When you're done here, quit this one (✕) and start "
@@ -482,18 +517,30 @@ class SidelightApp(QObject):
         return True
 
     def _tell_missing_permissions(self) -> None:
-        """On a Mac, say once at the start which permissions the features still need (nothing opens by itself)."""
+        """On a Mac, say at the start which permissions the features still need. The first time, Settings opens at
+        Permissions too, where a click turns each one on."""
         caps = capabilities.current()
         if caps.os != "macos" or not caps.accessibility_api:
             return
         needed = [name for key, name in capabilities.PERMISSION_NAMES.items() if not caps.permissions.get(key)]
-        if needed:
-            log.info("macOS permissions not given yet: %s", ", ".join(needed))
-            self.panel.show_status(
-                f"To point, fill, show where things go and do tasks, give {caps.holder} the "
-                f"{' and '.join(needed)} permission in System Settings → Privacy & Security.",
-                timeout_ms=20000,
-            )
+        if not needed:
+            return
+        log.info("macOS permissions not given yet: %s", ", ".join(needed))
+        self.panel.show_status(
+            f"To point, fill, show where things go and do tasks, give {caps.holder} the "
+            f"{' and '.join(needed)} permission: Settings → Permissions.",
+            timeout_ms=20000,
+        )
+        if self._persist and not self.settings.permissions_asked:
+            self.settings.permissions_asked = True
+            self._save()
+            self.show_permissions()
+
+    def show_permissions(self) -> None:
+        """Settings → Permissions, on a Mac (Windows and Linux ask for none)."""
+        if BACKEND == "macos":
+            log.info("Opening Settings → Permissions")
+            self.open_settings("Permissions")
 
     # ---- panel ---------------------------------------------------------------------------------------------------
 
@@ -2496,6 +2543,7 @@ class SidelightApp(QObject):
         dialog.finished.connect(lambda code: self._on_settings_closed(dialog, code))
         dialog.history_erase_requested.connect(self.delete_history)
         dialog.apply_browser_requested.connect(self.open_apply_browser)
+        dialog.restart_requested.connect(self.restart)
         self._settings_dialog = dialog
         attach_to(dialog, self.panel)  # owned by the panel, so it opens (and stays) in front of it
         screen = self.panel.current_screen() or QGuiApplication.primaryScreen()
@@ -2532,6 +2580,15 @@ class SidelightApp(QObject):
         self._start_hotkeys()
 
 
+def leave_event_loop() -> None:
+    """End the event loop, and with it Sidelight. On a Mac not through AppKit's terminate:, which an open sheet
+    (Settings, on the panel) refuses; and, as QApplication.quit() does, only from inside the loop."""
+    if BACKEND != "macos":
+        QApplication.quit()
+    elif QThread.currentThread().loopLevel():
+        QApplication.exit(0)
+
+
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="sidelight", description="A helper at the side of your screen: talk to it and show it things."
@@ -2540,7 +2597,15 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--collapsed", action="store_true", help="start tucked away at the screen edge")
     parser.add_argument("--no-hotkeys", action="store_true", help="do not register global hotkeys")
     parser.add_argument(
-        "--quit", action="store_true", help="ask the Sidelight that's running to close (it tidies up first), then exit"
+        "--quit",
+        action="store_true",
+        help="ask the Sidelight that's running to close (it tidies up first), and exit once it has",
+    )
+    parser.add_argument(
+        "--permissions",
+        action="store_true",
+        help="a Mac: open Settings → Permissions, to give Sidelight what macOS asks for (in the Sidelight that's "
+        "running, or as it starts)",
     )
     parser.add_argument(
         "--self-test",
@@ -2604,8 +2669,8 @@ def run(argv: list[str] | None = None) -> int:
     app.setQuitOnLastWindowClosed(False)
     app.setWindowIcon(app_icon())
     instance_name = f"Sidelight-{getpass.getuser()}"
-    if args.quit:
-        return 0 if send(instance_name, QUIT) else 1
+    if args.quit:  # returns once it has closed (or 20 s later)
+        return 0 if send(instance_name, QUIT) and wait_until_gone(instance_name) else 1
     if args.self_test is not None:
         from sidelight.self_test import run_self_test
 
@@ -2617,7 +2682,7 @@ def run(argv: list[str] | None = None) -> int:
         added = adopt_login_path()
         log.info("PATH: %d folder(s) of the login shell's added", len(added))
     instance = SingleInstance(instance_name)
-    if not instance.acquire() and not _start_anyway(instance):
+    if not instance.acquire(PERMISSIONS if args.permissions else SHOW) and not _start_anyway(instance):
         return 0
     unexpected = crash.begin_session(app_home())
     if unexpected:
@@ -2642,6 +2707,7 @@ def run(argv: list[str] | None = None) -> int:
     if BACKEND == "macos":
         app.aboutToQuit.connect(controller.tidy_up)
     desktop.on_reopen(lambda: controller.on_instance_message(SHOW))  # a Mac: Sidelight.app opened again
+    desktop.on_quit(controller.quit)  # a Mac: Quit & Reopen, logging out
 
     def on_message(message: str) -> None:
         controller.on_instance_message(message)
@@ -2651,6 +2717,8 @@ def run(argv: list[str] | None = None) -> int:
 
     instance.message_received.connect(on_message)
     controller.start()
+    if args.permissions:
+        controller.show_permissions()
     if unexpected:
         controller.panel.show_status(
             "Sidelight closed unexpectedly last time. If it keeps happening, save a support report in Settings → "

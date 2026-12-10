@@ -208,6 +208,12 @@ def on_reopen(callback: Callable[[], None]) -> None:
     backend().on_reopen(callback)
 
 
+def on_quit(callback: Callable[[], None]) -> None:
+    """Call ``callback`` (which quits Sidelight) when the system asks Sidelight to quit (a Mac: System Settings' Quit
+    & Reopen, logging out, Activity Monitor), even with Settings open. Windows closes it in its own ways."""
+    backend().on_quit(callback)
+
+
 def process_handle(process: Any) -> int:
     """What :class:`Job` takes for a started ``subprocess.Popen``: its handle on Windows, its process id elsewhere."""
     return backend().process_handle(process)

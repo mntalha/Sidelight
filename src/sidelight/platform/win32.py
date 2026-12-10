@@ -588,6 +588,10 @@ def on_reopen(callback) -> None:
     """Nothing to do here: a second start finds the running Sidelight through its pipe."""
 
 
+def on_quit(callback) -> None:
+    """Nothing to do here: what Windows asks before signing out reaches Qt, and nothing in Sidelight refuses it."""
+
+
 def protected_app(pid: int) -> str:
     """Windows refuses apps that run as administrator instead (see :func:`process_elevated`)."""
     return ""

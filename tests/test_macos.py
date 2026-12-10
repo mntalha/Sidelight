@@ -890,8 +890,12 @@ def test_asking_for_a_feature_opens_system_settings_once(monkeypatch):
 
 
 def test_the_permissions_belong_to_the_app_sidelight_runs_from(monkeypatch, quartz):
+    monkeypatch.setenv("__CFBundleIdentifier", "com.googlecode.iterm2")  # macOS names the app a process runs in
     monkeypatch.setenv("TERM_PROGRAM", "iTerm.app")
     assert permissions.holder() == "iTerm"
+    monkeypatch.setenv("__CFBundleIdentifier", "com.sidelight.desktop.source")  # the app made for the source folder
+    assert permissions.holder() == "Sidelight"
+    monkeypatch.delenv("__CFBundleIdentifier")
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     assert permissions.holder() == "Sidelight"
     quartz.screen_recording = True
@@ -901,15 +905,22 @@ def test_the_permissions_belong_to_the_app_sidelight_runs_from(monkeypatch, quar
 def test_dictation_says_when_macos_keeps_the_microphone_from_sidelight(monkeypatch):
     class AVCaptureDevice:
         status = 2  # denied
+        asked = []
 
         @classmethod
         def authorizationStatusForMediaType_(cls, media):
             assert media == "soun"
             return cls.status
 
+        @classmethod
+        def requestAccessForMediaType_completionHandler_(cls, media, handler):
+            cls.asked.append(media)
+            handler(True)
+
     bundle = SimpleNamespace(load=lambda: True)
     monkeypatch.setattr(api, "appkit", lambda: SimpleNamespace(NSBundle=SimpleNamespace(bundleWithPath_=lambda p: bundle)))
-    monkeypatch.setattr(api, "objc", lambda: SimpleNamespace(lookUpClass=lambda name: AVCaptureDevice))
+    monkeypatch.setattr(api, "objc", lambda: SimpleNamespace(
+        lookUpClass=lambda name: AVCaptureDevice, registerMetaDataForSelector=lambda *args: None))
     monkeypatch.setattr(capabilities, "BACKEND", "macos")
     monkeypatch.setattr(capabilities, "_opened", set())
     monkeypatch.setenv("TERM_PROGRAM", "Apple_Terminal")
@@ -922,6 +933,8 @@ def test_dictation_says_when_macos_keeps_the_microphone_from_sidelight(monkeypat
     assert opened == ["microphone"]
     AVCaptureDevice.status = 0  # not asked yet: macOS asks when dictation first listens
     assert capabilities.microphone_problem() == "" and permissions.granted("microphone")
+    permissions.request("microphone")  # or right away, from Settings → Permissions
+    assert AVCaptureDevice.asked == ["soun"]
     monkeypatch.setattr(capabilities, "BACKEND", "windows")
     AVCaptureDevice.status = 2
     assert capabilities.microphone_problem() == ""  # Windows says so in its own way, as before
@@ -951,7 +964,7 @@ def test_the_hidden_app_menu_lets_cmd_h_through_to_the_panel():
     assert hide.key == others.key == "" and quit_item.key == "q"  # ⌘Q still quits (and tidies up first)
 
 
-def test_opening_the_app_again_shows_the_sidelight_that_runs(monkeypatch):
+def test_opening_the_app_again_shows_the_sidelight_that_runs_and_quitting_it_quits_even_from_settings(monkeypatch):
     class NSObject:
         @classmethod
         def alloc(cls):
@@ -970,12 +983,17 @@ def test_opening_the_app_again_shows_the_sidelight_that_runs(monkeypatch):
     monkeypatch.setattr(api, "appkit", lambda: SimpleNamespace(
         NSAppleEventManager=SimpleNamespace(sharedAppleEventManager=lambda: manager)))
     monkeypatch.setattr(mac, "_cocoa", lambda: True)
-    monkeypatch.setattr(mac, "_reopen", [])
+    monkeypatch.setattr(mac, "_handlers", {})
+    quit_calls = []
     mac.on_reopen(lambda: shown.append(True))
-    handler, selector, event_class, event_id = registered[0]
-    assert selector == "handleReopen:withReplyEvent:" and (event_class, event_id) == (0x61657674, 0x72617070)
-    handler.handleReopen_withReplyEvent_(None, None)  # what macOS calls: the Finder opened Sidelight.app again
+    mac.on_quit(lambda: quit_calls.append(True))
+    (reopen, selector, event_class, event_id), (quit_handler, _selector, _class, quit_id) = registered
+    assert selector == "handleEvent:withReplyEvent:" and (event_class, event_id) == (0x61657674, 0x72617070)
+    reopen.handleEvent_withReplyEvent_(None, None)  # what macOS calls: the Finder opened Sidelight.app again
     assert shown == [True]
+    assert quit_id == 0x71756974  # "quit": AppKit's own answer is no while Settings (a sheet) is open
+    quit_handler.handleEvent_withReplyEvent_(None, None)
+    assert quit_calls == [True]
 
 
 def test_sidelights_windows_show_on_every_space_and_stay_when_another_app_is_active(monkeypatch):
@@ -1041,14 +1059,78 @@ def test_a_task_never_starts_in_system_settings_or_a_password_manager(qtbot, mon
     assert "never works in it" in problem and not agent.busy
 
 
-def test_the_permissions_are_named_for_the_app_that_holds_them(monkeypatch):
-    monkeypatch.delattr(sys, "frozen", raising=False)
-    monkeypatch.setenv("__CFBundleIdentifier", "com.sidelight.desktop.source")  # opened as Sidelight.app
-    monkeypatch.delenv("TERM_PROGRAM", raising=False)
-    assert permissions.holder() == "Sidelight"
-    monkeypatch.setenv("__CFBundleIdentifier", "com.apple.Terminal")  # typed in Terminal
-    monkeypatch.setenv("TERM_PROGRAM", "Apple_Terminal")
-    assert permissions.holder() == "Terminal"
-    monkeypatch.setenv("__CFBundleIdentifier", "com.microsoft.VSCode")
-    monkeypatch.setenv("TERM_PROGRAM", "vscode")
-    assert permissions.holder() == "Visual Studio Code"
+class FakePermissions:
+    """The Mac's permissions as Settings → Permissions sees them, turned on by the test instead of System Settings."""
+
+    def __init__(self, holder: str = "Sidelight") -> None:
+        self.given = {"accessibility": False, "screen_recording": False}
+        self.mic = "not asked yet"
+        self.requested, self.opened = [], []
+        self._holder = holder
+
+    def holder(self) -> str:
+        return self._holder
+
+    def granted(self, permission: str) -> bool:
+        return self.given[permission]
+
+    def microphone_state(self) -> str:
+        return self.mic
+
+    def request(self, permission: str) -> None:
+        self.requested.append(permission)
+
+    def open_settings(self, permission: str) -> bool:
+        self.opened.append(permission)
+        return True
+
+
+def test_settings_turns_on_each_permission_from_one_page(qtbot):
+    from PySide6.QtWidgets import QLabel
+
+    from sidelight.ui.permissions_page import PermissionsPage
+
+    mac = FakePermissions()
+    page = PermissionsPage(mac)
+    qtbot.addWidget(page)
+    assert {p: label.text() for p, label in page.states.items()} == {
+        "accessibility": "Off", "screen_recording": "Off", "microphone": "macOS asks the first time you dictate"}
+    page.buttons["microphone"].click()  # macOS asks right away: nothing to switch on in System Settings
+    page.buttons["accessibility"].click()
+    page.buttons["screen_recording"].click()
+    assert mac.requested == ["microphone", "accessibility", "screen_recording"]
+    assert mac.opened == ["accessibility", "screen_recording"]
+    assert page.states["screen_recording"].text() == "Restart Sidelight once it's on"  # macOS gives it at a start
+    mac.given["accessibility"], mac.mic = True, "denied"  # switched on in System Settings; the microphone refused
+    page.refresh()
+    assert page.states["accessibility"].text() == "✓ On" and page.buttons["accessibility"].isHidden()
+    page.buttons["microphone"].click()  # only System Settings can change a "Don't Allow"
+    assert mac.opened[-1] == "microphone"
+    with qtbot.waitSignal(page.restart_requested, timeout=1000):
+        page.restart_button.click()
+    assert not any("make_mac_app.py" in label.text() for label in page.findChildren(QLabel))
+    from_terminal = PermissionsPage(FakePermissions(holder="Terminal"))
+    qtbot.addWidget(from_terminal)
+    assert any("make_mac_app.py" in label.text() for label in from_terminal.findChildren(QLabel))
+
+
+def test_restarting_starts_sidelight_again_the_way_it_was_started(monkeypatch):
+    monkeypatch.setattr(permissions, "app_bundle", lambda: "/Applications/Sidelight.app")
+    assert permissions.relaunch_command(42)[3:] == ["42", "/usr/bin/open", "/Applications/Sidelight.app"]
+    monkeypatch.setattr(permissions, "app_bundle", lambda: "")  # run from a Terminal
+    assert permissions.relaunch_command(42)[3:] == ["42", sys.executable, "-m", "sidelight"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the restart waits in a POSIX shell")
+def test_the_restart_waits_for_sidelight_to_have_closed(tmp_path):
+    import subprocess
+    import time
+
+    started = tmp_path / "started"
+    sidelight = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1.5)"])
+    wait = permissions.relaunch_command(sidelight.pid)[:4]  # what comes after it starts Sidelight again
+    restart = subprocess.Popen([*wait, sys.executable, "-c", f"open({str(started)!r}, 'w').close()"])
+    time.sleep(0.5)
+    assert not started.exists()
+    sidelight.wait()  # closed (a process not yet reaped would still count as running)
+    assert restart.wait(timeout=10) == 0 and started.exists()

@@ -133,3 +133,7 @@ def prepare_app(app: Any) -> None:
 
 def on_reopen(callback: Any) -> None:
     return None
+
+
+def on_quit(callback: Any) -> None:
+    return None

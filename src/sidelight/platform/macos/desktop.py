@@ -578,25 +578,47 @@ def prepare_app(app: Any) -> None:
         log.debug("couldn't make Sidelight an accessory app", exc_info=True)
 
 
-_reopen: list[Any] = []  # the Apple event handler: kept, or it would be freed while macOS still calls it
+_handlers: dict[str, Any] = {}  # Apple event -> its handler: kept, or it would be freed while macOS still calls it
 
 
 def on_reopen(callback: Callable[[], None]) -> None:
     """Opened again while it runs (the Finder, Launchpad, Spotlight): macOS doesn't start a second Sidelight, it sends
     this one a "reopen" Apple event; then ``callback`` runs (on the main thread)."""
-    if not _cocoa() or _reopen:
+    _on_apple_event("rapp", callback)
+
+
+def on_quit(callback: Callable[[], None]) -> None:
+    """macOS asks Sidelight to quit (System Settings' Quit & Reopen once a permission is on, logging out, Activity
+    Monitor): ``callback`` quits it. AppKit's own answer is no while a sheet is open, and Settings is one (on the
+    panel) when Quit & Reopen comes from Settings → Permissions."""
+    _on_apple_event("quit", callback)
+
+
+def _on_apple_event(event_id: str, callback: Callable[[], None]) -> None:
+    """``callback`` handles the core Apple event ``event_id`` instead of AppKit. It's put in now and again once the
+    event loop runs: AppKit puts in its own handlers as it finishes launching, when the loop starts."""
+    if not _cocoa() or event_id in _handlers:
         return
     try:
-        objc, appkit = api.objc(), api.appkit()
-        handler_class = _reopen_handler_class(objc)
-        handler = handler_class.alloc().init()
-        handler.callback = callback
-        appkit.NSAppleEventManager.sharedAppleEventManager().setEventHandler_andSelector_forEventClass_andEventID_(
-            handler, "handleReopen:withReplyEvent:", fourcc("aevt"), fourcc("rapp")
-        )
-        _reopen.append(handler)
+        handler = _apple_event_handler_class(api.objc()).alloc().init()
     except Exception:  # noqa: BLE001
-        log.debug("couldn't listen for the app being opened again", exc_info=True)
+        log.debug("couldn't make a handler for the %s Apple event", event_id, exc_info=True)
+        return
+    handler.callback = callback
+    _handlers[event_id] = handler
+
+    def install() -> None:
+        try:
+            api.appkit().NSAppleEventManager.sharedAppleEventManager().setEventHandler_andSelector_forEventClass_andEventID_(
+                handler, "handleEvent:withReplyEvent:", fourcc("aevt"), fourcc(event_id)
+            )
+        except Exception:  # noqa: BLE001
+            log.debug("couldn't handle the %s Apple event", event_id, exc_info=True)
+
+    install()
+    from PySide6.QtCore import QTimer
+
+    QTimer.singleShot(0, install)
 
 
 def fourcc(code: str) -> int:
@@ -604,21 +626,21 @@ def fourcc(code: str) -> int:
 
 
 @cache
-def _reopen_handler_class(objc: Any) -> Any:
+def _apple_event_handler_class(objc: Any) -> Any:
     ns_object = objc.lookUpClass("NSObject")
 
-    class SidelightReopenHandler(ns_object):  # an Objective-C class: defined once per process
+    class SidelightAppleEventHandler(ns_object):  # an Objective-C class: defined once per process
         callback = None
 
         @objc.typedSelector(b"v@:@@")
-        def handleReopen_withReplyEvent_(self, event, reply):  # noqa: N802 - the selector macOS calls
+        def handleEvent_withReplyEvent_(self, event, reply):  # noqa: N802 - the selector macOS calls
             try:
                 if self.callback is not None:
                     self.callback()
             except Exception:  # noqa: BLE001 - never into AppKit
-                log.exception("Showing Sidelight again failed")
+                log.exception("Handling an Apple event failed")
 
-    return SidelightReopenHandler
+    return SidelightAppleEventHandler
 
 
 def free_menu_keys(menu: Any) -> int:

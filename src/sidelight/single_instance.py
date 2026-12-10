@@ -2,8 +2,9 @@
 (an update, or another copy): then the running one closes for it, when nothing is going on in it. ``--quit`` asks the
 running one to close: the installer does that before it replaces the app.
 
-A launch says ``show <build>``; the running Sidelight answers ``shown``, ``handing over`` (it closes, and the launch
-waits for it to be gone) or ``busy`` (it says why in its panel). One from before it could hand over doesn't answer."""
+A launch says ``show <build>`` (``permissions <build>`` with --permissions: show, and open Settings → Permissions);
+the running Sidelight answers ``shown``, ``handing over`` (it closes, and the launch waits for it to be gone) or
+``busy`` (it says why in its panel). One from before it could hand over doesn't answer."""
 
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from sidelight import __version__
 from sidelight.platform import win32
 
-SHOW, QUIT = "show", "quit"  # what a launch says, and what --quit says
+SHOW, QUIT, PERMISSIONS = "show", "quit", "permissions"  # what a launch says, --quit says, --permissions says
 HANDOVER, OTHER = "handover", "other"  # also from message_received: close for another build / another build waits
 SHOWN, HANDING_OVER, BUSY = "shown", "handing over", "busy"  # the running Sidelight's answers to a launch
 READ_WAIT_MS = 1000  # how long a connection may take to say what it wants; nothing said by then means "show"
@@ -92,7 +93,7 @@ def wait_until_gone(name: str, seconds: float = HANDOVER_WAIT_S) -> bool:
 
 
 class SingleInstance(QObject):
-    message_received = Signal(str)  # show | quit | handover (close: another build started) | other (it's waiting)
+    message_received = Signal(str)  # show | permissions | quit | handover (close: another build started) | other
 
     def __init__(self, name: str, parent: QObject | None = None, *, build: str | None = None) -> None:
         super().__init__(parent)
@@ -102,10 +103,10 @@ class SingleInstance(QObject):
         self.can_hand_over: Callable[[], bool] = lambda: True  # whether this one may close for another build now
         self._server: QLocalServer | None = None
 
-    def acquire(self) -> bool:
+    def acquire(self, verb: str = SHOW) -> bool:
         """True if we are the first instance, or the one running was another build and has closed for us. Otherwise
-        the running one shows itself, and :attr:`reply` says what it answered."""
-        self.reply = ask(self.name, f"{SHOW} {self.build}")
+        the running one shows itself (``verb``: show, or permissions), and :attr:`reply` says what it answered."""
+        self.reply = ask(self.name, f"{verb} {self.build}")
         if self.reply == HANDING_OVER:
             if not wait_until_gone(self.name):
                 return False
@@ -143,7 +144,7 @@ class SingleInstance(QObject):
             return QUIT, ""
         if build and build != self.build:
             return (HANDOVER, HANDING_OVER) if self.can_hand_over() else (OTHER, BUSY)
-        return SHOW, SHOWN
+        return (PERMISSIONS if verb == PERMISSIONS else SHOW), SHOWN
 
     def _on_connection(self) -> None:
         # The client writes, then waits for the answer (or for Sidelight to close the connection). An older client that

@@ -484,7 +484,7 @@ def test_model_menu_lists_ready_providers(sidelight):
 
 def test_the_x_quits_sidelight_like_the_tray_menu(sidelight, monkeypatch):
     quits, stops = [], []
-    monkeypatch.setattr("sidelight.app.QApplication.quit", lambda: quits.append(True))
+    monkeypatch.setattr("sidelight.app.leave_event_loop", lambda: quits.append(True))
     monkeypatch.setattr(sidelight.hotkeys, "stop", lambda: stops.append(True))
     sidelight.panel.header.quit.click()
     assert quits == [True] and stops == [True]  # the hotkeys are let go, then the app ends

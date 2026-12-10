@@ -350,6 +350,7 @@ class Settings:
     history: HistorySettings = field(default_factory=HistorySettings)
     environments: list[Environment] = field(default_factory=list)
     environment: str = ""  # the environment in use for the chat, Fill, Do it and commands ("" = none)
+    permissions_asked: bool = False  # a Mac: Settings opened at Permissions by itself once (a start that lacked some)
 
     def active_provider(self) -> tuple[str, ProviderSettings]:
         if self.provider in self.providers:

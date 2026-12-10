@@ -61,6 +61,7 @@ from sidelight.ui.async_call import run_async
 from sidelight.ui.composer import LevelMeter
 from sidelight.ui.environments_editor import EnvironmentsEditor
 from sidelight.ui.panel import screen_id, screen_label, screens_left_to_right
+from sidelight.ui.permissions_page import PermissionsPage
 from sidelight.ui.profile_editor import ProfileEditor
 from sidelight.ui.theme import THEME_CHOICES
 from sidelight.voice.audio import Recorder, default_microphone, meter_level, microphones
@@ -145,6 +146,7 @@ def _spin(value: int, lo: int, hi: int, step: int = 1, suffix: str = "") -> QSpi
 class SettingsDialog(QDialog):
     history_erase_requested = Signal()  # Privacy → Delete my history (the app clears the chat, conversations and logs)
     apply_browser_requested = Signal()  # Apply → Open application browser
+    restart_requested = Signal()  # Permissions → Restart Sidelight (a Mac), once the settings are saved
 
     def __init__(
         self, settings: Settings, secrets: SecretStore, parent: QWidget | None = None, *, profile: Profile | None = None
@@ -173,6 +175,11 @@ class SettingsDialog(QDialog):
         tabs.addTab(self._build_hotkey_tab(), "Hotkeys")
         tabs.addTab(self._build_prompt_tab(), "Instructions")
         tabs.addTab(self._build_privacy_tab(), "Privacy")
+        self.permissions_page: PermissionsPage | None = None
+        if BACKEND == "macos":
+            self.permissions_page = PermissionsPage()
+            self.permissions_page.restart_requested.connect(self._save_and_restart)
+            tabs.addTab(self.permissions_page, "Permissions")
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self._on_save)
         buttons.rejected.connect(self.reject)
@@ -186,6 +193,13 @@ class SettingsDialog(QDialog):
     def result_profile(self) -> Profile:
         """The applicant profile as edited in Apply (as it was, unless the dialog was saved)."""
         return self._profile
+
+    def _save_and_restart(self) -> None:
+        """Permissions → Restart Sidelight: what changed here is saved first, as with Save (unless something can't
+        be, which it says as Save does)."""
+        self._on_save()
+        if self.result() == QDialog.DialogCode.Accepted:
+            self.restart_requested.emit()
 
     def show_tab(self, name: str) -> None:
         """Switch to the tab called ``name`` (e.g. "Voice")."""

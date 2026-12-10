@@ -82,8 +82,8 @@ Requirements: Windows 10 2004+ or Windows 11, and Python 3.11+ (3.10 works witho
 models: a GitHub Copilot subscription and the [GitHub CLI](https://cli.github.com/) signed in with `gh auth login` (or
 the [Copilot CLI](https://github.com/github/copilot-cli) signed in with `copilot login`).
 
-**On a Mac** (from source, the same steps with `.venv/bin/…`), the panel, the chat, voice and screenshots work, and so
-does [Apply](#apply-to-jobs-autofill); pointing, Fill (a single field), Do it and the global hotkeys need Windows.
+**On a Mac**, the same steps with `.venv/bin/…`, then make the app for the folder so macOS gives the permissions to
+Sidelight rather than to Terminal: `.venv/bin/python scripts/make_mac_app.py` (see [On a Mac](#on-a-mac)).
 
 The repository is private: you need access to it, and git signs in to GitHub the first time you clone (Git Credential
 Manager opens a sign-in window, or run `gh auth login` and then `gh auth setup-git`).
@@ -100,7 +100,8 @@ python -m venv .venv                       # "Python was not found"? See the not
 
 Sidelight finds your GitHub Copilot models by itself on the first start. Options: `--demo` (offline model, nothing
 saved), `--collapsed` (start tucked away), `--no-hotkeys`, `--self-test [REPORT]` (check that every part loads),
-`--quit` (ask the Sidelight that's running to close; it tidies up first, which is how the installer closes it).
+`--quit` (ask the Sidelight that's running to close, and return once it has; it tidies up first, which is how the
+installer closes it), `--permissions` (on a Mac: open **Settings → Permissions**).
 
 > **"Python was not found" or the Microsoft Store opens?** Then `python` is only Windows' shortcut to the Store, and
 > no Python is on your PATH. Create the environment with a Python you have instead: `py -3.13 -m venv .venv` with
@@ -139,8 +140,12 @@ Sidelight runs on macOS 12 or later (Apple Silicon or Intel) with the same tools
   15, apps that capture through ScreenCaptureKit (most recorders and meeting apps) can show them anyway, so for its own
   screenshots Sidelight also makes its windows invisible for that moment.
 
-**Permissions.** macOS asks you to allow what Sidelight does with other apps. When a feature needs one, Sidelight says
-which and opens **System Settings → Privacy & Security** at the right list; `--self-test` lists all three.
+**Permissions.** macOS asks you to allow what Sidelight does with other apps. **Settings → Permissions** shows the
+three and whether Sidelight has each: **Turn on** puts Sidelight in the right list of **System Settings → Privacy &
+Security** and opens it there (switch Sidelight on), or for the microphone lets macOS ask right away, and the page
+updates by itself. **Restart Sidelight** then gives it Screen Recording. Settings opens there by itself the first time
+some are missing, and `sidelight --permissions` opens it. When a feature needs one, Sidelight also says which and opens
+the right list; `--self-test` lists all three.
 
 | Permission | For | Turn it on |
 | --- | --- | --- |
@@ -149,6 +154,18 @@ which and opens **System Settings → Privacy & Security** at the right list; `-
 | Microphone | Dictation | macOS asks the first time you dictate (**Privacy & Security → Microphone**) |
 
 Run from source, the permissions go to the app you start Sidelight from (Terminal, iTerm, VS Code…), not to Sidelight.
+To have them as Sidelight's own, make the app for the source folder:
+
+```sh
+.venv/bin/python scripts/make_mac_app.py   # ~/Applications/Sidelight.app, then opens it (--app PATH, --no-open)
+```
+
+It runs the code in the folder with the `.venv`'s Python inside its own process, so macOS sees Sidelight: Spotlight
+and the Finder open it, the permissions are Sidelight's, and System Settings' **Quit & Reopen** works. After a
+`git pull` or an edit, quit Sidelight and open it again; the app stays as it is. Running the script again makes it
+again only when the folder or the `.venv` moved or Python changed version, and then macOS asks for the permissions
+again. In your Desktop, Documents or Downloads folder, macOS also asks once whether Sidelight may read the folder:
+**Allow** (otherwise Sidelight says so and opens **Files & Folders**).
 
 **The app.** Someone builds it ([how](#building-the-mac-app)) and shares `Sidelight-<version>-macos-arm64.zip` with
 its SHA-256. Check it (`shasum -a 256 <the zip>`), double-click the zip, drag **Sidelight.app** to Applications and open
@@ -543,6 +560,7 @@ Open **Settings** with the gear in the panel header (or <kbd>Ctrl</kbd>+<kbd>,</
 | **Hotkeys** | Every global hotkey |
 | **Instructions** | What the model is told with every conversation (**Reset to default** brings back the original) |
 | **Privacy** | What Sidelight keeps on this PC and how much is there now; **Open the folder**; **Delete my history…**; **Chat history**: keeping conversations (on), **Delete one not used for** (30 days; or never), **Keep their screenshots too** (off); **Hide passwords, keys, tokens and card numbers in text read from the screen** (on); **Save a support report…**. See [Your data](#your-data) |
+| **Permissions** (a Mac) | Accessibility, Screen Recording and the microphone: whether Sidelight has each, **Turn on** for each, and **Restart Sidelight** (Screen Recording applies at a start). See [On a Mac](#on-a-mac) |
 
 Settings are saved in `%APPDATA%\Sidelight\settings.json` and logs in `%APPDATA%\Sidelight\logs`. Sidelight used to be
 called GlanceAI; the first time it starts, it takes over the `%APPDATA%\GlanceAI` folder, so your settings carry over.
@@ -767,9 +785,10 @@ a background thread goes to the log. When a session didn't end the way it should
 - **There's no Run on a command.** Only finished replies get it, on blocks tagged as PowerShell or cmd (or a shell),
   and only with **Settings → Do it → Offer Run on commands in replies** on.
 - **On a Mac, a feature says it needs a permission,** or screenshots show the desktop without other apps' windows.
-  Turn Sidelight (from source: the app you start it from, such as Terminal) on in **System Settings → Privacy &
-  Security → Accessibility** or **Screen Recording**, then quit and start Sidelight again. A rebuilt app counts as a
-  new one for macOS: turn it off and on again in those lists (or `tccutil reset All com.sidelight.desktop`).
+  **Settings → Permissions → Turn on** for each (from source without the app made by `scripts/make_mac_app.py`: turn
+  on the app you start it from, such as Terminal), then **Restart Sidelight**. A rebuilt app counts as a new one for
+  macOS: turn it off and on again in those lists (or `tccutil reset All com.sidelight.desktop`; for the app made from
+  source, `com.sidelight.desktop.source`).
 - **On a Mac, Sidelight says ⌃⌥Space is the macOS shortcut to select the next input source.** With two keyboard
   layouts or more, macOS keeps it: turn it off in **System Settings → Keyboard → Keyboard Shortcuts → Input Sources**,
   or pick another hotkey in **Settings → Hotkeys**.
@@ -940,7 +959,7 @@ SidelightPanel (translucent, always on top) ◄── streamed Markdown, capture
 | `sidelight/llm/` | GitHub Copilot (Copilot SDK, and deleting its conversations from disk), OpenAI-compatible, Azure, Anthropic and demo providers (streaming) |
 | `sidelight/chat/` | The conversation (what the model gets of it), the chat history kept on this PC (`history.py`), and the streaming worker |
 | `sidelight/config.py` | Settings and secret storage |
-| `sidelight/self_test.py`, `sidelight/single_instance.py`, `packaging/`, `scripts/build_app.py` | `--self-test` (does every part load?), one Sidelight at a time (another version takes over from an idle one; `--quit`), the one-click app: its installer, uninstaller and read-mes, and the build |
+| `sidelight/self_test.py`, `sidelight/single_instance.py`, `packaging/`, `scripts/build_app.py`, `scripts/make_mac_app.py` | `--self-test` (does every part load?), one Sidelight at a time (another version takes over from an idle one; `--quit`, `--permissions`), the one-click app: its installer, uninstaller and read-mes, and the build; on a Mac, Sidelight.app for a source folder |
 
 ## Development
 

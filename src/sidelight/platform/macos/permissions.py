@@ -5,7 +5,8 @@
 - Screen Recording: to see other apps' windows in screenshots (and their titles). macOS applies it after a restart.
 - Microphone: for dictation; macOS asks the first time Sidelight listens.
 
-Run from source, the permissions belong to the app Sidelight was started from (Terminal, iTerm, VS Code…).
+Run from source, the permissions belong to the app Sidelight was started from (Terminal, iTerm, VS Code…), unless a
+Sidelight.app made for the source folder starts it (scripts/make_mac_app.py).
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import logging
 import os
 import subprocess
 import sys
+from typing import Any
 
 from sidelight.platform.macos import api, ax
 
@@ -44,19 +46,43 @@ def screen_recording() -> bool:
 
 
 MIC_STATES = {0: "not asked yet", 1: "restricted", 2: "denied", 3: "granted"}  # AVAuthorizationStatus
+AUDIO = "soun"  # AVMediaTypeAudio
+
+
+def _capture_device() -> Any | None:
+    """AVFoundation's AVCaptureDevice class (loaded by path: pyobjc has no wrapper for it here), or None."""
+    bundle = api.appkit().NSBundle.bundleWithPath_("/System/Library/Frameworks/AVFoundation.framework")
+    if bundle is None or not bundle.load():
+        return None
+    return api.objc().lookUpClass("AVCaptureDevice")
 
 
 def microphone_state() -> str:
     """"granted", "denied", "restricted" (by a profile), "not asked yet" (macOS asks when dictation first listens),
     or "" when it can't be told. Without it, macOS gives Sidelight silence instead of the microphone."""
     try:
-        bundle = api.appkit().NSBundle.bundleWithPath_("/System/Library/Frameworks/AVFoundation.framework")
-        if bundle is None or not bundle.load():
-            return ""
-        device = api.objc().lookUpClass("AVCaptureDevice")
-        return MIC_STATES.get(int(device.authorizationStatusForMediaType_("soun")), "")  # AVMediaTypeAudio
+        device = _capture_device()
+        return "" if device is None else MIC_STATES.get(int(device.authorizationStatusForMediaType_(AUDIO)), "")
     except Exception:  # noqa: BLE001
         return ""
+
+
+def _ask_for_microphone() -> None:
+    """macOS asks the user whether Sidelight may use the microphone (only while it's "not asked yet"); the answer
+    comes later, and :func:`microphone_state` tells it."""
+    device = _capture_device()
+    if device is None:
+        return
+    api.objc().registerMetaDataForSelector(  # the completion handler is a block taking a BOOL
+        b"AVCaptureDevice",
+        b"requestAccessForMediaType:completionHandler:",
+        {"arguments": {3: {"callable": {"retval": {"type": b"v"}, "arguments": {0: {"type": b"^v"}, 1: {"type": b"Z"}}}}}},
+    )
+    device.requestAccessForMediaType_completionHandler_(AUDIO, _answered)
+
+
+def _answered(granted: bool) -> None:
+    log.info("Microphone permission %s", "given" if granted else "not given")
 
 
 def granted(permission: str) -> bool:
@@ -66,12 +92,15 @@ def granted(permission: str) -> bool:
 
 
 def request(permission: str) -> None:
-    """Let macOS put Sidelight (or its Terminal) in the list of that permission, asking the user once."""
+    """Let macOS put Sidelight (or its Terminal) in the list of that permission, asking the user once (for the
+    microphone: macOS's own question, Allow or Don't Allow)."""
     try:
         if permission == "accessibility":
             ax.trusted(prompt=True)
         elif permission == "screen_recording":
             api.quartz().CGRequestScreenCaptureAccess()
+        elif permission == "microphone":
+            _ask_for_microphone()
     except Exception:  # noqa: BLE001
         log.debug("permission request failed", exc_info=True)
 
@@ -95,3 +124,23 @@ def holder() -> str:
     if getattr(sys, "frozen", False) or os.environ.get("__CFBundleIdentifier", "").startswith("com.sidelight."):
         return "Sidelight"
     return TERMINALS.get(os.environ.get("TERM_PROGRAM", ""), "the app you started Sidelight from (Terminal)")
+
+
+def app_bundle() -> str:
+    """The Sidelight.app this runs as (the app, or one made for the source folder by scripts/make_mac_app.py), or
+    "" (Python started from a Terminal)."""
+    try:
+        bundle = api.appkit().NSBundle.mainBundle()
+        identifier, path = str(bundle.bundleIdentifier() or ""), str(bundle.bundlePath() or "")
+    except Exception:  # noqa: BLE001
+        return ""
+    return path if identifier.startswith("com.sidelight.") and path.endswith(".app") else ""
+
+
+def relaunch_command(pid: int) -> list[str]:
+    """What starts Sidelight again once this one (``pid``) has closed (macOS gives an app Screen Recording when it
+    starts): the app again, so the permissions stay the app's, or this Python. It waits at most 30 s."""
+    bundle = app_bundle()
+    start = ["/usr/bin/open", bundle] if bundle else [sys.executable, "-m", "sidelight"]
+    wait = 'n=0; while kill -0 "$0" 2>/dev/null && [ "$n" -lt 300 ]; do sleep 0.1; n=$((n + 1)); done; exec "$@"'
+    return ["/bin/sh", "-c", wait, str(pid), *start]

@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QMessageBox
 
 from sidelight.config import MemorySecretStore, Settings
 from sidelight.platform import win32
-from sidelight.single_instance import HANDOVER, OTHER, SHOW, SingleInstance, build_id, listening
+from sidelight.single_instance import HANDOVER, OTHER, PERMISSIONS, SHOW, SingleInstance, build_id, listening
 
 windows = pytest.mark.skipif(sys.platform != "win32", reason="Windows named pipes")
 
@@ -20,13 +20,13 @@ def unique() -> str:
     return f"sidelight-test-{uuid.uuid4().hex}"
 
 
-def start(name: str, build: str, method: str = "acquire") -> QProcess:
+def start(name: str, build: str, method: str = "acquire", *args: str) -> QProcess:
     """Another Sidelight starting, in a process of its own (it waits on the one running, which needs this one's
     event loop to answer)."""
     code = (
         "import sys, sidelight; from PySide6.QtCore import QCoreApplication; app = QCoreApplication(sys.argv); "
         "from sidelight.single_instance import SingleInstance; "
-        f"i = SingleInstance({name!r}, build={build!r}); ok = i.{method}(); print(ok, repr(i.reply), flush=True)"
+        f"i = SingleInstance({name!r}, build={build!r}); ok = i.{method}(*{args!r}); print(ok, repr(i.reply), flush=True)"
     )
     process = QProcess()
     process.start(sys.executable, ["-c", code])
@@ -46,6 +46,10 @@ def test_starting_the_same_build_again_brings_the_running_one_forward(qtbot):
     with qtbot.waitSignal(running.message_received, timeout=20000) as blocker:
         process = start(name, "aaaa")
     assert blocker.args == [SHOW]
+    assert outcome(qtbot, process) == "False 'shown'"
+    with qtbot.waitSignal(running.message_received, timeout=20000) as blocker:
+        process = start(name, "aaaa", "acquire", PERMISSIONS)  # sidelight --permissions
+    assert blocker.args == [PERMISSIONS]
     assert outcome(qtbot, process) == "False 'shown'"
 
 
