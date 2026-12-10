@@ -1,11 +1,44 @@
-"""What macOS and Linux share: commands run in a process group, which Stop ends with everything it started."""
+"""What macOS and Linux share: commands run in a process group, which Stop ends with everything it started; the
+PATH of the user's login shell for an app that wasn't started from a terminal."""
 
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import signal
+import subprocess
 from typing import Any
+
+log = logging.getLogger(__name__)
+
+PATH_MARK = "__SIDELIGHT_PATH__"
+COMMON_BIN = ("/opt/homebrew/bin", "/usr/local/bin")  # Homebrew's, on Apple Silicon and Intel Macs
+
+
+def adopt_login_path(timeout: float = 4.0) -> list[str]:
+    """An app started from the Finder (or the Dock, or at login) gets a short PATH (/usr/bin:/bin:/usr/sbin:/sbin):
+    no gh or copilot for the Copilot sign-in, none of the tools Run's commands use. Take the PATH a Terminal has, from
+    the user's login shell, with the folders that were there kept at the end; returns the folders added."""
+    shell = os.environ.get("SHELL") or "/bin/zsh"
+    script = f'printf "{PATH_MARK}%s{PATH_MARK}" "$PATH"'
+    try:
+        result = subprocess.run(  # noqa: S603 - the user's own shell, as a Terminal starts it
+            [shell, "-i", "-l", "-c", script], capture_output=True, text=True, timeout=timeout,
+            stdin=subprocess.DEVNULL, check=False,
+        )
+        parts = result.stdout.split(PATH_MARK)
+        found = parts[1] if len(parts) >= 3 else ""
+    except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
+        log.info("Couldn't read the login shell's PATH: %s", exc)
+        found = ""
+    current = [folder for folder in os.environ.get("PATH", "").split(os.pathsep) if folder]
+    login = [folder for folder in found.split(os.pathsep) if folder] or [d for d in COMMON_BIN if os.path.isdir(d)]
+    merged = list(dict.fromkeys(login + current))
+    added = [folder for folder in merged if folder not in current]
+    if added:
+        os.environ["PATH"] = os.pathsep.join(merged)
+    return added
 
 
 class Job:

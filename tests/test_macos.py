@@ -15,7 +15,7 @@ from sidelight.actions.fill import FieldFiller
 from sidelight.config import CaptureSettings
 from sidelight.geometry import Rect
 from sidelight.platform import capabilities
-from sidelight.platform.hotkeys import parse_hotkey
+from sidelight.platform.hotkeys import hotkey_label, parse_hotkey
 from sidelight.platform.input import parse_keys
 from sidelight.platform.macos import accessibility as mac_ax
 from sidelight.platform.macos import api, ax, permissions
@@ -357,7 +357,8 @@ class FakeCarbon:
         return 0
 
 
-def test_carbon_hotkeys_register_say_which_are_taken_and_report_presses():
+def test_carbon_hotkeys_register_say_which_are_taken_and_report_presses(monkeypatch):
+    monkeypatch.setattr(mac_hotkeys, "system_shortcut", lambda code, modifiers: "")
     pressed = []
     carbon = FakeCarbon(taken={(0x23, mac_hotkeys.CONTROL_KEY | mac_hotkeys.OPTION_KEY)})  # ⌃⌥P: another app's
     keys = CarbonHotkeys = mac_hotkeys.CarbonHotkeys(pressed.append, carbon)
@@ -365,11 +366,51 @@ def test_carbon_hotkeys_register_say_which_are_taken_and_report_presses():
                 [("region", "Ctrl+Alt+R"), ("point", "Ctrl+Alt+P"), ("toggle", "Ctrl+Alt+Space")]]
     registered, errors = CarbonHotkeys.start(bindings)
     assert registered == {"region": "Ctrl+Alt+R", "toggle": "Ctrl+Alt+Space"}
-    assert errors == {"point": "Ctrl+Alt+P is already used by another application"}
+    assert errors == {"point": f"{hotkey_label('Ctrl+Alt+P')} is already used by another application"}
     carbon.handler(None, 1, None)  # Carbon calls back with the pressed hotkey's id
     assert pressed == ["region"]
     keys.stop()
     assert carbon.registered == {}
+
+
+def test_a_hotkey_macos_keeps_for_itself_is_reported_not_registered(monkeypatch):
+    ctrl_option = mac_hotkeys.CONTROL_KEY | mac_hotkeys.OPTION_KEY
+    space = mac_hotkeys.SPACE
+    # Nothing written down: macOS's defaults, and ⌃⌥Space switches input sources only with two or more of them.
+    assert mac_hotkeys.system_shortcut(space, ctrl_option, shortcuts={}, sources=1) == ""
+    assert "next input source" in mac_hotkeys.system_shortcut(space, ctrl_option, shortcuts={}, sources=2)
+    assert "Spotlight" in mac_hotkeys.system_shortcut(space, mac_hotkeys.CMD_KEY, shortcuts={}, sources=1)
+    turned_off = {"61": {"enabled": False, "value": {"parameters": [32, 49, 786432], "type": "standard"}}}
+    assert mac_hotkeys.system_shortcut(space, ctrl_option, shortcuts=turned_off, sources=2) == ""
+    mission_control = {"32": {"enabled": True, "value": {"parameters": [114, 15, 786432], "type": "standard"}}}
+    assert "Keyboard Shortcuts" in mac_hotkeys.system_shortcut(15, ctrl_option, shortcuts=mission_control)  # ⌃⌥R
+    assert mac_hotkeys.system_shortcut(35, ctrl_option, shortcuts=mission_control, sources=2) == ""  # ⌃⌥P is free
+
+    monkeypatch.setattr(mac_hotkeys, "system_shortcut", lambda code, modifiers: "select the next input source"
+                        if code == space else "")
+    carbon = FakeCarbon(taken=set())
+    registered, errors = mac_hotkeys.CarbonHotkeys(lambda action: None, carbon).start(
+        [(action, text, *parse_hotkey(text)) for action, text in [("toggle", "Ctrl+Alt+Space"), ("region", "Ctrl+Alt+R")]])
+    assert registered == {"region": "Ctrl+Alt+R"}
+    assert errors == {"toggle": f"{hotkey_label('Ctrl+Alt+Space')} is the macOS shortcut to select the next input source"}
+
+
+def test_an_app_started_from_the_finder_takes_the_path_a_terminal_has(monkeypatch):
+    from sidelight.platform import posix
+
+    monkeypatch.setenv("PATH", os.pathsep.join(["/usr/bin", "/bin"]))
+    monkeypatch.setenv("SHELL", "/bin/zsh")
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        login = os.pathsep.join(["/opt/homebrew/bin", "/usr/bin", "/bin"])
+        return SimpleNamespace(stdout=f"Last login: today\n{posix.PATH_MARK}{login}{posix.PATH_MARK}")
+
+    monkeypatch.setattr(posix.subprocess, "run", run)
+    assert posix.adopt_login_path() == ["/opt/homebrew/bin"]  # gh, copilot and Run's tools are found again
+    assert os.environ["PATH"] == os.pathsep.join(["/opt/homebrew/bin", "/usr/bin", "/bin"])
+    assert calls[0][:2] == ["/bin/zsh", "-i"] and posix.adopt_login_path() == []
 
 
 # ---- input and the pasteboard -----------------------------------------------------------------------------------------
@@ -771,6 +812,30 @@ def test_dictation_says_when_macos_keeps_the_microphone_from_sidelight(monkeypat
     monkeypatch.setattr(capabilities, "BACKEND", "windows")
     AVCaptureDevice.status = 2
     assert capabilities.microphone_problem() == ""  # Windows says so in its own way, as before
+
+
+def test_the_hidden_app_menu_lets_cmd_h_through_to_the_panel():
+    class Item:
+        def __init__(self, action, key):
+            self._action, self.key = action, key
+
+        def action(self):
+            return self._action
+
+        def keyEquivalent(self):  # noqa: N802
+            return self.key
+
+        def setKeyEquivalent_(self, key):  # noqa: N802
+            self.key = key
+
+        def submenu(self):
+            return None
+
+    hide, others, quit_item = Item(b"hide:", "h"), Item("hideOtherApplications:", "h"), Item(b"terminate:", "q")
+    app_menu = SimpleNamespace(itemArray=lambda: [hide, others, quit_item])
+    menu = SimpleNamespace(itemArray=lambda: [SimpleNamespace(submenu=lambda: app_menu)])
+    assert mac.free_menu_keys(menu) == 2 and mac.free_menu_keys(None) == 0
+    assert hide.key == others.key == "" and quit_item.key == "q"  # ⌘Q still quits (and tidies up first)
 
 
 def test_sidelights_windows_show_on_every_space_and_stay_when_another_app_is_active(monkeypatch):

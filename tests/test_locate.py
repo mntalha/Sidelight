@@ -655,6 +655,7 @@ def test_sidelight_never_quits_with_a_window_made_smaller(sidelight, room, monke
     sidelight._room = SavedWindow(11, b"", Rect(-8, -8, 1936, 1056), True, moved_to=room["area"])
     monkeypatch.setattr("sidelight.app.QApplication.quit", lambda: None)
     sidelight.quit()
+    sidelight.tidy_up()  # a Mac also tidies up when the app quits by itself (⌘Q): only once
     assert room["restored"] == [11]
 
 

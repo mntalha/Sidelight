@@ -56,7 +56,7 @@ from sidelight.llm.copilot import (
 )
 from sidelight.llm.registry import create_provider, is_ready
 from sidelight.llm.types import ProviderError
-from sidelight.platform import DEFAULT_MIC, TASK_MANAGER, TRAY, capabilities, desktop
+from sidelight.platform import BACKEND, DEFAULT_MIC, TASK_MANAGER, TRAY, capabilities, desktop
 from sidelight.platform.accessibility import TAB_SWITCH_WAIT_S, BrowserTab, PlaceTarget, create_service
 from sidelight.platform.apps import app_label
 from sidelight.platform.hotkeys import HotkeyManager, shortcut_label
@@ -237,6 +237,7 @@ class SidelightApp(QObject):
         self.commands = CommandRunner(self)  # Run on a command in a reply, once the user allows it
         self._run_card: RunCard | None = None  # the command waiting for the user's Run, or running
         self._last_app_window = 0  # the app window the user was in last (not Sidelight's)
+        self._tidied = False  # tidy_up() has run
         self._front_watch = QTimer(self)
         self._front_watch.setInterval(FRONT_WATCH_MS)
         self._front_watch.timeout.connect(self._note_front_window)
@@ -341,6 +342,14 @@ class SidelightApp(QObject):
             self.load_copilot_models()  # first run: detect Copilot; otherwise warm up the runtime in the background
 
     def quit(self) -> None:
+        self.tidy_up()
+        QApplication.quit()
+
+    def tidy_up(self) -> None:
+        """What quitting does first, once: also when a Mac quits Sidelight itself (⌘Q, logging out)."""
+        if self._tidied:
+            return
+        self._tidied = True
         self.agent.stop("Sidelight closed")  # first: nothing more is clicked or typed
         self.commands.stop()  # a command still running ends, with everything it started
         self.stop_key.stop()
@@ -364,7 +373,6 @@ class SidelightApp(QObject):
         if self.tray is not None:
             self.tray.hide()
         CopilotService.shutdown_current()
-        QApplication.quit()
 
     def can_hand_over(self) -> bool:
         """Whether this Sidelight may close for another build that was just started (an update, or another copy):
@@ -2340,6 +2348,11 @@ def run(argv: list[str] | None = None) -> int:
 
         return run_self_test(Path(args.self_test) if args.self_test else None)
 
+    if BACKEND == "macos" and not os.environ.get("TERM_PROGRAM"):  # started from the Finder, not a Terminal
+        from sidelight.platform.posix import adopt_login_path
+
+        added = adopt_login_path()
+        log.info("PATH: %d folder(s) of the login shell's added", len(added))
     instance = SingleInstance(instance_name)
     if not instance.acquire() and not _start_anyway(instance):
         return 0
@@ -2363,6 +2376,8 @@ def run(argv: list[str] | None = None) -> int:
         discover_copilot=not args.demo,
     )
     instance.can_hand_over = controller.can_hand_over
+    if BACKEND == "macos":
+        app.aboutToQuit.connect(controller.tidy_up)
 
     def on_message(message: str) -> None:
         controller.on_instance_message(message)

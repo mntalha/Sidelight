@@ -51,6 +51,7 @@ NS_WINDOW_SHARING_NONE, NS_WINDOW_SHARING_READ_ONLY = 0, 1
 CAN_JOIN_ALL_SPACES, MOVE_TO_ACTIVE_SPACE, FULL_SCREEN_AUXILIARY = 1 << 0, 1 << 1, 1 << 8  # NSWindowCollectionBehavior
 OVER_MENU_BAR_LEVEL = 26  # NSStatusWindowLevel + 1: over the menu bar and the Dock
 ACCESSORY_APP = 1  # NSApplicationActivationPolicyAccessory
+FREED_MENU_ACTIONS = ("hide:", "hideOtherApplications:")  # ⌘H and ⌥⌘H: the panel's ⌘H is the chat history
 
 
 @dataclass(frozen=True)
@@ -536,10 +537,27 @@ def set_app_user_model_id(app_id: str) -> None:
 
 def prepare_app(app: Any) -> None:
     """An "accessory" app: no Dock icon and no menu bar of its own (the bundled app says so in its Info.plist with
-    LSUIElement; run from source, Python starts as a regular app until this)."""
+    LSUIElement; run from source, Python starts as a regular app until this). The keys of the app menu Qt makes
+    (never shown) go to the panel instead, so ⌘H opens the chat history as Ctrl+H does on Windows."""
     if not _cocoa():
         return
     try:
-        api.appkit().NSApplication.sharedApplication().setActivationPolicy_(ACCESSORY_APP)
+        ns_app = api.appkit().NSApplication.sharedApplication()
+        ns_app.setActivationPolicy_(ACCESSORY_APP)
+        free_menu_keys(ns_app.mainMenu())
     except Exception:  # noqa: BLE001
         log.debug("couldn't make Sidelight an accessory app", exc_info=True)
+
+
+def free_menu_keys(menu: Any) -> int:
+    """Take the keys off the app menu's items in :data:`FREED_MENU_ACTIONS`; returns how many."""
+    freed = 0
+    for top in list(menu.itemArray() or ()) if menu is not None else ():
+        submenu = top.submenu()
+        for item in list(submenu.itemArray() or ()) if submenu is not None else ():
+            action = item.action()
+            name = action.decode() if isinstance(action, bytes) else str(action or "")
+            if name in FREED_MENU_ACTIONS and item.keyEquivalent():
+                item.setKeyEquivalent_("")
+                freed += 1
+    return freed

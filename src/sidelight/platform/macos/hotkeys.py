@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import plistlib
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from sidelight.platform.macos.input import hotkey_code
@@ -26,6 +28,76 @@ HOTKEY_EXISTS = -9878  # eventHotKeyExistsErr: another app has it
 # Carbon modifier bits for Windows' MOD_ALT, MOD_CONTROL, MOD_SHIFT and MOD_WIN (see hotkeys.parse_hotkey).
 CMD_KEY, SHIFT_KEY, OPTION_KEY, CONTROL_KEY = 0x0100, 0x0200, 0x0800, 0x1000
 MODIFIERS = {0x0001: OPTION_KEY, 0x0002: CONTROL_KEY, 0x0004: SHIFT_KEY, 0x0008: CMD_KEY}
+
+
+# macOS's own keyboard shortcuts (System Settings → Keyboard → Keyboard Shortcuts): keys macOS takes never reach an app.
+SYMBOLIC_HOTKEYS = Path.home() / "Library" / "Preferences" / "com.apple.symbolichotkeys.plist"
+INPUT_SOURCES = Path.home() / "Library" / "Preferences" / "com.apple.HIToolbox.plist"
+NS_SHIFT, NS_CONTROL, NS_OPTION, NS_COMMAND = 1 << 17, 1 << 18, 1 << 19, 1 << 20  # NSEvent's modifier flags
+NS_FLAGS = {SHIFT_KEY: NS_SHIFT, CONTROL_KEY: NS_CONTROL, OPTION_KEY: NS_OPTION, CMD_KEY: NS_COMMAND}
+SPACE = 49  # kVK_Space
+SYSTEM_SHORTCUTS = {  # the ones on by default that Sidelight's hotkeys can meet: (what it does, its keys)
+    60: ("select the previous input source", (SPACE, NS_CONTROL)),
+    61: ("select the next input source", (SPACE, NS_CONTROL | NS_OPTION)),  # ⌃⌥Space, Sidelight's default too
+    64: ("show Spotlight", (SPACE, NS_COMMAND)),
+    65: ("open a Finder search window", (SPACE, NS_COMMAND | NS_OPTION)),
+}
+INPUT_SOURCE_SHORTCUTS = {60, 61}  # they only work with two input sources or more
+
+
+def _read_plist(path: Path) -> dict:
+    try:
+        with path.open("rb") as file:
+            data = plistlib.load(file)
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def symbolic_hotkeys() -> dict:
+    """macOS's own shortcuts the user has changed or that macOS wrote down: {"61": {"enabled": …, "value": …}}."""
+    entries = _read_plist(SYMBOLIC_HOTKEYS).get("AppleSymbolicHotKeys")
+    return entries if isinstance(entries, dict) else {}
+
+
+def input_sources() -> int:
+    """How many keyboard layouts and input modes the user switches between."""
+    sources = _read_plist(INPUT_SOURCES).get("AppleEnabledInputSources")
+    kinds = ("Keyboard Layout", "Input Mode")
+    return sum(1 for source in sources if isinstance(source, dict) and source.get("InputSourceKind") in kinds) if (
+        isinstance(sources, list)) else 1
+
+
+def system_shortcut(code: int, modifiers: int, *, shortcuts: dict | None = None, sources: int | None = None) -> str:
+    """What macOS does itself with these keys (Carbon key code and modifier bits), "" when nothing: such a hotkey
+    never reaches Sidelight."""
+    flags = 0
+    for carbon, ns in NS_FLAGS.items():
+        if modifiers & carbon:
+            flags |= ns
+    wanted = (code, flags)
+    shortcuts = symbolic_hotkeys() if shortcuts is None else shortcuts
+    for number, entry in sorted(shortcuts.items(), key=lambda item: str(item[0])):
+        if not number.isdigit() or int(number) in SYSTEM_SHORTCUTS or not isinstance(entry, dict):
+            continue
+        if entry.get("enabled") and _keys(entry) == wanted:
+            return "do something of its own (System Settings → Keyboard → Keyboard Shortcuts)"
+    for number, (what, keys) in SYSTEM_SHORTCUTS.items():
+        entry = shortcuts.get(str(number))
+        enabled, keys = (True, keys) if not isinstance(entry, dict) else (bool(entry.get("enabled")), _keys(entry))
+        if not enabled or keys != wanted:
+            continue
+        if number in INPUT_SOURCE_SHORTCUTS and (input_sources() if sources is None else sources) < 2:
+            continue
+        return f"{what} (System Settings → Keyboard → Keyboard Shortcuts)"
+    return ""
+
+
+def _keys(entry: dict) -> tuple[int, int] | None:
+    parameters = (entry.get("value") or {}).get("parameters") or []
+    if len(parameters) < 3:
+        return None
+    return int(parameters[1]), int(parameters[2]) & (NS_SHIFT | NS_CONTROL | NS_OPTION | NS_COMMAND)
 
 
 class EventHotKeyID(ctypes.Structure):
@@ -124,12 +196,18 @@ class CarbonHotkeys:
             self._install()
         except OSError as exc:
             return registered, {action: str(exc) for action, *_ in parsed}
+        from sidelight.platform.hotkeys import hotkey_label
+
         carbon = self._library()
         target = carbon.GetApplicationEventTarget()
         for number, (action, text, modifiers, vk) in enumerate(parsed, start=1):
-            code = hotkey_code(vk)
+            code, label = hotkey_code(vk), hotkey_label(text)
             if code is None:
-                errors[action] = f"{text} has a key a Mac keyboard doesn't have"
+                errors[action] = f"{label} has a key a Mac keyboard doesn't have"
+                continue
+            taken = system_shortcut(code, carbon_modifiers(modifiers))
+            if taken:
+                errors[action] = f"{label} is the macOS shortcut to {taken}"
                 continue
             ref = ctypes.c_void_p()
             status = carbon.RegisterEventHotKey(
@@ -140,9 +218,9 @@ class CarbonHotkeys:
                 self._actions[number] = action
                 registered[action] = text
             elif status == HOTKEY_EXISTS:
-                errors[action] = f"{text} is already used by another application"
+                errors[action] = f"{label} is already used by another application"
             else:
-                errors[action] = f"{text} couldn't be registered ({status})"
+                errors[action] = f"{label} couldn't be registered ({status})"
         return registered, errors
 
     def stop(self) -> None:
