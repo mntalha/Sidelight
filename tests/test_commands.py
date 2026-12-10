@@ -410,7 +410,9 @@ def test_a_unix_command_runs_with_the_environment_and_reports_how_it_ended(qtbot
                        env={"RESOURCE_GROUP": "rg-prod"})
     result = _run_unix(qtbot, spec)
     assert result.outcome == "finished" and result.exit_code != 0 and not result.ok
-    assert f"rg=rg-prod in {tmp_path.resolve()}" in result.output.replace("/private", "")
+    # macOS: /var is /private/var, and the shell may print either; compare both without the /private prefix.
+    folder = str(tmp_path.resolve()).replace("/private", "")
+    assert f"rg=rg-prod in {folder}" in result.output.replace("/private", "")
     assert "nope-sidelight" in result.output  # what went to stderr comes as output too
 
 

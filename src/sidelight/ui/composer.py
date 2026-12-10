@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QTextCursor
+from PySide6.QtGui import QAction, QColor, QImage, QPainter, QTextCursor
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -192,6 +192,10 @@ class Composer(QFrame):
     stop_requested = Signal()
     fill_requested = Signal()  # the Fill button: click a text box, the model fills it
     agent_requested = Signal(str)  # the Do it button: Sidelight does the typed task in a window the user picks
+    apply_requested = Signal()  # Autofill: fill in the job application open in the application browser
+    remember_requested = Signal()  # Autofill's menu: remember the answers the user filled in themselves
+    apply_browser_requested = Signal()  # Autofill's menu: open the application browser
+    apply_profile_requested = Signal()  # Autofill's menu: Settings → Apply
     page_requested = Signal()
     dictate_requested = Signal()
     microphone_chosen = Signal(str)  # a microphone's name ("" = the Windows default)
@@ -283,6 +287,8 @@ class Composer(QFrame):
         self.hint = ElidedLabel()
         self.hint.setObjectName("Faint")
         bar.addWidget(self.hint, 1)  # takes the room up to the send button, shortened with "…" when narrow
+        self.apply_button = self._build_apply_button()
+        bar.addWidget(self.apply_button)
         self.agent_button = QToolButton()
         self.agent_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.agent_button.clicked.connect(lambda: self.agent_requested.emit(self.input.toPlainText().strip()))
@@ -298,6 +304,36 @@ class Composer(QFrame):
         layout.addLayout(bar)
         self.set_busy(False)
         self.set_dictation_state("idle")
+
+    def _build_apply_button(self) -> QToolButton:
+        """Autofill, small, next to Do it; its arrow has Remember my answers, the application browser and the profile."""
+        button = QToolButton()
+        set_glyph(button, "apply", "text_dim", 16)
+        button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        button.setToolTip(plain_tooltip(
+            "Autofill: fill in the job application open in the application browser from your profile (Settings → "
+            "Apply). You check every value first, and it never submits.\nThe arrow: Remember my answers, the "
+            "application browser and your profile."
+        ))
+        button.setAccessibleName("Autofill a job application")
+        button.clicked.connect(self.apply_requested)
+        menu = QMenu(button)
+        for text, signal in (
+            ("Autofill this application", self.apply_requested),
+            ("Remember my answers", self.remember_requested),
+            (None, None),
+            ("Open the application browser", self.apply_browser_requested),
+            ("Applicant profile…", self.apply_profile_requested),
+        ):
+            if text is None:
+                menu.addSeparator()
+                continue
+            action = QAction(text, menu)
+            action.triggered.connect(signal)
+            menu.addAction(action)
+        button.setMenu(menu)
+        self.apply_menu = menu
+        return button
 
     # ---- captures ----------------------------------------------------------------------------------------
 

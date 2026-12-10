@@ -34,6 +34,8 @@ from PySide6.QtWidgets import (
 )
 
 from sidelight import privacy
+from sidelight.apply.browser import browser_dir
+from sidelight.apply.profile import Profile, load_profile, profile_path
 from sidelight.chat.history import history_dir
 from sidelight.config import (
     DEFAULT_SYSTEM_PROMPT,
@@ -59,6 +61,7 @@ from sidelight.ui.async_call import run_async
 from sidelight.ui.composer import LevelMeter
 from sidelight.ui.environments_editor import EnvironmentsEditor
 from sidelight.ui.panel import screen_id, screen_label, screens_left_to_right
+from sidelight.ui.profile_editor import ProfileEditor
 from sidelight.ui.theme import THEME_CHOICES
 from sidelight.voice.audio import Recorder, default_microphone, meter_level, microphones
 from sidelight.voice.whisper import LANGUAGES as WHISPER_LANGUAGES
@@ -141,12 +144,16 @@ def _spin(value: int, lo: int, hi: int, step: int = 1, suffix: str = "") -> QSpi
 
 class SettingsDialog(QDialog):
     history_erase_requested = Signal()  # Privacy → Delete my history (the app clears the chat, conversations and logs)
+    apply_browser_requested = Signal()  # Apply → Open application browser
 
-    def __init__(self, settings: Settings, secrets: SecretStore, parent: QWidget | None = None) -> None:
+    def __init__(
+        self, settings: Settings, secrets: SecretStore, parent: QWidget | None = None, *, profile: Profile | None = None
+    ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Sidelight settings")
         self.setMinimumWidth(720)
         self._settings = copy.deepcopy(settings)
+        self._profile = copy.deepcopy(profile) if profile is not None else load_profile()
         self._secrets = secrets
         self._pending_keys: dict[str, str | None] = {}
         self._current_pid: str | None = None
@@ -160,6 +167,9 @@ class SettingsDialog(QDialog):
         tabs.addTab(self._build_agent_tab(), "Do it")
         self.environments = EnvironmentsEditor(self._settings.environments, self._settings.environment, secrets)
         tabs.addTab(self.environments, "Environments")
+        self.apply_editor = ProfileEditor(self._profile)
+        self.apply_editor.browser_requested.connect(self.apply_browser_requested)
+        tabs.addTab(self.apply_editor, "Apply")
         tabs.addTab(self._build_hotkey_tab(), "Hotkeys")
         tabs.addTab(self._build_prompt_tab(), "Instructions")
         tabs.addTab(self._build_privacy_tab(), "Privacy")
@@ -172,6 +182,10 @@ class SettingsDialog(QDialog):
 
     def result_settings(self) -> Settings:
         return self._settings
+
+    def result_profile(self) -> Profile:
+        """The applicant profile as edited in Apply (as it was, unless the dialog was saved)."""
+        return self._profile
 
     def show_tab(self, name: str) -> None:
         """Switch to the tab called ``name`` (e.g. "Voice")."""
@@ -684,6 +698,8 @@ class SettingsDialog(QDialog):
         self.chats_label = row("Chat history")
         self.conversations_label = row("Copilot runtime")
         row("Settings", f"{settings_path()}, with the values of your environments that aren't secret.")
+        row("Applicant profile", f"{profile_path()}: what Autofill fills applications in from, and the answers it learned.")
+        row("Application browser", f"{browser_dir()}: the browser profile Autofill works in (your sign-ins to job sites).")
         row("Keys and secrets", f"{KEY_STORE[0].upper()}{KEY_STORE[1:]}, never in a file.")
         self.logs_label = row("Logs")
         row("Speech models", "Downloaded once from Hugging Face to its cache in your user folder; nothing of yours is in them.")
@@ -851,6 +867,11 @@ class SettingsDialog(QDialog):
             self.show_tab("Environments")
             QMessageBox.warning(self, "Environments", problem)
             return
+        problem = self.apply_editor.problem()
+        if problem:
+            self.show_tab("Apply")
+            QMessageBox.warning(self, "Apply", problem)
+            return
         for pid, key in self._pending_keys.items():
             try:
                 self._secrets.set(pid, key)
@@ -867,6 +888,7 @@ class SettingsDialog(QDialog):
             QMessageBox.warning(self, "Could not save a secret", f"{KEY_STORE[0].upper()}{KEY_STORE[1:]} said: {exc}")
             return
 
+        self._profile = self.apply_editor.result()
         s = self._settings
         s.environments, s.environment = environments, active
         for action, text in hotkeys.items():

@@ -494,6 +494,10 @@ class SidelightPanel(QWidget):
     page_requested = Signal()
     fill_requested = Signal()
     agent_requested = Signal(str)  # Do it, with the typed task
+    apply_requested = Signal()  # Autofill the job application in the application browser
+    remember_requested = Signal()  # remember the answers the user filled in on it themselves
+    apply_browser_requested = Signal()
+    apply_profile_requested = Signal()
     dictate_requested = Signal()
     microphone_chosen = Signal(str)
     voice_settings_requested = Signal()
@@ -556,6 +560,10 @@ class SidelightPanel(QWidget):
         self.composer.page_requested.connect(self.page_requested)
         self.composer.fill_requested.connect(self.fill_requested)
         self.composer.agent_requested.connect(self.agent_requested)
+        self.composer.apply_requested.connect(self.apply_requested)
+        self.composer.remember_requested.connect(self.remember_requested)
+        self.composer.apply_browser_requested.connect(self.apply_browser_requested)
+        self.composer.apply_profile_requested.connect(self.apply_profile_requested)
         self.composer.dictate_requested.connect(self.dictate_requested)
         self.composer.microphone_chosen.connect(self.microphone_chosen)
         self.composer.voice_settings_requested.connect(self.voice_settings_requested)
