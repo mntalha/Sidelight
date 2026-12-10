@@ -22,6 +22,7 @@ dependencies = [
   "faster-whisper>=1.1",
   "sounddevice>=0.5",
   "filelock>=4.2.1",  # pulled in by faster-whisper (huggingface_hub); 4.2.0 has known vulnerabilities
+  "websocket-client>=1.8",  # Apply: talking to the application browser (Chrome DevTools Protocol)
 ]
 
 [project.optional-dependencies]

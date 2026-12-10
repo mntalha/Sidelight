@@ -1,0 +1,310 @@
+"""Under a Sidelight message in the chat: Apply's questions to the user, each answered with its buttons.
+
+- :class:`ReviewCard`: what Sidelight would put into each field of an application. Nothing is filled until the
+  user clicks Fill (and a field they untick is left as it is).
+- :class:`BrowserCard`: the application browser isn't open; open it?
+- :class:`RememberCard`: after a fill, remember the answers the user filled in themselves, so they're filled in for
+  them next time. Sidelight shows what it found first, and keeps only what the user leaves ticked.
+
+Labels, options and values come from the web page: they're always shown as plain text.
+"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+
+from sidelight.apply.assistant import Review
+from sidelight.apply.mapping import DRAFT, FILE_SOURCE, KEEP, SAVED, Proposal
+from sidelight.apply.profile import SavedAnswer
+from sidelight.ui.icons import set_glyph
+from sidelight.ui.text import plain_tooltip
+
+SHOWN_CHARS = 160  # a longer value shows its start; the tooltip has all of it
+
+
+def _label(object_name: str = "", *, bold: bool = False) -> QLabel:
+    label = QLabel()
+    label.setTextFormat(Qt.TextFormat.PlainText)  # from the web page: never markup
+    label.setWordWrap(True)
+    if object_name:
+        label.setObjectName(object_name)
+    if bold:
+        font = QFont(label.font())
+        font.setBold(True)
+        label.setFont(font)
+    return label
+
+
+def _button(text: str, *, default: bool = False) -> QPushButton:
+    button = QPushButton(text)
+    button.setAutoDefault(False)
+    if default:
+        button.setDefault(True)  # the accent button, drawn bold: sized bold too, or its text is cut off
+        font = QFont(button.font())
+        font.setWeight(QFont.Weight.DemiBold)
+        button.setFont(font)
+    return button
+
+
+def _short(text: str) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= SHOWN_CHARS else text[: SHOWN_CHARS - 1] + "…"
+
+
+def proposal_text(proposal: Proposal) -> str:
+    """What the review shows for a field: the value and where it comes from, or why the user fills it in."""
+    value = _short(proposal.shown)
+    if proposal.source == FILE_SOURCE:
+        return f"{value} ({proposal.reason or 'your file'})"
+    if proposal.source == DRAFT:
+        return f"{value} · draft – check it"
+    if proposal.source == SAVED:
+        return f"{value} · from your saved answers"
+    if proposal.source == KEEP:
+        return f"Already filled in: {value}"
+    if proposal.fillable:
+        return value
+    return "You fill this" + (f" ({proposal.reason})" if proposal.reason else "")
+
+
+class _Card(QFrame):
+    """A titled card with a row of buttons; once answered, the buttons go and a line says what happened."""
+
+    def __init__(self, glyph: str, title: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("AskCard")
+        self.state = "open"  # open | busy | closed
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 8, 10, 10)
+        layout.setSpacing(6)
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        icon = QLabel()
+        set_glyph(icon, glyph, "accent", 16)
+        top.addWidget(icon, 0, Qt.AlignmentFlag.AlignTop)
+        self.title = _label(bold=True)
+        self.title.setText(title)
+        top.addWidget(self.title, 1)
+        layout.addLayout(top)
+        self.body = QVBoxLayout()
+        self.body.setSpacing(6)
+        layout.addLayout(self.body)
+        self.buttons = QHBoxLayout()
+        self.buttons.setSpacing(6)
+        layout.addLayout(self.buttons)
+        self.status = _label("Faint")
+        self.status.hide()
+        layout.addWidget(self.status)
+
+    @property
+    def is_open(self) -> bool:
+        return self.state == "open"
+
+    def _add_buttons(self, *buttons: QPushButton) -> None:
+        for button in buttons:
+            self.buttons.addWidget(button)
+        self.buttons.addStretch(1)
+
+    def _all_buttons(self) -> list[QPushButton]:
+        return [self.buttons.itemAt(i).widget() for i in range(self.buttons.count()) if self.buttons.itemAt(i).widget()]
+
+    def busy(self, text: str) -> None:
+        """Working on the answer: the buttons wait, ``text`` says what's going on."""
+        self.state = "busy"
+        for button in self._all_buttons():
+            button.setEnabled(False)
+        self.status.setText(text)
+        self.status.show()
+
+    def reopen(self, text: str = "") -> None:
+        """It can be answered again (``text`` says why)."""
+        self.state = "open"
+        for button in self._all_buttons():
+            button.setEnabled(True)
+        self.status.setText(text)
+        self.status.setVisible(bool(text))
+
+    def resolve(self, text: str) -> None:
+        """Answered for good (or no longer current): the buttons go, ``text`` says what happened."""
+        self.state = "closed"
+        for button in self._all_buttons():
+            button.hide()
+        self.status.setText(text)
+        self.status.setVisible(bool(text))
+
+
+class _Row(QWidget):
+    """A field (or a question) and its value, with a tick box when it can be left out."""
+
+    def __init__(self, name: str, value: str, *, tickable: bool, tip: str = "") -> None:
+        super().__init__()
+        self.tickable = tickable
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        self.check = QCheckBox()
+        self.check.setChecked(tickable)
+        self.check.setVisible(tickable)
+        self.check.setAccessibleName(f"Include {name}")
+        layout.addWidget(self.check, 0, Qt.AlignmentFlag.AlignTop)
+        if not tickable:
+            layout.addSpacing(self.check.sizeHint().width())
+        text = QVBoxLayout()
+        text.setSpacing(0)
+        self.name = _label()
+        self.name.setText(name)
+        self.value = _label("Dim")
+        self.value.setText(value)
+        if tip:
+            self.value.setToolTip(plain_tooltip(tip))
+        text.addWidget(self.name)
+        text.addWidget(self.value)
+        layout.addLayout(text, 1)
+
+
+class ReviewCard(_Card):
+    """``fill_clicked(ids)``: fill in these fields (the ticked ones). ``cancelled()``: leave the page as it is."""
+
+    fill_clicked = Signal(list)
+    cancelled = Signal()
+
+    def __init__(self, review: Review, parent: QWidget | None = None) -> None:
+        super().__init__("apply", "Fill in this application?", parent)
+        self.review = review
+        form = review.form
+        where = _label("Dim")
+        where.setText(" · ".join(part for part in (form.title.strip(), form.domain) if part) or form.url)
+        self.body.addWidget(where)
+        self.rows: dict[str, _Row] = {}
+        for proposal in review.proposals:
+            tip = proposal.shown if proposal.fillable and len(proposal.shown) > SHOWN_CHARS else proposal.reason
+            row = _Row(proposal.field.shown_label, proposal_text(proposal), tickable=proposal.fillable, tip=tip)
+            self.rows[proposal.field.id] = row
+            self.body.addWidget(row)
+        count = sum(1 for p in review.proposals if p.fillable)
+        note = (
+            "Sidelight fills these in on the page in the application browser"
+            + (" and attaches your CV" if any(p.source == FILE_SOURCE for p in review.proposals) else "")
+            + ". It never submits: check the page, then submit it yourself."
+        )
+        if review.model_label:
+            note += f" Drafts were written by {review.model_label}: read them first."
+        if review.note:
+            note += f" {review.note}"
+        self.note = _label("Faint")
+        self.note.setText(note)
+        self.body.addWidget(self.note)
+        self.fill_button = _button(f"Fill {count} field{'s' if count != 1 else ''}", default=True)
+        self.fill_button.setEnabled(count > 0)
+        self.fill_button.clicked.connect(lambda: self.is_open and self.fill_clicked.emit(self.selected()))
+        self.cancel_button = _button("Cancel")
+        self.cancel_button.clicked.connect(lambda: self.is_open and self.cancelled.emit())
+        self._add_buttons(self.fill_button, self.cancel_button)
+        for row in self.rows.values():
+            row.check.toggled.connect(self._count)
+
+    def selected(self) -> list[str]:
+        return [field_id for field_id, row in self.rows.items() if row.tickable and row.check.isChecked()]
+
+    def _count(self) -> None:
+        count = len(self.selected())
+        self.fill_button.setText(f"Fill {count} field{'s' if count != 1 else ''}")
+        self.fill_button.setEnabled(count > 0 and self.is_open)
+
+    def busy(self, text: str) -> None:
+        super().busy(text)
+        for row in self.rows.values():
+            row.check.setEnabled(False)
+
+    def resolve(self, text: str) -> None:
+        super().resolve(text)
+        for row in self.rows.values():
+            row.check.setEnabled(False)
+
+
+class BrowserCard(_Card):
+    """``open_clicked()``: start the application browser. ``cancelled()``: not now."""
+
+    open_clicked = Signal()
+    cancelled = Signal()
+
+    def __init__(self, reason: str, parent: QWidget | None = None) -> None:
+        super().__init__("globe", "Open the application browser?", parent)
+        text = _label("Dim")
+        text.setText(
+            f"{reason} It keeps your everyday browser as it is. Sign in to job sites there once, open the job "
+            "application, then click Autofill again."
+        )
+        self.body.addWidget(text)
+        self.open_button = _button("Open the application browser", default=True)
+        self.open_button.clicked.connect(lambda: self.is_open and self.open_clicked.emit())
+        self.no_button = _button("Not now")
+        self.no_button.clicked.connect(lambda: self.is_open and self.cancelled.emit())
+        self._add_buttons(self.open_button, self.no_button)
+
+
+class RememberCard(_Card):
+    """``check_clicked()``: read the user's own answers from the page. Then ``remember_clicked(answers)``: keep these
+    (:class:`sidelight.apply.profile.SavedAnswer`); ``declined()``: not now."""
+
+    check_clicked = Signal()
+    remember_clicked = Signal(list)
+    declined = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__("history", "Remember your answers?", parent)
+        self.answers: list[SavedAnswer] = []
+        self.rows: list[_Row] = []
+        self.intro = _label("Dim")
+        self.intro.setText(
+            "Fill in what's left on the page yourself. Then Sidelight can remember your answers, and fills them in for "
+            "you the next time a form asks the same."
+        )
+        self.body.addWidget(self.intro)
+        self.check_button = _button("Remember my answers", default=True)
+        self.check_button.clicked.connect(lambda: self.is_open and self.check_clicked.emit())
+        self.yes_button = _button("Yes, remember them", default=True)
+        self.yes_button.clicked.connect(self._remember)
+        self.yes_button.hide()
+        self.no_button = _button("Not now")
+        self.no_button.clicked.connect(lambda: self.is_open and self.declined.emit())
+        self._add_buttons(self.check_button, self.yes_button, self.no_button)
+
+    def show_answers(self, answers: list[SavedAnswer]) -> None:
+        """What the user filled in themselves: ask whether to remember it (each one can be unticked)."""
+        for row in self.rows:
+            row.setParent(None)
+            row.deleteLater()
+        self.answers, self.rows = list(answers), []
+        count = len(answers)
+        self.title.setText(f"You filled {count} field{'s' if count != 1 else ''} yourself. Remember them for next time?")
+        self.intro.setText(
+            "Sidelight fills them in when a form asks the same. Free text written for this company is kept for "
+            "reference only: Sidelight never fills it in as it is, and the model may draw on it for drafts."
+        )
+        for answer in answers:
+            value = _short(answer.answer) + (" · for reference only" if answer.reference_only else "")
+            row = _Row(answer.question, value, tickable=True, tip=answer.answer if len(answer.answer) > SHOWN_CHARS else "")
+            self.rows.append(row)
+            self.body.insertWidget(self.body.count(), row)
+        self.check_button.hide()
+        self.yes_button.show()
+        self.reopen()
+
+    def nothing(self, text: str) -> None:
+        """Nothing new to remember yet: it can be asked again later."""
+        self.check_button.show()
+        self.yes_button.hide()
+        self.reopen(text)
+
+    def _remember(self) -> None:
+        if self.is_open:
+            chosen = [a for a, row in zip(self.answers, self.rows, strict=True) if row.tickable and row.check.isChecked()]
+            self.remember_clicked.emit(chosen)
+
+    def resolve(self, text: str) -> None:
+        super().resolve(text)
+        for row in self.rows:
+            row.check.setEnabled(False)
