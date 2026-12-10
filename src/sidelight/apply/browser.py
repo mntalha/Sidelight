@@ -1,13 +1,16 @@
-"""The application browser: a Chrome (or, on Windows without Chrome, Microsoft Edge) of Sidelight's own, which it
-reads job applications in and fills them in through the Chrome DevTools Protocol.
+"""Where Autofill reads job applications and fills them in, through the Chrome DevTools Protocol: the tab the user is
+looking at in their own browser, through Sidelight's extension (:class:`ExtensionBrowser`), or the application
+browser, a Chrome (or, on Windows without Chrome, Microsoft Edge) of Sidelight's own (:class:`ApplicationBrowser`).
 
-It runs with its own profile folder (``apply-browser`` in Sidelight's settings folder), so the user's everyday
-browser is never touched (Chrome 136 and later refuse remote debugging of the default profile anyway). The user
-signs in to job sites there once. Its DevTools port is picked by Chrome (``--remote-debugging-port=0``), listens on
-this computer only, and is found again from the ``DevToolsActivePort`` file Chrome writes into the profile folder,
-so a browser that's already running is used again rather than started twice.
+The application browser runs with its own profile folder (``apply-browser`` in Sidelight's settings folder), so the
+user's everyday browser is never touched (Chrome 136 and later refuse remote debugging of the default profile
+anyway). The user signs in to job sites there once. Its DevTools port is picked by Chrome
+(``--remote-debugging-port=0``), listens on this computer only, and is found again from the ``DevToolsActivePort``
+file Chrome writes into the profile folder, so a browser that's already running is used again rather than started
+twice.
 
-Every call here blocks: run them on a worker thread.
+Both are read and filled by the same code; the extension stands in for the browser-wide calls it makes. Every call
+here blocks: run them on a worker thread.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from sidelight.apply.bridge import ExtensionCDP, ExtensionLink
 from sidelight.apply.cdp import CDP, CDPError
 from sidelight.apply.form import Form, FormField
 from sidelight.apply.page_js import LIBRARY
@@ -45,6 +49,13 @@ EXTRACT_TIMEOUT_S = 120  # opening every picker to read its choices takes a mome
 PAGE_TEXT_CHARS = 20000
 FRAME_TEXT_CHARS = 20000
 WORLD = "sidelight-apply"
+NO_PAGE = "There's no web page open in the application browser. Open the job application there, then click Autofill."
+CLOSED = "The tab with the application was closed. Open it again, then click Autofill."
+NOT_OPEN = "The application browser isn't open."
+OFF_LIMITS = (
+    "Sidelight can't read that tab: the browser keeps extensions out of it (its own pages, the Chrome Web Store, other "
+    "extensions, and sites your organization blocks)."
+)
 Progress = Callable[[str], None]
 
 
@@ -172,8 +183,8 @@ def _frames_of(tree: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 class PageSession:
-    """A tab of the application browser, attached over a DevTools connection, with Sidelight's script in an
-    isolated world of each of its frames, cross-origin ones (a Greenhouse form on a company's career site) too."""
+    """A browser tab, attached over a DevTools connection (or the extension's), with Sidelight's script in an isolated
+    world of each of its frames, cross-origin ones (a Greenhouse form on a company's career site) too."""
 
     def __init__(self, cdp: CDP, target_id: str) -> None:
         self.cdp = cdp
@@ -181,7 +192,8 @@ class PageSession:
         try:
             self.session = cdp.send("Target.attachToTarget", {"targetId": target_id, "flatten": True})["sessionId"]
         except (CDPError, KeyError) as exc:
-            raise PageChanged("The tab with the application was closed. Open it again, then click Autofill.") from exc
+            off_limits = any(word in str(exc).lower() for word in ("cannot access", "cannot attach", "cannot be scripted"))
+            raise PageChanged(OFF_LIMITS if off_limits else CLOSED) from exc
         self.frames = self._frames()
 
     def _frames(self) -> list[Frame]:
@@ -289,17 +301,15 @@ def recent_targets(endpoint: str) -> list[str]:
         return []
 
 
-def choose_tab(cdp: CDP, recent: list[str] | None = None) -> dict[str, Any]:
-    """The tab the user is looking at in the application browser: the focused one, else a visible one, else the web
-    page used most recently (``recent``: tab ids, the latest first)."""
+def choose_tab(cdp: CDP, recent: list[str] | None = None, empty: str = NO_PAGE) -> dict[str, Any]:
+    """The tab the user is looking at: the focused one, else a visible one, else the web page used most recently
+    (``recent``: tab ids, the latest first). ``empty`` says why there's none."""
     infos = cdp.send("Target.getTargets").get("targetInfos") or []
     pages = [t for t in infos if t.get("type") == "page" and urlparse(str(t.get("url", ""))).scheme in ("http", "https", "file")]
     rank = {target: index for index, target in enumerate(recent or [])}
     pages.sort(key=lambda t: rank.get(str(t.get("targetId")), len(rank)))
     if not pages:
-        raise NoApplicationPage(
-            "There's no web page open in the application browser. Open the job application there, then click Autofill."
-        )
+        raise NoApplicationPage(empty)
     if len(pages) == 1:
         return pages[0]
     best, best_score = pages[0], -1
@@ -330,6 +340,9 @@ def choose_tab(cdp: CDP, recent: list[str] | None = None) -> dict[str, Any]:
 class ApplicationBrowser:
     """The dedicated browser Apply works in (see the module's description)."""
 
+    label = "the application browser"  # where the application is, as the chat says it
+    no_page = NO_PAGE
+
     def __init__(self, profile_dir: Path | None = None, executable: Path | str | None = None, *, headless: bool = False) -> None:
         self._profile_dir = Path(profile_dir) if profile_dir is not None else None
         self.executable = Path(executable) if executable else None
@@ -350,10 +363,7 @@ class ApplicationBrowser:
     def _running(self) -> str:
         endpoint = self.endpoint()
         if not endpoint:
-            raise BrowserNotRunning(
-                "The application browser isn't open. Sidelight fills in applications in a Chrome window of its own, "
-                "where you sign in to job sites once."
-            )
+            raise BrowserNotRunning(NOT_OPEN)
         return endpoint
 
     @staticmethod
@@ -362,6 +372,11 @@ class ApplicationBrowser:
             return CDP(endpoint)
         except CDPError as exc:
             raise BrowserError(f"Couldn't reach the application browser: {exc}") from exc
+
+    def _session(self) -> tuple[CDP, list[str]]:
+        """A DevTools connection, and the ids of the browser's tabs, the one used most recently first."""
+        endpoint = self._running()
+        return self._connect(endpoint), recent_targets(endpoint)
 
     def open(self, url: str = "") -> str:
         """Start the application browser (or bring the one running forward, with ``url`` in a new tab if given);
@@ -439,9 +454,9 @@ class ApplicationBrowser:
         self, *, read_options: bool = True, cancel: threading.Event | None = None, progress: Progress | None = None
     ) -> Form:
         """The fields of the application in the tab the user is looking at, with the page's text (secrets hidden)."""
-        endpoint = self._running()
-        with self._connect(endpoint) as cdp:
-            tab = choose_tab(cdp, recent_targets(endpoint))
+        cdp, recent = self._session()
+        with cdp:
+            tab = choose_tab(cdp, recent, self.no_page)
             if progress is not None:
                 progress("Reading the application form…")
             page = PageSession(cdp, tab["targetId"])
@@ -503,3 +518,38 @@ class ApplicationBrowser:
         with self.connect() as cdp:
             page = self.open_page(form, cdp)
             return fill_form(page, form, proposals, cancel=cancel, progress=progress)
+
+
+class ExtensionBrowser(ApplicationBrowser):
+    """The tab the user is looking at in their own browser (Chrome, Edge, Brave…), reached through Sidelight's
+    extension (:mod:`sidelight.apply.bridge`). It's read and filled like a tab of the application browser; it never
+    opens a window."""
+
+    def __init__(self, link: ExtensionLink) -> None:
+        super().__init__()
+        self.link = link
+        self.label = f"your {link.browser or 'browser'} tab"
+        self.no_page = (
+            f"The tab in front in {link.browser or 'your browser'} isn't a web page. Open the job application there, "
+            "then click Autofill."
+        )
+
+    def endpoint(self) -> str | None:
+        return None
+
+    def connect(self) -> ExtensionCDP:
+        if self.link.closed:
+            raise BrowserNotRunning(
+                f"Sidelight lost touch with its extension in {self.link.browser or 'your browser'}. Is the browser "
+                "still open? Click Autofill again."
+            )
+        try:
+            return ExtensionCDP(self.link)
+        except CDPError as exc:
+            raise BrowserNotRunning(str(exc)) from exc
+
+    def _session(self) -> tuple[ExtensionCDP, list[str]]:
+        return self.connect(), []
+
+    def open(self, url: str = "") -> str:
+        raise BrowserError("Sidelight doesn't open windows in your browser.")

@@ -1,17 +1,21 @@
-"""Filling an application page with the proposals the user approved, through the application browser.
+"""Filling an application page with the proposals the user approved, in the user's tab (through Sidelight's
+extension) or the application browser.
 
 Text boxes get their value through the native setter with input and change events (what React-style pages
 notice), native selects the option, radio buttons and checkboxes a click when their state must change, pickers
 (ARIA comboboxes) the option's text typed in and the matching option picked, and file inputs the CV
-(``DOM.setFileInputFiles``). Every field is read back to check it took; what Sidelight filled is outlined on the
+(``DOM.setFileInputFiles``; when the browser won't hand the page a file from disk, as it may through Sidelight's
+extension, its bytes go in through a ``DataTransfer``). Every field is read back to check it took; what Sidelight filled is outlined on the
 page, and it scrolls to the first required field left for the user. It never submits, never clicks a button and
 never navigates: while it fills, a guard on the page cancels submitting and clicks on submit-like buttons.
 """
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import logging
+import mimetypes
 import threading
 import time
 from collections.abc import Callable
@@ -29,6 +33,8 @@ GUARD_MS = 45000  # the guard switches itself off after this long, should Sideli
 OPTION_WAIT_S = 4.0  # how long a picker may take to show the option typed into it
 OPTION_POLL_S = 0.15
 FILE_SETTLE_S = 0.4
+FILE_CHUNK = 384 * 1024  # bytes per call when a file goes in as its bytes: well under the 1 MB a browser takes at once
+MAX_FILE_BYTES = 20 * 1024 * 1024
 FILLED, DRAFTED, ATTACHED, UNCHANGED, FAILED, NEEDED = "filled", "drafted", "attached", "unchanged", "failed", "needed"
 DONE = frozenset({FILLED, DRAFTED, ATTACHED, UNCHANGED})
 
@@ -118,7 +124,13 @@ class _Filler:
         if not path.is_file():
             return False, f"{path.name} isn't there anymore"
         object_id = self.page.element(frame, f.id)
-        self.page.cdp.send("DOM.setFileInputFiles", {"files": [str(path)], "objectId": object_id}, session=frame.session)
+        try:
+            self.page.cdp.send("DOM.setFileInputFiles", {"files": [str(path)], "objectId": object_id}, session=frame.session)
+        except CDPError as exc:
+            log.info("The browser didn't take the file from disk (%s): sending its bytes", exc)
+            ok, why = self.file_bytes(frame, f, path)
+            if not ok:
+                return False, why
         time.sleep(FILE_SETTLE_S)
         info = self.page.call(frame, "fileInfo", f.id) or {}
         if path.name in (info.get("names") or []):
@@ -127,6 +139,19 @@ class _Filler:
         if not info.get("exists") and self.page.call(frame, "pageShows", path.name):
             return True, ""
         return False, "the page didn't take the file"
+
+    def file_bytes(self, frame: Frame, f: FormField, path: Path) -> tuple[bool, str]:
+        """Put the file at ``path`` into the file input of ``f`` as its bytes."""
+        size = path.stat().st_size
+        if size > MAX_FILE_BYTES:
+            return False, f"{path.name} is too large to attach ({size / 2**20:.0f} MB)"
+        data = path.read_bytes()
+        for index, start in enumerate(range(0, len(data), FILE_CHUNK)):
+            chunk = base64.b64encode(data[start : start + FILE_CHUNK]).decode("ascii")
+            self.page.call(frame, "fileChunk", f.id, index, chunk)
+        kind = mimetypes.guess_type(path.name)[0] or ""
+        result = self.page.call(frame, "fileSet", f.id, path.name, kind) or {}
+        return bool(result.get("ok")), "" if result.get("ok") else "the page didn't take the file"
 
     def one(self, frame: Frame, proposal: Proposal) -> tuple[bool, str]:
         f, value = proposal.field, proposal.value

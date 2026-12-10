@@ -36,6 +36,9 @@ from sidelight.actions.locate import LocateResult, Locator
 from sidelight.actions.snippets import request_body
 from sidelight.apply.answers import merge_saved_answers, new_answers
 from sidelight.apply.assistant import ApplyAssistant, Review
+from sidelight.apply.bridge import BridgeServer
+from sidelight.apply.browser import NOT_OPEN
+from sidelight.apply.extension import HostSetup, bundled_manifest
 from sidelight.apply.fill_page import ATTACHED, DRAFTED, FAILED, FILLED, NEEDED, UNCHANGED, FillReport
 from sidelight.apply.profile import SavedAnswer, load_profile, save_profile
 from sidelight.capture.field_pick import FieldPicker, PickTarget
@@ -68,7 +71,7 @@ from sidelight.platform.input import click_at, copy_text
 from sidelight.redact import HIDDEN_PROMPT, LogFilter, redact, redactor
 from sidelight.single_instance import BUSY, HANDING_OVER, HANDOVER, OTHER, QUIT, SHOW, SingleInstance, send
 from sidelight.ui.agent_overlay import AgentOverlay, TaskBox
-from sidelight.ui.apply_card import BrowserCard, RememberCard, ReviewCard
+from sidelight.ui.apply_card import BrowserCard, ExtensionCard, RememberCard, ReviewCard
 from sidelight.ui.ask_card import AskCard
 from sidelight.ui.async_call import run_async
 from sidelight.ui.capture_shield import HIDE_DELAY_MS, shield
@@ -177,6 +180,7 @@ class SidelightApp(QObject):
         enable_tray: bool = True,
         persist: bool = True,
         discover_copilot: bool = False,
+        enable_bridge: bool = False,
     ) -> None:
         super().__init__()
         self.settings = settings
@@ -242,10 +246,13 @@ class SidelightApp(QObject):
         self.commands = CommandRunner(self)  # Run on a command in a reply, once the user allows it
         self._run_card: RunCard | None = None  # the command waiting for the user's Run, or running
         self.profile = load_profile()  # the applicant profile Autofill fills job applications from
-        self.apply = ApplyAssistant(parent=self)
+        # Where Sidelight's browser extension connects (Autofill in the user's own tab), while it's set up.
+        self.bridge = BridgeServer() if enable_bridge else None
+        self.apply = ApplyAssistant(parent=self, bridge=self.bridge)
         self._review_card: ReviewCard | None = None  # what Autofill would fill in, until the user answers
         self._remember_card: RememberCard | None = None  # remember the answers the user filled in themselves?
-        self._browser_card: BrowserCard | None = None  # open the application browser?
+        self._browser_card: BrowserCard | None = None  # set Autofill up in the browser, or open the application browser?
+        self._extension_card: ExtensionCard | None = None  # how to load the extension, until it connects
         self._last_app_window = 0  # the app window the user was in last (not Sidelight's)
         self._tidied = False  # tidy_up() has run
         self._front_watch = QTimer(self)
@@ -281,6 +288,7 @@ class SidelightApp(QObject):
         p.apply_requested.connect(self.autofill)
         p.remember_requested.connect(self.remember_answers)
         p.apply_browser_requested.connect(self.open_apply_browser)
+        p.apply_extension_requested.connect(self.setup_extension)
         p.apply_profile_requested.connect(lambda: self.open_settings(tab="Apply"))
         self.apply.progress.connect(lambda text: self.panel.show_status(text, timeout_ms=60000))
         self.apply.proposed.connect(self._on_apply_proposed)
@@ -288,6 +296,8 @@ class SidelightApp(QObject):
         self.apply.recalled.connect(self._on_answers_recalled)
         self.apply.failed.connect(self._on_apply_failed)
         self.apply.browser_opened.connect(self._on_apply_browser_opened)
+        self.apply.extension_changed.connect(self._on_extension_changed)
+        self.apply.autofill_requested.connect(self._autofill_from_browser)
         self.stop_key.hotkeys.activated.connect(
             lambda _action: self.agent.stop("You pressed Esc"), Qt.ConnectionType.QueuedConnection
         )
@@ -357,6 +367,8 @@ class SidelightApp(QObject):
             self._front_watch.start()
         self._tell_missing_permissions()
         self._tidy_history()
+        if self.bridge is not None:
+            run_async(lambda: HostSetup().refresh(), self._on_extension_refreshed, self)
         copilot = self.settings.providers.get(COPILOT)
         if copilot is not None and (self.settings.provider == COPILOT or not copilot.models):
             self.load_copilot_models()  # first run: detect Copilot; otherwise warm up the runtime in the background
@@ -373,6 +385,8 @@ class SidelightApp(QObject):
         self.agent.stop("Sidelight closed")  # first: nothing more is clicked or typed
         self.commands.stop()  # a command still running ends, with everything it started
         self.apply.cancel()  # a fill stops before its next field
+        if self.bridge is not None:
+            self.bridge.stop()  # the extension lets go of every tab
         self.stop_key.stop()
         self._front_watch.stop()
         self.agent_overlay.close()
@@ -2245,8 +2259,9 @@ class SidelightApp(QObject):
     # ---- applying for jobs (Autofill) ----------------------------------------------------------------------------
 
     def autofill(self) -> None:
-        """Autofill: read the job application open in the application browser, propose a value for each field and
-        show them in the chat. Nothing is filled in until the user clicks Fill there."""
+        """Autofill: read the job application in the tab the user is looking at (through Sidelight's extension) or in
+        the application browser, propose a value for each field and show them in the chat. Nothing is filled in until
+        the user clicks Fill there."""
         if self.apply.busy:
             self.panel.show_status("Sidelight is still busy with the application. One moment…")
             return
@@ -2267,10 +2282,11 @@ class SidelightApp(QObject):
             else:
                 factory = lambda: create_provider(pid, provider_settings, self.secrets)  # noqa: E731
         self._close_apply_cards()
+        where = self.apply.source().label
         self.apply.start(self.profile, provider_factory=factory, model=model, model_label=label or "the model",
                          model_problem=problem)
         self.panel.handle.set_busy(True)
-        self.panel.show_status("Reading the application in the application browser…", timeout_ms=60000)
+        self.panel.show_status(f"Reading the application in {where}…", timeout_ms=60000)
 
     def _apply_message(self, author: str, text: str, card: QWidget) -> MessageWidget:
         message = MessageWidget("assistant", author)
@@ -2333,11 +2349,12 @@ class SidelightApp(QObject):
         drafts, failed, needed = report.having(DRAFTED), report.having(FAILED), report.having(NEEDED)
         count = f"{len(done)} field{'s' if len(done) != 1 else ''}"
         card = self._review_card
+        where = self.apply.review.where if self.apply.review is not None else "the application browser"
         if card is not None and isValid(card):
-            card.resolve(f"Filled in {count}. Check the page in the application browser, then submit it yourself.")
+            card.resolve(f"Filled in {count}. Check the page in {where}, then submit it yourself.")
         self._review_card = None
         body = (
-            f"**Filled in {count}** in the application browser"
+            f"**Filled in {count}** in {where}"
             + (f", {len(drafts)} of them with drafts: read them before you submit" if drafts else "")
             + ". Sidelight didn't submit anything: check the page, then submit it yourself."
         )
@@ -2442,20 +2459,149 @@ class SidelightApp(QObject):
         self.panel.show_status(message, error=True, timeout_ms=12000)
 
     def _offer_browser(self, reason: str) -> None:
+        """Autofill has no browser to work in: offer to set it up in the user's own browser, or to open the application
+        browser. Never a window the user didn't ask for."""
         if self._browser_card is not None and isValid(self._browser_card) and self._browser_card.state != "closed":
             self._browser_card.resolve("")
-        card = BrowserCard(reason)
+        set_up = self.bridge is not None and self.bridge.running
+        card = BrowserCard("" if reason == NOT_OPEN else reason, set_up=set_up)
+        card.setup_clicked.connect(lambda c=card: self._setup_from(c))
         card.open_clicked.connect(lambda c=card: self._open_browser_from(c))
         card.cancelled.connect(lambda c=card: c.resolve("Not now."))
         self._browser_card = card
         self._apply_message(
-            "Sidelight · autofill", "Autofill fills in job applications in Sidelight's own application browser.", card
+            "Sidelight · autofill",
+            "Autofill fills in the job application in the tab you're looking at in your browser, through Sidelight's "
+            "extension, or in Sidelight's own application browser.",
+            card,
         )
-        self.panel.show_status("Open the application browser first.", timeout_ms=10000)
+        self.panel.show_status("Choose where Autofill works first.", timeout_ms=10000)
 
     def _open_browser_from(self, card: BrowserCard) -> None:
         card.busy("Opening the application browser…")
         self.open_apply_browser()
+
+    def _setup_from(self, card: BrowserCard) -> None:
+        card.resolve("Setting Autofill up in your browser: see below.")
+        if card is self._browser_card:
+            self._browser_card = None
+        self.setup_extension()
+
+    # ---- Autofill in the user's own browser (Sidelight's extension) ----------------------------------------------
+
+    def setup_extension(self, *, in_chat: bool = True) -> None:
+        """Set Autofill up in the user's own browser: Sidelight's extension into the settings folder, and the native
+        messaging host it reaches Sidelight through for each Chromium browser; then say how to load the extension
+        (Sidelight can't open chrome://extensions itself)."""
+        setup = HostSetup()
+        try:
+            browsers = setup.install()
+        except OSError as exc:
+            log.warning("Couldn't set Autofill up in the browser: %s", exc)
+            self.panel.show_status(f"Couldn't set Autofill up in your browser: {exc}", error=True, timeout_ms=12000)
+            return
+        self._start_bridge()
+        missing = "" if browsers else (
+            "Sidelight didn't find Chrome, Edge, Brave, Chromium or Arc on this computer. Install one and open it once, "
+            "then set Autofill up again."
+        )
+        self._update_extension_status(missing)
+        link = self.bridge.best() if self.bridge is not None else None
+        if not in_chat:
+            if missing:
+                self.panel.show_status(missing, error=True, timeout_ms=12000)
+            return
+        if link is not None:
+            self.panel.show_status(
+                f"Autofill works in {link.browser or 'your browser'} already: Sidelight's extension is connected.",
+                timeout_ms=10000,
+            )
+            return
+        old = self._extension_card
+        if old is not None and isValid(old) and old.state != "closed":
+            old.resolve("")
+        card = ExtensionCard(str(setup.extension_dir), browsers)
+        card.show_clicked.connect(lambda: privacy.reveal(setup.extension_dir))
+        card.closed_clicked.connect(lambda c=card: c.resolve("The steps are in Settings → Apply too."))
+        self._extension_card = card
+        self._apply_message(
+            "Sidelight · autofill",
+            "Sidelight has set up its side. Now load Sidelight's extension in your browser, once: it lets Autofill read "
+            "and fill in the tab you're looking at, and talks only to Sidelight on this computer.",
+            card,
+        )
+        self.panel.chat.scroll_to_bottom()
+
+    def remove_extension(self) -> None:
+        """Take Autofill in the user's browser away: the host from every browser, the extension's folder; Sidelight
+        stops waiting for the extension."""
+        try:
+            HostSetup().uninstall()
+        except OSError as exc:
+            log.warning("Couldn't remove Autofill in the browser: %s", exc)
+            self.panel.show_status(f"Couldn't remove Autofill in your browser: {exc}", error=True, timeout_ms=12000)
+            self._update_extension_status()
+            return
+        if self.bridge is not None:
+            self.bridge.stop()
+        self._update_extension_status()
+        self.panel.show_status(
+            "Removed Autofill in your browser. Remove Sidelight's extension in chrome://extensions too.", timeout_ms=12000
+        )
+
+    def _start_bridge(self) -> None:
+        if self.bridge is None or self.bridge.running:
+            return
+        try:
+            self.bridge.start()
+        except OSError as exc:
+            log.warning("Couldn't wait for Sidelight's browser extension: %s", exc)
+
+    def _on_extension_refreshed(self, installed: object, error: BaseException | None) -> None:
+        """At start: Sidelight's side of Autofill in the browser was set up again, when it's set up."""
+        if error is not None:
+            log.warning("Couldn't refresh Autofill in the browser: %s", error)
+        if installed and not self._tidied:
+            self._start_bridge()
+
+    def _extension_state(self) -> tuple[str, str]:
+        link = self.bridge.best() if self.bridge is not None else None
+        if link is not None:
+            text = f"Connected: Sidelight's extension in {link.browser or 'your browser'}."
+            if link.version and link.version != bundled_manifest().get("version"):
+                text += " Reload it in chrome://extensions to update it."
+            return "connected", text
+        if HostSetup().installed():
+            return "waiting", (
+                "Set up on this computer, waiting for the extension: load it in your browser once (below), and keep "
+                "the browser open."
+            )
+        return "off", "Not set up."
+
+    def _update_extension_status(self, problem: str = "") -> None:
+        """Settings → Apply says whether Autofill works in the user's browser (or, when it's not set up, ``problem``)."""
+        dialog = self._settings_dialog
+        if dialog is not None and isValid(dialog):
+            state, text = self._extension_state()
+            if problem and state == "off":
+                text = problem
+            dialog.apply_editor.set_extension_state(state, text, str(HostSetup().extension_dir))
+
+    def _on_extension_changed(self) -> None:
+        self._update_extension_status()
+        link = self.bridge.best() if self.bridge is not None else None
+        card = self._extension_card
+        if link is not None and card is not None and isValid(card) and card.state != "closed":
+            card.connected(link.browser)
+            self._extension_card = None
+            self.panel.show_status(f"Sidelight's extension is connected in {link.browser or 'your browser'}.")
+
+    def _autofill_from_browser(self) -> None:
+        """Sidelight's button in the browser's toolbar: Autofill that tab (the panel comes out for the review, leaving
+        the browser in front)."""
+        if self.panel.is_collapsed:
+            self.panel.expand(activate=False, focus_input=False)
+        self.autofill()
 
     def open_apply_browser(self) -> None:
         """Start the application browser (Autofill works in it), or bring it forward when it's open."""
@@ -2496,7 +2642,10 @@ class SidelightApp(QObject):
         dialog.finished.connect(lambda code: self._on_settings_closed(dialog, code))
         dialog.history_erase_requested.connect(self.delete_history)
         dialog.apply_browser_requested.connect(self.open_apply_browser)
+        dialog.extension_setup_requested.connect(lambda: self.setup_extension(in_chat=False))
+        dialog.extension_remove_requested.connect(self.remove_extension)
         self._settings_dialog = dialog
+        self._update_extension_status()
         attach_to(dialog, self.panel)  # owned by the panel, so it opens (and stays) in front of it
         screen = self.panel.current_screen() or QGuiApplication.primaryScreen()
         place_beside(dialog, self.panel.geometry_for(1.0), screen, self.panel.side)
@@ -2637,6 +2786,7 @@ def run(argv: list[str] | None = None) -> int:
         enable_hotkeys=not args.no_hotkeys,
         persist=not args.demo,
         discover_copilot=not args.demo,
+        enable_bridge=True,
     )
     instance.can_hand_over = controller.can_hand_over
     if BACKEND == "macos":

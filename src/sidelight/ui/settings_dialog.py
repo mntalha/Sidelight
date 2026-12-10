@@ -35,7 +35,9 @@ from PySide6.QtWidgets import (
 
 from sidelight import privacy
 from sidelight.apply.browser import browser_dir
+from sidelight.apply.extension import EXTENSION_FOLDER, HOST_FOLDER
 from sidelight.apply.profile import Profile, load_profile, profile_path
+from sidelight.apply.wire import BRIDGE_FILE
 from sidelight.chat.history import history_dir
 from sidelight.config import (
     DEFAULT_SYSTEM_PROMPT,
@@ -145,6 +147,8 @@ def _spin(value: int, lo: int, hi: int, step: int = 1, suffix: str = "") -> QSpi
 class SettingsDialog(QDialog):
     history_erase_requested = Signal()  # Privacy → Delete my history (the app clears the chat, conversations and logs)
     apply_browser_requested = Signal()  # Apply → Open application browser
+    extension_setup_requested = Signal()  # Apply → Use Autofill in my own browser
+    extension_remove_requested = Signal()  # Apply → Remove (Autofill in my own browser)
 
     def __init__(
         self, settings: Settings, secrets: SecretStore, parent: QWidget | None = None, *, profile: Profile | None = None
@@ -169,6 +173,8 @@ class SettingsDialog(QDialog):
         tabs.addTab(self.environments, "Environments")
         self.apply_editor = ProfileEditor(self._profile)
         self.apply_editor.browser_requested.connect(self.apply_browser_requested)
+        self.apply_editor.extension_setup_requested.connect(self.extension_setup_requested)
+        self.apply_editor.extension_remove_requested.connect(self.extension_remove_requested)
         tabs.addTab(self.apply_editor, "Apply")
         tabs.addTab(self._build_hotkey_tab(), "Hotkeys")
         tabs.addTab(self._build_prompt_tab(), "Instructions")
@@ -700,6 +706,12 @@ class SettingsDialog(QDialog):
         row("Settings", f"{settings_path()}, with the values of your environments that aren't secret.")
         row("Applicant profile", f"{profile_path()}: what Autofill fills applications in from, and the answers it learned.")
         row("Application browser", f"{browser_dir()}: the browser profile Autofill works in (your sign-ins to job sites).")
+        home = settings_path().parent
+        row(
+            "Browser extension",
+            f"{home / EXTENSION_FOLDER} and {home / HOST_FOLDER}: Sidelight's extension and the helper your browser "
+            f"starts for it, once you set Autofill up in your browser; {home / BRIDGE_FILE} while Sidelight runs.",
+        )
         row("Keys and secrets", f"{KEY_STORE[0].upper()}{KEY_STORE[1:]}, never in a file.")
         self.logs_label = row("Logs")
         row("Speech models", "Downloaded once from Hugging Face to its cache in your user folder; nothing of yours is in them.")

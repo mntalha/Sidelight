@@ -1,25 +1,36 @@
 """Apply against a real (headless) Chrome: a synthetic application shaped like Greenhouse's (labels, an upload
 behind an Attach button, a native select, ARIA comboboxes whose options only exist once opened, a radio group, a
-consent box, a submit button that would navigate), served on 127.0.0.1. Skipped when Chrome isn't installed."""
+consent box, a submit button that would navigate), served on 127.0.0.1. Skipped when Chrome isn't installed.
+
+The same application in the user's own browser, through Sidelight's extension and its native messaging host, runs in
+Chrome for Testing (branded Chrome doesn't load unpacked extensions from the command line): set
+SIDELIGHT_CHROME_FOR_TESTING to its executable. Skipped without it (CI doesn't download it), and on Windows, where
+browsers find native messaging hosts in the registry."""
 
 import functools
 import http.server
 import json
+import os
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
 from sidelight.apply.assistant import ApplyAssistant
-from sidelight.apply.browser import ApplicationBrowser, find_browser
+from sidelight.apply.bridge import BridgeServer
+from sidelight.apply.browser import ApplicationBrowser, devtools_endpoint, find_browser
 from sidelight.apply.cdp import CDP, CDPError
+from sidelight.apply.extension import EXTENSION_ID, HostSetup
 from sidelight.apply.mapping import DRAFT, SAVED
 from sidelight.apply.profile import Documents, Links, Profile, WorkAuthorization
 from sidelight.config import ProviderSettings
 from sidelight.llm.base import ChatProvider
 
 CHROME = find_browser()
-pytestmark = pytest.mark.skipif(CHROME is None, reason="Google Chrome isn't installed")
+CHROME_FOR_TESTING = os.environ.get("SIDELIGHT_CHROME_FOR_TESTING", "")
 
 FORM = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -195,6 +206,8 @@ def site(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def chrome(tmp_path_factory, site):
+    if CHROME is None:
+        pytest.skip("Google Chrome isn't installed")
     browser = ApplicationBrowser(tmp_path_factory.mktemp("apply-browser"), CHROME, headless=True)
     try:
         browser.open(f"{site}/apply.html")
@@ -352,3 +365,201 @@ def test_a_form_embedded_from_another_site_is_read_and_filled_in(qtbot, chrome, 
         session = cdp.send("Target.attachToTarget", {"targetId": frame["targetId"], "flatten": True})["sessionId"]
         state = json.loads(cdp.send("Runtime.evaluate", {"expression": STATE, "returnByValue": True}, session=session)["result"]["value"])
     assert (state["first"], state["resume"], state["gender"], state["submitted"]) == ("Ada", "ada-cv.pdf", "Decline to self-identify", 0)
+
+
+def test_a_cv_the_browser_wont_take_from_disk_goes_in_as_its_bytes(qtbot, chrome, assistant, site, tmp_path, monkeypatch):
+    from sidelight.apply import fill_page
+
+    original = CDP.send
+
+    def no_files_from_disk(self, method, params=None, **kwargs):
+        if method == "DOM.setFileInputFiles":
+            raise CDPError("DOM.setFileInputFiles: Not allowed")  # as a browser may answer an extension
+        return original(self, method, params, **kwargs)
+
+    monkeypatch.setattr(CDP, "send", no_files_from_disk)
+    monkeypatch.setattr(fill_page, "FILE_CHUNK", 7)  # several chunks, even for a small file
+    tab = Tab(chrome)
+    tab.go(f"{site}/apply.html")
+    applicant = profile(tmp_path)
+    review, report = autofill(qtbot, assistant, applicant)
+    assert "Resume/CV" in {r.label for r in report.having("attached")}
+    state = tab.state()
+    assert state["resume"] == "ada-cv.pdf" and state["submitted"] == 0
+    size = tab.run("resume.files[0].size + ' ' + resume.files[0].type")
+    assert size == f"{Path(applicant.documents.cv_path).stat().st_size} application/pdf"
+
+
+# ---- in the user's own browser, through Sidelight's extension -------------------------------------------------------
+
+
+class OwnBrowser:
+    """The user's own browser, played by Chrome for Testing: Sidelight's extension loaded, its native messaging host
+    set up the way Settings → Apply does it (into a user data folder of the test's own, never the user's), and a
+    DevTools port for the test's own hands on the page."""
+
+    def __init__(self, root: Path) -> None:
+        self.user = user = root / "user"
+        if sys.platform == "darwin":
+            self.profile_dir = user / "Library" / "Application Support" / "Google" / "Chrome"
+        else:
+            self.profile_dir = user / ".config" / "google-chrome"
+        self.profile_dir.mkdir(parents=True)
+        home = root / "home"
+        self.bridge = BridgeServer(home / "bridge.json")
+        self.setup = HostSetup(home=home, user_home=user, environ={})
+        self.process: subprocess.Popen | None = None
+
+    def start(self) -> None:
+        assert self.setup.install() == ["Chrome"]
+        self.bridge.start()
+        self.process = subprocess.Popen(
+            [
+                CHROME_FOR_TESTING, "--headless", f"--user-data-dir={self.profile_dir}",
+                f"--load-extension={self.setup.extension_dir}", "--remote-debugging-port=0", "--no-first-run",
+                "--no-default-browser-check", "about:blank",
+            ],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+            env=dict(os.environ, CFFIXED_USER_HOME=str(self.user)),  # a Mac: its crash reports stay in the test's folder
+        )
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline and not (self.bridge.links() and self.endpoint()):
+            if self.process.poll() is not None:
+                raise RuntimeError(f"Chrome for Testing exited ({self.process.returncode})")
+            time.sleep(0.2)
+        if not self.bridge.links():
+            raise RuntimeError("the extension didn't connect")
+
+    def endpoint(self) -> str | None:
+        return devtools_endpoint(self.profile_dir)
+
+    def attached(self) -> bool:
+        """Whether a debugger (the extension's: the test's own connections are closed) is on the page."""
+        with CDP(self.endpoint()) as cdp:
+            infos = cdp.send("Target.getTargets")["targetInfos"]
+        return any(info["attached"] for info in infos if info["type"] == "page")
+
+    def close(self) -> None:
+        process, self.process = self.process, None
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(15)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(5)
+        self.bridge.stop()
+
+
+@pytest.fixture(scope="module")
+def own_browser(tmp_path_factory, site):
+    if not CHROME_FOR_TESTING or not Path(CHROME_FOR_TESTING).is_file():
+        pytest.skip("set SIDELIGHT_CHROME_FOR_TESTING to a Chrome for Testing executable to test the extension")
+    if sys.platform == "win32":
+        pytest.skip("on Windows browsers find native messaging hosts in the registry, which a test mustn't change")
+    browser = OwnBrowser(tmp_path_factory.mktemp("own-browser"))
+    try:
+        browser.start()
+    except Exception as exc:  # noqa: BLE001 - this machine's Chrome for Testing can't run here
+        browser.close()
+        pytest.skip(f"Chrome for Testing didn't start with the extension: {exc}")
+    yield browser
+    browser.close()
+
+
+@pytest.fixture
+def own_assistant(own_browser, tmp_path):
+    # The application browser isn't running: Autofill can only work through the extension.
+    assistant = ApplyAssistant(ApplicationBrowser(tmp_path / "not-running"), bridge=own_browser.bridge)
+    yield assistant
+    assistant.deleteLater()
+
+
+def let_go(browser: OwnBrowser) -> bool:
+    deadline = time.monotonic() + 10
+    while browser.attached():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.2)
+    return True
+
+
+def test_autofill_fills_the_application_in_the_users_own_tab_and_learns_answers_there(
+    qtbot, own_browser, own_assistant, site, tmp_path
+):
+    from sidelight.apply.answers import merge_saved_answers
+
+    tab = Tab(own_browser)
+    tab.go(f"{site}/apply.html")
+    applicant = profile(tmp_path)
+    model = DraftsWhy()
+    review, report = autofill(qtbot, own_assistant, applicant, provider_factory=lambda: model, model="fake", model_label="Fake")
+    assert review.where == f"your {own_browser.bridge.best().browser} tab" and review.form.url == f"{site}/apply.html"
+    state = tab.state()
+    assert (state["first"], state["last"], state["email"]) == ("Ada", "Lovelace", "ada@example.com")
+    assert state["resume"] == "ada-cv.pdf" and state["country"] == "US"  # the CV, attached through the extension
+    assert state["sponsor"] == "No" and state["gender"] == "Decline to self-identify"  # comboboxes show the choice
+    assert state["relocate"] == [True, False] and state["why"] == DRAFT_TEXT
+    assert not state["consent"] and state["ssn"] == "" and state["password"] == ""
+    assert state["submitted"] == 0 and state["submitClicks"] == 0 and state["url"] == f"{site}/apply.html"
+    assert not report.navigated and not report.having("failed")
+    assert let_go(own_browser)  # the browser's "debugging" bar goes as soon as Sidelight is done
+
+    tab.type_into("#heard", "A friend at work")
+    tab.pick("#interviewed", "No")
+    with qtbot.waitSignal(own_assistant.recalled, timeout=60000) as recalled:
+        assert own_assistant.recall(applicant)
+    found = {a.question: a.answer for a in recalled.args[0]}
+    assert found == {"How did you hear about us?": "A friend at work", "Have you ever interviewed at Example Labs before?": "No"}
+    merge_saved_answers(applicant, recalled.args[0])
+
+    tab.go(f"{site}/second.html")
+    review, report = autofill(qtbot, own_assistant, applicant)
+    assert {p.field.label for p in review.proposals if p.source == SAVED} == {
+        "how did you hear about us? (optional)", "Have you interviewed with Example Labs before?",
+    }
+    state = tab.state()
+    assert state["heard"] == "A friend at work" and state["interviewed"] == "No" and state["resume"] == "ada-cv.pdf"
+    assert state["submitted"] == 0 and state["url"] == f"{site}/second.html"
+    assert let_go(own_browser)
+
+
+def test_a_form_embedded_from_another_site_is_filled_in_through_the_extension(
+    qtbot, own_browser, own_assistant, site, tmp_path
+):
+    careers = site.replace("127.0.0.1", "localhost") + "/careers.html"
+    tab = Tab(own_browser)
+    tab.go(careers)
+    review, report = autofill(qtbot, own_assistant, profile(tmp_path))
+    assert review.form.url == careers and "First Name" in [f.label for f in review.form.fields]
+    assert {r.label for r in report.having("filled", "attached")} >= {"First Name", "Email", "Resume/CV", "Gender"}
+    with CDP(own_browser.endpoint()) as cdp:
+        frame = next(t for t in cdp.send("Target.getTargets")["targetInfos"] if t["type"] == "iframe")
+        session = cdp.send("Target.attachToTarget", {"targetId": frame["targetId"], "flatten": True})["sessionId"]
+        state = json.loads(cdp.send("Runtime.evaluate", {"expression": STATE, "returnByValue": True}, session=session)["result"]["value"])
+    assert (state["first"], state["resume"], state["gender"], state["submitted"]) == ("Ada", "ada-cv.pdf", "Decline to self-identify", 0)
+
+
+def badge(browser: OwnBrowser) -> str:
+    """What the extension's button says (asked from its service worker, through the test's DevTools port)."""
+    with CDP(browser.endpoint()) as cdp:
+        worker = next(t for t in cdp.send("Target.getTargets")["targetInfos"] if t["type"] == "service_worker"
+                      and t["url"].startswith(f"chrome-extension://{EXTENSION_ID}/"))
+        session = cdp.send("Target.attachToTarget", {"targetId": worker["targetId"], "flatten": True})["sessionId"]
+        result = cdp.send("Runtime.evaluate", {"expression": "chrome.action.getBadgeText({})", "awaitPromise": True,
+                                               "returnByValue": True}, session=session)
+    return result["result"]["value"]
+
+
+def test_the_extension_finds_sidelight_again_when_it_starts_again(own_browser):
+    assert badge(own_browser) == "on"
+    own_browser.bridge.stop()  # Sidelight quits: the host waits for it, quietly
+    deadline = time.monotonic() + 10
+    while badge(own_browser) != "off":
+        assert time.monotonic() < deadline
+        time.sleep(0.2)
+    own_browser.bridge.start()
+    deadline = time.monotonic() + 10  # the host tries every 2 s at most
+    while not own_browser.bridge.links() or badge(own_browser) != "on":
+        assert time.monotonic() < deadline
+        time.sleep(0.2)

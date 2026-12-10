@@ -15,7 +15,7 @@ from __future__ import annotations
 
 LIBRARY = r"""
 (() => {
-  const VERSION = 5;
+  const VERSION = 6;
   if (globalThis.__sidelightApply && globalThis.__sidelightApply.version === VERSION) return 'ready';
   const ATTR = 'data-sidelight-field';
   const OPTION = 'data-sidelight-option';
@@ -433,6 +433,22 @@ LIBRARY = r"""
     const el = one(id);
     return {exists: !!el, names: el && el.files ? [...el.files].map((f) => f.name) : []};
   }
+  // A file sent as its bytes (base64, in chunks), when the browser won't hand the page a file from disk.
+  const chunks = {};
+  function fileChunk(id, index, data) { (chunks[id] = chunks[id] || [])[index] = data; return true; }
+  function fileSet(id, name, type) {
+    const parts = chunks[id] || [];
+    delete chunks[id];
+    const el = one(id);
+    if (!el) return {ok: false, why: 'gone'};
+    const bytes = parts.map((b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(bytes, name, {type: type || 'application/octet-stream', lastModified: Date.now()}));
+    el.files = transfer.files;
+    fire(el, 'input');
+    fire(el, 'change');
+    return {ok: !!(el.files && el.files.length && el.files[0].name === name)};
+  }
   function pageShows(text) { return !!document.body && document.body.innerText.includes(text); }
 
   function outlineTarget(nodes) {
@@ -478,7 +494,7 @@ LIBRARY = r"""
 
   globalThis.__sidelightApply = {
     version: VERSION, extract, values, has, setText, setSelect, setRadio, setChecks, comboStart, comboFind,
-    comboPick, comboDone, fileInfo, pageShows, mark, guard, element: one,
+    comboPick, comboDone, fileInfo, fileChunk, fileSet, pageShows, mark, guard, element: one,
   };
   return 'installed';
 })()

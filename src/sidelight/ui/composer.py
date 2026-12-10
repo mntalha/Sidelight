@@ -192,8 +192,9 @@ class Composer(QFrame):
     stop_requested = Signal()
     fill_requested = Signal()  # the Fill button: click a text box, the model fills it
     agent_requested = Signal(str)  # the Do it button: Sidelight does the typed task in a window the user picks
-    apply_requested = Signal()  # Autofill: fill in the job application open in the application browser
+    apply_requested = Signal()  # Autofill: the job application in the user's browser tab, or the application browser
     remember_requested = Signal()  # Autofill's menu: remember the answers the user filled in themselves
+    apply_extension_requested = Signal()  # Autofill's menu: set Autofill up in the user's own browser
     apply_browser_requested = Signal()  # Autofill's menu: open the application browser
     apply_profile_requested = Signal()  # Autofill's menu: Settings → Apply
     page_requested = Signal()
@@ -306,13 +307,15 @@ class Composer(QFrame):
         self.set_dictation_state("idle")
 
     def _build_apply_button(self) -> QToolButton:
-        """Autofill, small, next to Do it; its arrow has Remember my answers, the application browser and the profile."""
+        """Autofill, small, next to Do it; its arrow has Remember my answers, setting Autofill up in the browser, the
+        application browser and the profile."""
         button = QToolButton()
         set_glyph(button, "apply", "text_dim", 16)
         button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
         button.setToolTip(plain_tooltip(
-            "Autofill: fill in the job application open in the application browser from your profile (Settings → "
-            "Apply). You check every value first, and it never submits.\nThe arrow: Remember my answers, the "
+            "Autofill: fill in the job application in the tab you're looking at in your browser (with Sidelight's "
+            "extension) or in the application browser, from your profile (Settings → Apply). You check every value "
+            "first, and it never submits.\nThe arrow: Remember my answers, setting Autofill up in your browser, the "
             "application browser and your profile."
         ))
         button.setAccessibleName("Autofill a job application")
@@ -322,6 +325,7 @@ class Composer(QFrame):
             ("Autofill this application", self.apply_requested),
             ("Remember my answers", self.remember_requested),
             (None, None),
+            ("Set up Autofill in my browser…", self.apply_extension_requested),
             ("Open the application browser", self.apply_browser_requested),
             ("Applicant profile…", self.apply_profile_requested),
         ):
