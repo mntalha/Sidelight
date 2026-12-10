@@ -126,7 +126,8 @@ Sidelight runs on macOS 12 or later (Apple Silicon or Intel) with the same tools
   Windows Credential Manager (entries named Sidelight). **Settings → Privacy → Open the folder** opens it in the Finder.
 - **Run** offers zsh, bash and sh blocks (one tagged shell or console runs in your own `$SHELL`), with the values of the
   environment in use as `$NAME`; PowerShell and cmd stay on Windows. The risk check knows `rm -rf`, `sudo`,
-  `curl … | sh` and the like, and **Stop** ends the command's whole process group.
+  `curl … | sh` and the like, and **Stop** ends the command's whole process group. Opened from the Finder, Sidelight
+  takes the `PATH` your Terminal has, so commands (and `gh` for Copilot) find your tools.
 - **Do it** presses <kbd>⌘</kbd> where Windows uses <kbd>Ctrl</kbd> (⌘S, ⌘C, ⌘Z), never opens Spotlight, never types
   into secure (password) fields, and never works in System Settings, Keychain Access, password managers or the
   system's security prompts: the Mac's counterpart of apps that run as administrator.
@@ -709,6 +710,9 @@ a background thread goes to the log. When a session didn't end the way it should
   Turn Sidelight (from source: the app you start it from, such as Terminal) on in **System Settings → Privacy &
   Security → Accessibility** or **Screen Recording**, then quit and start Sidelight again. A rebuilt app counts as a
   new one for macOS: turn it off and on again in those lists (or `tccutil reset All com.sidelight.desktop`).
+- **On a Mac, Sidelight says ⌃⌥Space is the macOS shortcut to select the next input source.** With two keyboard
+  layouts or more, macOS keeps it: turn it off in **System Settings → Keyboard → Keyboard Shortcuts → Input Sources**,
+  or pick another hotkey in **Settings → Hotkeys**.
 - **The self-test on a Mac:** `/Applications/Sidelight.app/Contents/MacOS/Sidelight --self-test ~/Desktop/check.txt`
   (from source: `.venv/bin/python -m sidelight --self-test`). It also says which permissions are still to give. The
   log is in `~/Library/Application Support/Sidelight/logs`.
