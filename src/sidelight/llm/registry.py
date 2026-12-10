@@ -11,6 +11,7 @@ from sidelight.llm.copilot import CopilotProvider, sdk_available
 from sidelight.llm.demo import DemoProvider
 from sidelight.llm.openai_compat import AzureOpenAIProvider, OpenAICompatibleProvider
 from sidelight.llm.types import ProviderError
+from sidelight.platform import KEY_STORE
 
 PROVIDER_CLASSES: dict[str, type[ChatProvider]] = {
     "openai": OpenAICompatibleProvider,
@@ -32,7 +33,7 @@ def resolve_api_key(provider_id: str, settings: ProviderSettings, secrets: Secre
     """Return ``(key, where it came from)``; a key saved in Settings wins over the environment variable."""
     key = secrets.get(provider_id) if secrets is not None else None
     if key:
-        return key, "saved in Windows Credential Manager"
+        return key, f"saved in {KEY_STORE}"
     if settings.api_key_env and os.environ.get(settings.api_key_env):
         return os.environ[settings.api_key_env], f"from ${settings.api_key_env}"
     return None, ""

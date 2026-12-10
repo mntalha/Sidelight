@@ -10,6 +10,7 @@ Fluent UI System Icon (20 px, regular) to ``FLUENT_ICONS`` in :mod:`sidelight.ui
 
 from __future__ import annotations
 
+import sys
 from functools import lru_cache
 from pathlib import Path
 
@@ -209,6 +210,35 @@ def app_icon() -> QIcon:
     for size in (16, 20, 24, 32, 40, 48, 64, 128, 256):
         icon.addPixmap(logo_pixmap(size, 1.0))
     return icon
+
+
+def menu_bar_icon() -> QIcon:
+    """The logo as a Mac's menu bar wants it: a black shape that macOS tints for a light or dark menu bar (a
+    "template" image): the screen with its lit side panel."""
+    icon = QIcon()
+    for dpr in (1.0, 2.0):
+        s = 18.0
+        pixmap = QPixmap(round(s * dpr), round(s * dpr))
+        pixmap.setDevicePixelRatio(dpr)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        screen = QRectF(1.5, 3.5, 15.0, 11.0)
+        painter.setPen(QPen(QColor("black"), 1.5))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(screen, 2.0, 2.0)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("black"))
+        painter.drawRoundedRect(QRectF(screen.right() - 5.0, screen.top() + 2.25, 2.75, screen.height() - 4.5), 1, 1)
+        painter.end()
+        icon.addPixmap(pixmap)
+    icon.setIsMask(True)
+    return icon
+
+
+def tray_icon() -> QIcon:
+    """The icon in the notification area (Windows, Linux) or in the menu bar (a Mac)."""
+    return menu_bar_icon() if sys.platform == "darwin" else app_icon()
 
 
 def write_glyph_file(name: str, color: str, size: int, folder: Path) -> str:

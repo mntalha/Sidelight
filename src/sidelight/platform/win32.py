@@ -580,6 +580,10 @@ def prepare_overlay(widget, *, above_menu_bar: bool = False) -> None:
     """Nothing to do here: an always-on-top window already shows over every app."""
 
 
+def prepare_app(app) -> None:
+    """Nothing to do here: Sidelight's tool windows have no taskbar buttons."""
+
+
 def protected_app(pid: int) -> str:
     """Windows refuses apps that run as administrator instead (see :func:`process_elevated`)."""
     return ""

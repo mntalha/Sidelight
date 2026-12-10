@@ -36,6 +36,7 @@ class CaptureShield:
     def track(self, widget: QWidget) -> None:
         """``widget`` is one of the windows Sidelight shows on the screen: call it each time it's shown."""
         self._windows.add(widget)
+        desktop.prepare_overlay(widget)
         self._apply(widget)
 
     def set_always_hidden(self, hidden: bool) -> None:

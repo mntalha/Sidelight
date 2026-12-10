@@ -125,3 +125,7 @@ def monitors() -> list[MonitorInfo]:
 
 def set_app_user_model_id(app_id: str) -> None:
     return None
+
+
+def prepare_app(app: Any) -> None:
+    return None

@@ -430,6 +430,7 @@ class RegionSelector(QObject):
         target.attach_bar(self.bar)
         for overlay in self._overlays:
             overlay.show()
+            desktop.prepare_overlay(overlay, above_menu_bar=True)  # a Mac: over the menu bar and the Dock too
         target.raise_()
         target.activateWindow()
         desktop.force_foreground(desktop.native_id(target))

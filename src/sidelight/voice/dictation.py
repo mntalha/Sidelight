@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 
+from sidelight.platform import DEFAULT_MIC, MIC_PRIVACY, capabilities
 from sidelight.voice.audio import BLOCK_SECONDS, Recorder, SpeechGate, is_silent, meter_level
 from sidelight.voice.whisper import WhisperTranscriber, available, is_cached
 
@@ -67,6 +68,10 @@ class Dictation(QObject):
         if not self._engine_available():
             self.failed.emit("Voice input needs the faster-whisper and sounddevice packages (pip install -e .).")
             return
+        problem = capabilities.microphone_problem()
+        if problem:
+            self.failed.emit(problem)
+            return
         settings = self._settings()
         recorder = self._recorder_factory(self._block.emit)
         try:
@@ -74,7 +79,7 @@ class Dictation(QObject):
         except Exception as exc:  # noqa: BLE001 - no microphone, device busy, privacy setting...
             log.warning("Could not open the microphone: %s", exc)
             self.failed.emit(
-                f"Couldn't open the microphone ({exc}). Check Windows Settings → Privacy & security → Microphone."
+                f"Couldn't open the microphone ({exc}). Check {MIC_PRIVACY}."
             )
             return
         self._recorder = recorder
@@ -85,7 +90,7 @@ class Dictation(QObject):
         self._set_state(LISTENING)
         missing = getattr(recorder, "missing", "")
         if missing:
-            using = f"“{self.microphone}”" if self.microphone else "the Windows default microphone"
+            using = f"“{self.microphone}”" if self.microphone else f"the {DEFAULT_MIC} microphone"
             self.note.emit(f"“{missing}” isn't connected, so Sidelight is listening on {using}.")
         self._worker.submit(self._preload, settings.model)
 

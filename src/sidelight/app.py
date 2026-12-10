@@ -56,7 +56,7 @@ from sidelight.llm.copilot import (
 )
 from sidelight.llm.registry import create_provider, is_ready
 from sidelight.llm.types import ProviderError
-from sidelight.platform import capabilities, desktop
+from sidelight.platform import DEFAULT_MIC, TASK_MANAGER, TRAY, capabilities, desktop
 from sidelight.platform.accessibility import TAB_SWITCH_WAIT_S, BrowserTab, PlaceTarget, create_service
 from sidelight.platform.apps import app_label
 from sidelight.platform.hotkeys import HotkeyManager, shortcut_label
@@ -70,7 +70,7 @@ from sidelight.ui.capture_shield import HIDE_DELAY_MS, shield
 from sidelight.ui.chat_view import RECENT_CHATS, MessageWidget
 from sidelight.ui.dialogs import attach_to, open_beside, place_beside
 from sidelight.ui.guide import Guide, GuideSource, ProgressNote
-from sidelight.ui.icons import app_icon, write_glyph_file
+from sidelight.ui.icons import app_icon, tray_icon, write_glyph_file
 from sidelight.ui.panel import SidelightPanel
 from sidelight.ui.pickers import (
     ALL_WINDOWS,
@@ -240,7 +240,7 @@ class SidelightApp(QObject):
         self._front_watch = QTimer(self)
         self._front_watch.setInterval(FRONT_WATCH_MS)
         self._front_watch.timeout.connect(self._note_front_window)
-        self.tray = Tray(app_icon(), self) if enable_tray and QSystemTrayIcon.isSystemTrayAvailable() else None
+        self.tray = Tray(tray_icon(), self) if enable_tray and QSystemTrayIcon.isSystemTrayAvailable() else None
         self._settings_dialog: SettingsDialog | None = None
         self._assistant: MessageWidget | None = None
         self._assistant_text = ""
@@ -757,7 +757,7 @@ class SidelightApp(QObject):
         """A microphone picked next to the mic button; while listening, switch to it right away."""
         self.settings.voice.device = name
         self._save()
-        mic = f"“{name}”" if name else "the Windows default microphone"
+        mic = f"“{name}”" if name else f"the {DEFAULT_MIC} microphone"
         if self.dictation.state == "listening":
             self.dictation.cancel()  # what was heard so far is dropped: usually silence from the wrong microphone
             self.dictation.start()
@@ -2307,12 +2307,11 @@ def setup_logging() -> None:
 
 def apply_theme(app: QApplication, theme: str = "light") -> None:
     """Activate a theme (light | dark | system) for the whole application."""
-    palette = set_theme(theme)
     hints = app.styleHints()
-    if theme == "system":
-        if hasattr(hints, "unsetColorScheme"):
-            hints.unsetColorScheme()
-    elif hasattr(hints, "setColorScheme"):  # keeps native bits (spin arrows, check boxes) in step with our palette
+    if theme == "system" and hasattr(hints, "unsetColorScheme"):
+        hints.unsetColorScheme()  # first: on a Mac the system's appearance is read from Qt
+    palette = set_theme(theme)
+    if theme != "system" and hasattr(hints, "setColorScheme"):  # native bits (spin arrows…) in step with our palette
         hints.setColorScheme(Qt.ColorScheme.Light if palette.name == "light" else Qt.ColorScheme.Dark)
     app.setFont(ui_font(10))
     arrow = write_glyph_file("chevron_down", palette.text_dim, 10, app_home() / "cache")
@@ -2328,6 +2327,7 @@ def run(argv: list[str] | None = None) -> int:
         log.info("Brought the settings over from %s", moved_from)
     desktop.set_app_user_model_id("Sidelight.Desktop")
     app = QApplication(argv[:1])
+    desktop.prepare_app(app)
     app.setApplicationName("Sidelight")
     app.setApplicationDisplayName("Sidelight")
     app.setQuitOnLastWindowClosed(False)
@@ -2418,7 +2418,7 @@ def _start_anyway(instance: SingleInstance) -> bool:
     QMessageBox.warning(
         None,
         "Sidelight",
-        "The Sidelight that's running didn't close. Quit it from its tray icon (or end it in Task Manager), then "
+        f"The Sidelight that's running didn't close. Quit it from its {TRAY} (or end it in {TASK_MANAGER}), then "
         "start Sidelight again.",
     )
     return False

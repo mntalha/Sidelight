@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 
 from sidelight.config import ENV_NAME, Environment, EnvVariable, SecretStore, environment_name
 from sidelight.environments import parse_dotenv, secret_key
+from sidelight.platform import KEY_STORE
 
 VALUE_ROLE = Qt.ItemDataRole.UserRole
 NAME_COLUMN, VALUE_COLUMN, SECRET_COLUMN = 0, 1, 2
@@ -200,8 +201,8 @@ class EnvironmentsEditor(QWidget):
         self.in_use.blockSignals(False)
         secrets = sum(1 for v in draft.variables if v.secret)
         self.note.setText(
-            f"{len(draft.variables)} value(s), {secrets} of them secret. Secret values are saved in Windows "
-            "Credential Manager when you click Save."
+            f"{len(draft.variables)} value(s), {secrets} of them secret. Secret values are saved in {KEY_STORE} "
+            "when you click Save."
         )
 
     def _append(self, variable: _Variable) -> None:

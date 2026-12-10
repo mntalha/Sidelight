@@ -46,7 +46,7 @@ from sidelight.config import (
 )
 from sidelight.llm.registry import KIND_LABELS, PROVIDER_CLASSES, resolve_api_key
 from sidelight.llm.types import Message
-from sidelight.platform import BACKEND
+from sidelight.platform import BACKEND, COMPUTER, DEFAULT_MIC, KEY_STORE
 from sidelight.platform.hotkeys import (
     HotkeyError,
     from_key_sequence,
@@ -228,7 +228,7 @@ class SettingsDialog(QDialog):
         self.model_status.setObjectName("Dim")
         self.model_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         form.addRow("", self.model_status)
-        note = QLabel("API keys and tokens are stored in Windows Credential Manager, never in the settings file.")
+        note = QLabel(f"API keys and tokens are stored in {KEY_STORE}, never in the settings file.")
         note.setObjectName("Faint")
         note.setWordWrap(True)
         form.addRow("", note)
@@ -478,7 +478,7 @@ class SettingsDialog(QDialog):
         form.addRow("Pause length", self.pause_spin)
         form.addRow("", self.send_after_check)
         note = QLabel(
-            "Speech is transcribed on this PC with Whisper; audio never leaves your computer. "
+            f"Speech is transcribed on {COMPUTER} with Whisper; audio never leaves your computer. "
             "A model is downloaded once on first use."
         )
         note.setObjectName("Faint")
@@ -489,7 +489,7 @@ class SettingsDialog(QDialog):
     def _build_mic_row(self, device: str) -> QWidget:
         self.mic_combo = QComboBox()
         default = default_microphone()
-        self.mic_combo.addItem(f"Windows default ({default})" if default else "Windows default", "")
+        self.mic_combo.addItem(f"{DEFAULT_MIC} ({default})" if default else DEFAULT_MIC, "")
         for mic in microphones():
             self.mic_combo.addItem(mic.label, mic.name)
         if device and self.mic_combo.findData(device) < 0:
@@ -590,6 +590,10 @@ class SettingsDialog(QDialog):
         note = QLabel(
             "Esc or Stop ends a task at once. Sidelight never types into password fields, never works in other apps' "
             "windows or apps running as administrator, and never presses Windows-key shortcuts."
+            if BACKEND != "macos"
+            else "Esc or Stop ends a task at once. Sidelight never types into password fields, never works in other "
+            "apps' windows, System Settings, Keychain Access or password managers, and never presses ⌘Space or "
+            "⌘-shortcuts of its own."
         )
         note.setObjectName("Faint")
         note.setWordWrap(True)
@@ -605,8 +609,10 @@ class SettingsDialog(QDialog):
         self.run_timeout_spin.setToolTip("A command still running after this long is stopped, with everything it started")
         form.addRow("Stop a command after", self.run_timeout_spin)
         run_note = QLabel(
-            "A command runs on this PC as you (never as administrator), in the folder you pick, with the values of "
-            "the environment in use. Its output goes to the model only when you send it."
+            f"A command runs on {COMPUTER} as you (never as administrator), in the folder you pick, with the values "
+            "of the environment in use. Its output goes to the model only when you send it."
+            + (" On a Mac or Linux: zsh, bash or sh blocks, in your own shell; PowerShell and cmd run on Windows."
+               if BACKEND != "windows" else "")
         )
         run_note.setObjectName("Faint")
         run_note.setWordWrap(True)
@@ -663,7 +669,7 @@ class SettingsDialog(QDialog):
     def _build_privacy_tab(self) -> QWidget:
         page = QWidget()
         form = QFormLayout(page)
-        heading = QLabel("What Sidelight keeps on this PC")
+        heading = QLabel(f"What Sidelight keeps on {COMPUTER}")
         heading.setObjectName("Title")
         form.addRow(heading)
 
@@ -678,7 +684,7 @@ class SettingsDialog(QDialog):
         self.chats_label = row("Chat history")
         self.conversations_label = row("Copilot runtime")
         row("Settings", f"{settings_path()}, with the values of your environments that aren't secret.")
-        row("Keys and secrets", "Windows Credential Manager, never in a file.")
+        row("Keys and secrets", f"{KEY_STORE[0].upper()}{KEY_STORE[1:]}, never in a file.")
         self.logs_label = row("Logs")
         row("Speech models", "Downloaded once from Hugging Face to its cache in your user folder; nothing of yours is in them.")
         buttons = QHBoxLayout()
@@ -858,7 +864,7 @@ class SettingsDialog(QDialog):
             for key in removed:
                 self._secrets.set(key, None)
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, "Could not save a secret", f"Windows Credential Manager said: {exc}")
+            QMessageBox.warning(self, "Could not save a secret", f"{KEY_STORE[0].upper()}{KEY_STORE[1:]} said: {exc}")
             return
 
         s = self._settings

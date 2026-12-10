@@ -195,6 +195,12 @@ def set_app_user_model_id(app_id: str) -> None:
     backend().set_app_user_model_id(app_id)
 
 
+def prepare_app(app: Any) -> None:
+    """Once the QApplication exists. On a Mac: no Dock icon or menu bar of Sidelight's own, as it has no taskbar
+    button on Windows (it lives at the screen's edge and in the menu bar)."""
+    backend().prepare_app(app)
+
+
 def process_handle(process: Any) -> int:
     """What :class:`Job` takes for a started ``subprocess.Popen``: its handle on Windows, its process id elsewhere."""
     return backend().process_handle(process)

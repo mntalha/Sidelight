@@ -41,7 +41,7 @@ from sidelight.config import MAX_STEP_MS
 from sidelight.geometry import Rect
 from sidelight.llm.base import ChatProvider
 from sidelight.llm.types import ImageInput, Message
-from sidelight.platform import BACKEND, desktop
+from sidelight.platform import BACKEND, OS_NAME, desktop
 from sidelight.platform.accessibility import FieldInfo, FocusedElement, PlaceTarget, is_terminal_input
 from sidelight.platform.apps import app_label, is_browser
 from sidelight.platform.input import KeyCombo, modifiers_down, mouse_click, parse_keys, press_keys, scroll_at
@@ -324,7 +324,8 @@ def key_verdict(
     if mac and mods == {"ctrl"} and key in ("h", "m"):
         return Verdict("ask", "it hides the app or minimizes the window")
     if "win" in mods:
-        return Verdict("block", "Windows-key shortcuts reach outside the app")
+        return Verdict("block", "⌘ shortcuts of its own can reach outside the app" if mac else
+                       "Windows-key shortcuts reach outside the app")
     if {"ctrl", "alt"} <= mods:
         return Verdict("block", "Ctrl+Alt shortcuts can be system or Sidelight shortcuts")
     if (key == "tab" and "alt" in mods) or (key == "esc" and mods & {"alt", "ctrl"}):
@@ -1311,7 +1312,7 @@ class ComputerAgent(QObject):
         else:
             notches, horizontal = DIRECTIONS[action.direction]
             done = self._hands.scroll(x, y, notches * SCROLL_NOTCHES, horizontal)
-        self._after_act(job, "done" if done else "failed: Windows didn't take the input")
+        self._after_act(job, "done" if done else f"failed: {OS_NAME} didn't take the input")
 
     def _press(self, job: AgentJob) -> None:
         combo = job.combo
@@ -1323,7 +1324,7 @@ class ComputerAgent(QObject):
         finally:
             if own_stop_key:
                 self._stop_key.resume()
-        self._after_act(job, "done" if done else "failed: the window wasn't in front, or Windows didn't take the keys")
+        self._after_act(job, "done" if done else f"failed: the window wasn't in front, or {OS_NAME} didn't take the keys")
 
     def _on_adopted(self, job: AgentJob, info, error: BaseException | None) -> None:
         if not self._live(job):

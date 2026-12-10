@@ -58,6 +58,8 @@ def _mac_permission(permission: str) -> Callable[[], str]:
         from sidelight.platform.macos import permissions
 
         name = permissions.NAMES[permission]
+        if permission == "microphone" and permissions.microphone_state() in ("not asked yet", ""):
+            return f"macOS asks {permissions.holder()} the first time dictation listens"
         if permissions.granted(permission):
             return f"given to {permissions.holder()}"
         restart = " (then quit and start Sidelight again)" if permission == "screen_recording" else ""
@@ -90,6 +92,7 @@ def _desktop_checks() -> list[tuple[str, Callable[[], str]]]:
             ("Accessibility", _mac_accessibility),
             ("Accessibility permission", _mac_permission("accessibility")),
             ("Screen Recording permission", _mac_permission("screen_recording")),
+            ("Microphone permission", _mac_permission("microphone")),
             ("Global hotkeys", _mac_hotkeys),
         ]
     return [("Desktop", _linux_desktop)]

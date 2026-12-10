@@ -744,6 +744,59 @@ def test_the_permissions_belong_to_the_app_sidelight_runs_from(monkeypatch, quar
     assert permissions.screen_recording() and permissions.PANES["screen_recording"].endswith("Privacy_ScreenCapture")
 
 
+def test_dictation_says_when_macos_keeps_the_microphone_from_sidelight(monkeypatch):
+    class AVCaptureDevice:
+        status = 2  # denied
+
+        @classmethod
+        def authorizationStatusForMediaType_(cls, media):
+            assert media == "soun"
+            return cls.status
+
+    bundle = SimpleNamespace(load=lambda: True)
+    monkeypatch.setattr(api, "appkit", lambda: SimpleNamespace(NSBundle=SimpleNamespace(bundleWithPath_=lambda p: bundle)))
+    monkeypatch.setattr(api, "objc", lambda: SimpleNamespace(lookUpClass=lambda name: AVCaptureDevice))
+    monkeypatch.setattr(capabilities, "BACKEND", "macos")
+    monkeypatch.setattr(capabilities, "_opened", set())
+    monkeypatch.setenv("TERM_PROGRAM", "Apple_Terminal")
+    opened = []
+    monkeypatch.setattr(permissions, "open_settings", lambda permission: opened.append(permission) or True)
+    assert permissions.microphone_state() == "denied" and not permissions.granted("microphone")
+    message = capabilities.microphone_problem()
+    assert "keeps the microphone from Terminal" in message and "Privacy & Security → Microphone" in message
+    assert "is open there" in message and "is open there" not in capabilities.microphone_problem()
+    assert opened == ["microphone"]
+    AVCaptureDevice.status = 0  # not asked yet: macOS asks when dictation first listens
+    assert capabilities.microphone_problem() == "" and permissions.granted("microphone")
+    monkeypatch.setattr(capabilities, "BACKEND", "windows")
+    AVCaptureDevice.status = 2
+    assert capabilities.microphone_problem() == ""  # Windows says so in its own way, as before
+
+
+def test_sidelights_windows_show_on_every_space_and_stay_when_another_app_is_active(monkeypatch):
+    qt_tool_window = 1 << 1 | 1 << 8  # what Qt gives a tool window: move to the active Space, full-screen auxiliary
+    behavior = mac.overlay_behavior(qt_tool_window)
+    assert behavior & mac.CAN_JOIN_ALL_SPACES and behavior & mac.FULL_SCREEN_AUXILIARY
+    assert not behavior & mac.MOVE_TO_ACTIVE_SPACE  # AppKit refuses both at once
+
+    class Window:
+        def __init__(self):
+            self.calls = []
+
+        def collectionBehavior(self):
+            return qt_tool_window
+
+        def __getattr__(self, name):
+            return lambda *args: self.calls.append((name, *args))
+
+    window, attributes = Window(), []
+    widget = SimpleNamespace(setAttribute=lambda attribute, on: attributes.append(on))
+    monkeypatch.setattr(mac, "_ns_window", lambda w: window)
+    mac.prepare_overlay(widget, above_menu_bar=True)
+    assert ("setHidesOnDeactivate_", False) in window.calls and ("setLevel_", mac.OVER_MENU_BAR_LEVEL) in window.calls
+    assert ("setCollectionBehavior_", behavior) in window.calls and attributes == [True]
+
+
 # ---- Do it's rules on a Mac --------------------------------------------------------------------------------------------
 
 

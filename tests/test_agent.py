@@ -790,7 +790,8 @@ def test_stop_drops_a_model_answer_still_on_its_way(qtbot, screen, desktop):
 def test_blocked_keys_are_never_pressed(qtbot, screen, desktop):
     agent, *_rest, hands = make_agent(qtbot, screen, [])
     run = run_task(agent, qtbot, Script({"action": "key", "keys": "win+r"}, {"action": "done", "text": "Can't."}))
-    assert hands.presses == [] and run.steps[0].outcome.startswith("blocked: Windows-key shortcuts")
+    shortcuts = "⌘ shortcuts" if agent_module.MAC else "Windows-key shortcuts"
+    assert hands.presses == [] and run.steps[0].outcome.startswith(f"blocked: {shortcuts}")
 
 
 def test_sidelights_own_esc_does_not_stop_the_task(qtbot, screen, desktop):

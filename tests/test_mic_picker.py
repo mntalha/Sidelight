@@ -8,6 +8,7 @@ import pytest
 from PySide6.QtCore import QPoint
 from PySide6.QtWidgets import QToolButton, QWidget
 
+from sidelight.platform import DEFAULT_MIC
 from sidelight.ui import composer as composer_module
 from sidelight.ui.composer import Composer
 from sidelight.ui.mic_picker import MicMonitor, MicPicker
@@ -174,7 +175,7 @@ def test_picker_shows_each_microphone_with_its_level(make_monitor, qtbot, anchor
     picker = open_picker(qtbot, monitor, anchor)
     rows = picker.rows
     assert [(row.name, row.title, row.detail, row.listen) for row in rows] == [
-        ("", "Windows default", "Mic A (USB headset)", "Mic A"),
+        ("", DEFAULT_MIC, "Mic A (USB headset)", "Mic A"),
         ("Mic A", "Mic A (USB headset)", "", "Mic A"),
         ("Mic B", "Mic B", "", "Mic B"),
     ]
@@ -258,7 +259,7 @@ def test_composer_arrow_opens_the_picker_and_reports_the_choice(qtbot, monkeypat
     qtbot.waitUntil(lambda: composer._mic_picker is not None and bool(composer._mic_picker.rows), timeout=3000)
     with qtbot.waitSignal(composer.microphone_chosen) as chosen:
         composer._mic_picker.rows[0].click()
-    assert chosen.args == [""] and composer.microphone == "" and "Windows default" in composer.mic_button.toolTip()
+    assert chosen.args == [""] and composer.microphone == "" and DEFAULT_MIC in composer.mic_button.toolTip()
     composer.close_mic_picker()
     assert composer._mic_monitor is None
 
@@ -288,7 +289,7 @@ def test_choosing_a_microphone_is_saved_and_switches_a_running_dictation(sidelig
     monkeypatch.setattr(sidelight.dictation, "start", lambda: calls.append("start"))
     sidelight._on_microphone_chosen("")
     assert calls == ["cancel", "start"] and sidelight.settings.voice.device == ""
-    assert "Listening on the Windows default microphone now" in sidelight.panel.content.status.text()
+    assert f"Listening on the {DEFAULT_MIC} microphone now" in sidelight.panel.content.status.text()
     sidelight.settings.voice.device = "Mic A"
     sidelight._apply_settings()
     assert sidelight.panel.composer.microphone == "Mic A"

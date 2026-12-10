@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from sidelight.capture.models import CommandOutput, ScreenCapture, WebPage
 from sidelight.capture.screens import encode_png
+from sidelight.platform import DEFAULT_MIC
 from sidelight.platform.hotkeys import hotkey_label, shortcut_label
 from sidelight.ui.chat_view import CaptureThumb, output_tooltip
 from sidelight.ui.icons import set_glyph
@@ -402,9 +403,9 @@ class Composer(QFrame):
         # Microphone names come from the devices: shown as written, never as markup.
         self.mic_button.setToolTip(plain_tooltip(
             (f"Stop and transcribe{key}" if listening else f"Dictate instead of typing{key}")
-            + f"\nMicrophone: {self.microphone or 'Windows default'} (right-click or the arrow to change)"
+            + f"\nMicrophone: {self.microphone or DEFAULT_MIC} (right-click or the arrow to change)"
         ))
-        self.mic_menu_button.setToolTip(plain_tooltip(f"Choose the microphone · now: {self.microphone or 'Windows default'}"))
+        self.mic_menu_button.setToolTip(plain_tooltip(f"Choose the microphone · now: {self.microphone or DEFAULT_MIC}"))
         self.level_meter.setVisible(listening)
         if not listening:
             self.level_meter.set_level(0.0)

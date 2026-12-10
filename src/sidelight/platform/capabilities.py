@@ -121,6 +121,26 @@ def current() -> Capabilities:
 _opened: set[str] = set()  # the permissions whose System Settings list was opened this session
 
 
+def microphone_problem() -> str:
+    """Why dictation can't hear anything ("" when it can, or when that can't be told): a Mac gives apps without its
+    Microphone permission silence. The first time, System Settings opens at the Microphone list."""
+    if BACKEND != "macos":
+        return ""
+    from sidelight.platform.macos import permissions
+
+    if permissions.microphone_state() not in ("denied", "restricted"):
+        return ""
+    message = (
+        f"macOS keeps the microphone from {permissions.holder()}. Turn it on in System Settings → Privacy & Security "
+        "→ Microphone, then try again (if it still hears nothing, quit and start Sidelight again)."
+    )
+    if "microphone" not in _opened:
+        _opened.add("microphone")
+        if permissions.open_settings("microphone"):
+            message += " System Settings is open there."
+    return message
+
+
 def ask_for(feature: str) -> str:
     """"" when ``feature`` can start; otherwise what's missing. On a Mac, the first time a permission is missing,
     macOS is asked to list Sidelight under it and System Settings opens there."""

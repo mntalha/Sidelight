@@ -134,6 +134,7 @@ class FieldPicker(QObject):
         self._layers = [PickLayer(geom, self) for geom in screen_geoms()]
         for layer in self._layers:
             layer.show()
+            desktop.prepare_overlay(layer, above_menu_bar=True)
         front = next((layer for layer in self._layers if layer.geom.logical.contains(cursor)), None)
         front = front or (self._layers[0] if self._layers else None)
         if front is not None:

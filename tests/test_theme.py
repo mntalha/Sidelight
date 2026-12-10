@@ -6,9 +6,10 @@ from PySide6.QtGui import QPixmap
 
 from sidelight.config import MemorySecretStore, PanelSettings, Settings
 from sidelight.platform.hotkeys import from_key_sequence, hotkey_label, shortcut_label, to_key_sequence
+from sidelight.ui import tray as tray_module
 from sidelight.ui.chat_view import MessageWidget
 from sidelight.ui.fluent_icons import FLUENT_ICONS
-from sidelight.ui.icons import FLUENT_ONLY, GLYPHS, draw_fluent, glyph_pixmap
+from sidelight.ui.icons import FLUENT_ONLY, GLYPHS, draw_fluent, glyph_pixmap, menu_bar_icon
 from sidelight.ui.markdown_render import render_markdown
 from sidelight.ui.panel import SidelightPanel
 from sidelight.ui.settings_dialog import SettingsDialog
@@ -16,6 +17,7 @@ from sidelight.ui.theme import (
     DARK,
     LIGHT,
     PALETTE,
+    THEME_CHOICES,
     THEMES,
     css_pt,
     document_css,
@@ -44,6 +46,16 @@ def test_set_and_resolve_theme():
     assert set_theme("unknown") is LIGHT
     assert resolve_theme("system") in THEMES
     assert all(isinstance(p.panel_border, tuple) for p in THEMES.values())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows' own setting is read from the registry")
+def test_match_the_system_follows_the_appearance_qt_reports(qapp, monkeypatch):
+    hints = qapp.styleHints()
+    monkeypatch.setattr(hints, "colorScheme", lambda: Qt.ColorScheme.Dark)
+    assert resolve_theme("system") == "dark"
+    monkeypatch.setattr(hints, "colorScheme", lambda: Qt.ColorScheme.Light)
+    assert resolve_theme("system") == "light"
+    assert THEME_CHOICES["system"] == ("Match macOS" if sys.platform == "darwin" else "Match the system")
 
 
 def test_code_highlighting_follows_theme():
@@ -130,3 +142,17 @@ def test_fonts_are_this_systems(qapp):
         assert mono_font().family() == "Cascadia Mono"
     assert ui_font(10).pointSizeF() >= 10
     assert mono_font(9).styleHint() == mono_font().StyleHint.Monospace
+
+
+def test_the_menu_bar_icon_is_a_template_and_a_click_there_opens_the_menu(qapp, monkeypatch):
+    icon = menu_bar_icon()
+    assert icon.isMask() and not icon.pixmap(18, 18).isNull()
+    tray = tray_module.Tray(icon)
+    toggles = []
+    tray.toggle_requested.connect(lambda: toggles.append(True))
+    monkeypatch.setattr(tray_module, "CLICK_OPENS_MENU", True)  # a Mac
+    tray._on_activated(tray_module.QSystemTrayIcon.ActivationReason.Trigger)
+    assert toggles == []
+    monkeypatch.setattr(tray_module, "CLICK_OPENS_MENU", False)  # Windows
+    tray._on_activated(tray_module.QSystemTrayIcon.ActivationReason.Trigger)
+    assert toggles == [True]

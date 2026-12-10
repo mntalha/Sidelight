@@ -5,6 +5,7 @@ import pytest
 from PySide6.QtGui import QTextCursor
 
 from sidelight.config import VoiceSettings
+from sidelight.platform import DEFAULT_MIC
 from sidelight.platform.hotkeys import hotkey_label
 from sidelight.ui.composer import PLACEHOLDER, Composer
 from sidelight.voice import dictation as dictation_module
@@ -278,7 +279,7 @@ def test_settings_pick_and_test_a_microphone(qtbot, monkeypatch):
     qtbot.addWidget(dialog)
     combo = dialog.mic_combo
     assert [combo.itemText(i) for i in range(combo.count())] == [
-        "Windows default (Mic A)", "Mic A (full name)", "Mic B", "Gone mic (not connected)"
+        f"{DEFAULT_MIC} (Mic A)", "Mic A (full name)", "Mic B", "Gone mic (not connected)"
     ]
     assert combo.currentData() == "Gone mic"
     combo.setCurrentIndex(2)

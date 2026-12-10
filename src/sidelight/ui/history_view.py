@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from sidelight.chat.history import ChatSummary, group_for, when_text
 from sidelight.config import HistorySettings
+from sidelight.platform import COMPUTER
 from sidelight.ui.icons import glyph_pixmap, set_glyph
 from sidelight.ui.popup_list import ChoiceRow, PopupList
 from sidelight.ui.theme import PALETTE
@@ -191,9 +192,9 @@ class HistoryView(QWidget):
         elif not settings.enabled:
             note = "Sidelight doesn't keep new conversations: turn that on in"
         elif settings.keep_days:
-            note = f"Kept on this PC, secrets hidden. A conversation not used for {settings.keep_days} days is deleted."
+            note = f"Kept on {COMPUTER}, secrets hidden. A conversation not used for {settings.keep_days} days is deleted."
         else:
-            note = "Kept on this PC, secrets hidden, until you delete them."
+            note = f"Kept on {COMPUTER}, secrets hidden, until you delete them."
         self.footer.setText(f"{note} {PopupList.link('settings', 'Privacy settings…')}")
         if self.chats:
             self._show_rows()  # the last listing, right away (which one is open may have changed), until the new one

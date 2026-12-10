@@ -43,7 +43,25 @@ def screen_recording() -> bool:
         return True
 
 
+MIC_STATES = {0: "not asked yet", 1: "restricted", 2: "denied", 3: "granted"}  # AVAuthorizationStatus
+
+
+def microphone_state() -> str:
+    """"granted", "denied", "restricted" (by a profile), "not asked yet" (macOS asks when dictation first listens),
+    or "" when it can't be told. Without it, macOS gives Sidelight silence instead of the microphone."""
+    try:
+        bundle = api.appkit().NSBundle.bundleWithPath_("/System/Library/Frameworks/AVFoundation.framework")
+        if bundle is None or not bundle.load():
+            return ""
+        device = api.objc().lookUpClass("AVCaptureDevice")
+        return MIC_STATES.get(int(device.authorizationStatusForMediaType_("soun")), "")  # AVMediaTypeAudio
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def granted(permission: str) -> bool:
+    if permission == "microphone":
+        return microphone_state() in ("granted", "not asked yet", "")
     return accessibility() if permission == "accessibility" else screen_recording()
 
 

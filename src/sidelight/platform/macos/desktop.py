@@ -48,8 +48,9 @@ PROTECTED_NAMES = {
     "keeper password manager", "roboform", "proton pass",
 }
 NS_WINDOW_SHARING_NONE, NS_WINDOW_SHARING_READ_ONLY = 0, 1
-CAN_JOIN_ALL_SPACES, FULL_SCREEN_AUXILIARY = 1 << 0, 1 << 8  # NSWindowCollectionBehavior
+CAN_JOIN_ALL_SPACES, MOVE_TO_ACTIVE_SPACE, FULL_SCREEN_AUXILIARY = 1 << 0, 1 << 1, 1 << 8  # NSWindowCollectionBehavior
 OVER_MENU_BAR_LEVEL = 26  # NSStatusWindowLevel + 1: over the menu bar and the Dock
+ACCESSORY_APP = 1  # NSApplicationActivationPolicyAccessory
 
 
 @dataclass(frozen=True)
@@ -510,14 +511,35 @@ def _ns_window(widget: Any) -> Any:
         return None
 
 
+def overlay_behavior(behavior: int) -> int:
+    """On every Space and over full-screen apps (Qt gives tool windows "move to the active Space", which AppKit
+    refuses together with "on every Space")."""
+    return (behavior & ~MOVE_TO_ACTIVE_SPACE) | CAN_JOIN_ALL_SPACES | FULL_SCREEN_AUXILIARY
+
+
 def prepare_overlay(widget: Any, *, above_menu_bar: bool = False) -> None:
     window = _ns_window(widget)
     if window is None:
         return
-    window.setCollectionBehavior_(int(window.collectionBehavior()) | CAN_JOIN_ALL_SPACES | FULL_SCREEN_AUXILIARY)
+    from PySide6.QtCore import Qt
+
+    widget.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow, True)  # Qt keeps it if it remakes the window
+    window.setHidesOnDeactivate_(False)  # a Mac hides an app's tool windows once another app is active
+    window.setCollectionBehavior_(overlay_behavior(int(window.collectionBehavior())))
     if above_menu_bar:
         window.setLevel_(OVER_MENU_BAR_LEVEL)
 
 
 def set_app_user_model_id(app_id: str) -> None:
     """Nothing to do: that's how Windows groups an app's windows on the taskbar."""
+
+
+def prepare_app(app: Any) -> None:
+    """An "accessory" app: no Dock icon and no menu bar of its own (the bundled app says so in its Info.plist with
+    LSUIElement; run from source, Python starts as a regular app until this)."""
+    if not _cocoa():
+        return
+    try:
+        api.appkit().NSApplication.sharedApplication().setActivationPolicy_(ACCESSORY_APP)
+    except Exception:  # noqa: BLE001
+        log.debug("couldn't make Sidelight an accessory app", exc_info=True)

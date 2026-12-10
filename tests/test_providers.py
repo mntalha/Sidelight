@@ -11,6 +11,7 @@ from sidelight.llm.demo import DemoProvider
 from sidelight.llm.openai_compat import AzureOpenAIProvider, OpenAICompatibleProvider
 from sidelight.llm.registry import create_provider, is_ready, resolve_api_key
 from sidelight.llm.types import ImageInput, Message, ProviderError
+from sidelight.platform import KEY_STORE
 
 PNG_640x480 = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + (640).to_bytes(4, "big") + (480).to_bytes(4, "big") + b"\x08\x02"
 KEY_VARS = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "AZURE_OPENAI_API_KEY")
@@ -229,7 +230,7 @@ def test_registry_keys_and_creation(monkeypatch):
     assert resolve_api_key("openai", providers["openai"], secrets) == ("env-key", "from $OPENAI_API_KEY")
     secrets.set("openai", "saved-key")
     key, source = resolve_api_key("openai", providers["openai"], secrets)
-    assert key == "saved-key" and "Credential Manager" in source
+    assert key == "saved-key" and KEY_STORE in source
     assert isinstance(create_provider("openai", providers["openai"], secrets), OpenAICompatibleProvider)
     assert isinstance(create_provider("demo", providers["demo"], secrets), DemoProvider)
     assert isinstance(create_provider("ollama", providers["ollama"], secrets), OpenAICompatibleProvider)

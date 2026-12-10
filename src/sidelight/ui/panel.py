@@ -80,6 +80,11 @@ def _native_windows() -> bool:
     return QGuiApplication.platformName() == "windows"
 
 
+def _real_desktop() -> bool:
+    """True when Qt drives real windows Sidelight can bring forward and back: on Windows or a Mac (not in tests)."""
+    return QGuiApplication.platformName() in ("windows", "cocoa")
+
+
 def screen_near(point: QPoint) -> QScreen:
     """The screen containing ``point`` (logical coordinates), else the nearest one."""
     screen = QGuiApplication.screenAt(point)
@@ -183,6 +188,7 @@ class DockPreview(QWidget):
         self.label = label
         self.setGeometry(rect)
         self.show()
+        desktop.prepare_overlay(self)
         self.raise_()
         self.update()
 
@@ -829,6 +835,10 @@ class SidelightPanel(QWidget):
         self.content.update()
         self.handle.update()
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        desktop.prepare_overlay(self)  # a Mac: on every Space, over full-screen apps, still there when another app is
+
     # ---- expand / collapse -------------------------------------------------------------------------------------
 
     def expand(self, *, activate: bool = True, focus_input: bool = True, screen: QScreen | None = None) -> None:
@@ -836,7 +846,7 @@ class SidelightPanel(QWidget):
             self.place_on_screen(screen)
         elif self._screen is None:
             self.place_on_screen()
-        if activate and _native_windows():
+        if activate and _real_desktop():
             foreground = desktop.foreground_window()
             if foreground and desktop.window_pid(foreground) != os.getpid():
                 self._previous_foreground = foreground
@@ -850,7 +860,7 @@ class SidelightPanel(QWidget):
         if activate:
             self.raise_()
             self.activateWindow()
-            if _native_windows():
+            if _real_desktop():
                 desktop.force_foreground(desktop.native_id(self))
             if focus_input:
                 self.composer.focus_input()
@@ -861,7 +871,7 @@ class SidelightPanel(QWidget):
         self._hide_timer.stop()
         self._animate_to(0.0)
         self._fade_to(self.settings.collapsed_opacity)
-        if was_active and restore_focus and self._previous_foreground and _native_windows():
+        if was_active and restore_focus and self._previous_foreground and _real_desktop():
             desktop.force_foreground(self._previous_foreground)
 
     def toggle(self) -> None:

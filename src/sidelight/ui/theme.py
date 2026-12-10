@@ -139,7 +139,11 @@ DARK = Palette(
 )
 
 THEMES = {"light": LIGHT, "dark": DARK}
-THEME_CHOICES = {"light": "Light", "dark": "Dark", "system": "Match Windows"}
+THEME_CHOICES = {
+    "light": "Light",
+    "dark": "Dark",
+    "system": "Match Windows" if sys.platform == "win32" else "Match macOS" if sys.platform == "darwin" else "Match the system",
+}
 
 
 class ActivePalette:
@@ -171,9 +175,21 @@ def windows_prefers_light() -> bool:
         return True
 
 
+def system_prefers_light() -> bool:
+    """Whether the system's apps are light: Windows' setting, or (on a Mac and Linux) the appearance Qt reports."""
+    if sys.platform == "win32":
+        return windows_prefers_light()
+    app = QGuiApplication.instance()
+    if app is None or not hasattr(app.styleHints(), "colorScheme"):
+        return True
+    from PySide6.QtCore import Qt
+
+    return app.styleHints().colorScheme() != Qt.ColorScheme.Dark
+
+
 def resolve_theme(name: str) -> str:
     if name == "system":
-        return "light" if windows_prefers_light() else "dark"
+        return "light" if system_prefers_light() else "dark"
     return name if name in THEMES else "light"
 
 
