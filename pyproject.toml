@@ -43,6 +43,9 @@ where = ["src"]
 testpaths = ["tests"]
 qt_api = "pyside6"
 addopts = "-q"
+markers = [
+  "accessibility: needs this OS's accessibility backend (UI Automation on Windows, the Accessibility API on macOS); skipped where there is none yet (Linux)",
+]
 
 [tool.ruff]
 line-length = 110

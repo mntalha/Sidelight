@@ -202,6 +202,7 @@ def test_the_info_plist_says_why_it_listens_and_that_there_is_no_dock_icon(tmp_p
     assert info["NSAppleEventsUsageDescription"] and info["CFBundleIdentifier"] == "com.sidelight.desktop"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the macOS packaging check works with POSIX paths")
 def test_a_homebrew_pythons_own_libraries_count_as_its_own_on_a_mac(monkeypatch, tmp_path: Path, capsys) -> None:
     monkeypatch.setattr(build_app, "WORK", tmp_path)
     monkeypatch.setattr(build_app.sys, "platform", "darwin")

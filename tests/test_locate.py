@@ -388,12 +388,14 @@ def located(places: list[PlaceTarget], placement: Placement, text: str = "30") -
     return LocateResult(text, placement, {place.mark: place for place in places})
 
 
+@pytest.mark.accessibility
 def test_show_where_needs_a_real_model(sidelight):
     sidelight.settings.provider, sidelight.settings.model = "demo", "demo"
     sidelight.show_where("30", exact=True)
     assert "needs a real model" in sidelight.panel.content.status.text() and not sidelight.locator.busy
 
 
+@pytest.mark.accessibility
 def test_show_where_asks_which_window_and_only_looks_there(sidelight, qtbot, monkeypatch):
     windows = [WindowInfo(11, Rect(0, 0, 800, 600), "Settings", "C", 101), WindowInfo(22, Rect(0, 0, 9, 9), "Shell", "C", 102)]
     monkeypatch.setattr("sidelight.app.desktop.top_level_windows", lambda exclude_pid=None, include_minimized=False: windows)

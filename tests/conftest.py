@@ -55,6 +55,19 @@ class Inert:
         return 0
 
 
+def pytest_collection_modifyitems(config, items):
+    """Do it, Fill, Show where and page reading need the OS's accessibility backend: Windows and macOS have one,
+    Linux not yet (its backend is a stub), so their flows are skipped there rather than failing."""
+    from sidelight.platform import BACKEND
+
+    if BACKEND != "linux":
+        return
+    skip = pytest.mark.skip(reason="no accessibility backend on Linux yet (Do it, Fill, Show where, page reading)")
+    for item in items:
+        if "accessibility" in item.keywords:
+            item.add_marker(skip)
+
+
 @pytest.fixture(autouse=True)
 def _off_the_real_desktop(monkeypatch):
     """On macOS and Linux the tests never touch the real desktop: Sidelight's desktop functions find no windows

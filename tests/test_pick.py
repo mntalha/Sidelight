@@ -151,6 +151,7 @@ def test_a_single_page_is_read_without_asking(sidelight, qtbot, monkeypatch):
     assert not isValid(sidelight._page_picker) or not sidelight._page_picker.isVisible()
 
 
+@pytest.mark.accessibility
 def test_page_reading_problems_are_reported(sidelight, qtbot, monkeypatch):
     monkeypatch.setattr(type(sidelight), "_browser_windows", staticmethod(lambda: []))
     sidelight.choose_page()

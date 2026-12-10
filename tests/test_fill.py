@@ -581,6 +581,7 @@ def sidelight(qtbot):
     app.pointer.shutdown()
 
 
+@pytest.mark.accessibility
 def test_fill_needs_a_real_model(sidelight):
     sidelight.fill_at_cursor(at=(5, 5))
     assert "needs a real model" in sidelight.panel.content.status.text() and not sidelight.filler.busy
@@ -611,6 +612,7 @@ def test_a_web_page_suggestion_is_shown_on_screen_before_it_goes_in(sidelight, q
     assert "copy it in yourself" in sidelight.panel.chat.messages()[-1].text and len(cancelled) == 3
 
 
+@pytest.mark.accessibility
 def test_fill_uses_the_typed_instructions_and_reports_the_result(sidelight, qtbot, monkeypatch):
     sidelight.settings.providers["ollama"].models = ["llava"]
     sidelight.settings.provider, sidelight.settings.model = "ollama", "llava"

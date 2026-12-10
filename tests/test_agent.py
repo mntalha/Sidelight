@@ -1101,6 +1101,7 @@ def sidelight(qtbot):
     app.pointer.shutdown()
 
 
+@pytest.mark.accessibility
 def test_do_it_needs_a_real_model_and_a_task(sidelight):
     sidelight.do_it("")
     assert "Type what Sidelight should do" in sidelight.panel.content.status.text()
@@ -1109,6 +1110,7 @@ def test_do_it_needs_a_real_model_and_a_task(sidelight):
     assert "needs a real model" in sidelight.panel.content.status.text() and not sidelight.agent.busy
 
 
+@pytest.mark.accessibility
 def test_do_it_asks_which_window_and_starts_there(sidelight, qtbot, monkeypatch):
     windows = [WindowInfo(HWND, WINDOW, "Untitled - Notepad", "Notepad", PID)]
     monkeypatch.setattr("sidelight.app.desktop.top_level_windows", lambda exclude_pid=None, include_minimized=False: windows)
@@ -1134,6 +1136,7 @@ def test_do_it_asks_which_window_and_starts_there(sidelight, qtbot, monkeypatch)
     assert sidelight.panel.isVisible() and sidelight.panel.is_collapsed  # back, tucked away
 
 
+@pytest.mark.accessibility
 def test_tasks_use_the_model_chosen_for_do_it(sidelight, monkeypatch):
     monkeypatch.setattr("sidelight.app.desktop.window_pid", lambda hwnd: PID)
     starts = []
@@ -1173,6 +1176,7 @@ def test_settings_offer_a_model_for_do_it(qtbot):
     assert hand_set.step_combo.currentText() == "1.5 s" and hand_set.step_combo.currentData() == 1500
 
 
+@pytest.mark.accessibility
 def test_the_hotkey_asks_on_the_window_in_front(sidelight, monkeypatch):
     monkeypatch.setattr("sidelight.app.desktop.foreground_window", lambda: HWND)
     monkeypatch.setattr("sidelight.app.desktop.root_of", lambda hwnd: hwnd)
