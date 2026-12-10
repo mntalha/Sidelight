@@ -41,7 +41,7 @@ from sidelight.config import MAX_STEP_MS
 from sidelight.geometry import Rect
 from sidelight.llm.base import ChatProvider
 from sidelight.llm.types import ImageInput, Message
-from sidelight.platform import BACKEND, OS_NAME, desktop
+from sidelight.platform import BACKEND, FILE_MANAGER, OS_NAME, desktop
 from sidelight.platform.accessibility import FieldInfo, FocusedElement, PlaceTarget, is_terminal_input
 from sidelight.platform.apps import app_label, is_browser
 from sidelight.platform.input import KeyCombo, modifiers_down, mouse_click, parse_keys, press_keys, scroll_at
@@ -351,7 +351,7 @@ def key_verdict(
     if key == "delete" and ("shift" in mods or focus is None or not focus.editable):
         return Verdict("ask", "it deletes what's selected")
     if key == "d" and mods == {"ctrl"} and (focus is None or not focus.editable):
-        return Verdict("ask", "in many apps (File Explorer, Outlook) it deletes what's selected")
+        return Verdict("ask", f"in many apps ({FILE_MANAGER.removeprefix('the ')}, Outlook) it deletes what's selected")
     if (key == "v" and "ctrl" in mods) or (key == "insert" and "shift" in mods):  # Ctrl+Shift+V pastes too
         return Verdict("ask", "it pastes what's on your clipboard")
     if (key in ("w", "f4", "q") and "ctrl" in mods) or (key == "f4" and "alt" in mods):

@@ -159,3 +159,62 @@ def test_zip_only_packages_dist_exe_as_it_is(monkeypatch, tmp_path: Path, capsys
     assert "SHA-256" in capsys.readouterr().out
     with pytest.raises(SystemExit):
         build_app.main(["--zip-only", "--no-zip"])
+
+
+# ---- the Mac app ------------------------------------------------------------------------------------------------------
+
+
+def test_the_mac_icon_holds_a_png_for_every_size_macos_asks_for() -> None:
+    pngs = {size: f"png{size}".encode() for _kind, size in build_app.MAC_ICON}
+
+    data = build_app.icns_bytes(pngs)
+
+    assert data[:4] == b"icns" and int.from_bytes(data[4:8], "big") == len(data)
+    at, found = 8, []
+    while at < len(data):
+        kind, length = data[at:at + 4].decode(), int.from_bytes(data[at + 4:at + 8], "big")
+        found.append((kind, data[at + 8:at + length]))
+        at += length
+    assert found == [(kind, f"png{size}".encode()) for kind, size in build_app.MAC_ICON]
+    assert ("ic10", b"png1024") in found and ("icp4", b"png16") in found
+
+
+def test_the_mac_app_bundles_the_frameworks_sidelight_loads_by_name_and_nothing_for_windows() -> None:
+    options = build_app.mac_pyinstaller_options()
+
+    assert "comtypes.gen" not in options and options.count("--collect-submodules") == 3
+    pairs = list(zip(options, options[1:], strict=False))
+    assert {("--hidden-import", name) for name in ("AppKit", "Quartz", "ApplicationServices", "objc")} <= set(pairs)
+    assert ("--osx-bundle-identifier", "com.sidelight.desktop") in pairs and "--windowed" in options
+    assert "comtypes.gen" in build_app.PYINSTALLER_OPTIONS  # the Windows build keeps its options
+
+
+def test_the_info_plist_says_why_it_listens_and_that_there_is_no_dock_icon(tmp_path: Path) -> None:
+    plist = tmp_path / "Sidelight.app" / "Contents" / "Info.plist"
+    plist.parent.mkdir(parents=True)
+    plist.write_bytes(build_app.plistlib.dumps({"CFBundleExecutable": "Sidelight", "CFBundleShortVersionString": "0"}))
+
+    build_app.write_info_plist(tmp_path / "Sidelight.app", "1.2.3")
+
+    info = build_app.plistlib.loads(plist.read_bytes())
+    assert info["CFBundleExecutable"] == "Sidelight" and info["CFBundleShortVersionString"] == "1.2.3"
+    assert info["LSUIElement"] is True and "dictate" in info["NSMicrophoneUsageDescription"]
+    assert info["NSAppleEventsUsageDescription"] and info["CFBundleIdentifier"] == "com.sidelight.desktop"
+
+
+def test_a_homebrew_pythons_own_libraries_count_as_its_own_on_a_mac(monkeypatch, tmp_path: Path, capsys) -> None:
+    monkeypatch.setattr(build_app, "WORK", tmp_path)
+    monkeypatch.setattr(build_app.sys, "platform", "darwin")
+    monkeypatch.setattr(build_app.sys, "base_prefix", "/opt/homebrew/opt/python@3.13/Frameworks/Python.framework")
+    toc = write_toc(tmp_path / "COLLECT-00.toc", [
+        ("libssl.3.dylib", "/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib", "BINARY"),
+        ("libz.1.dylib", "/usr/lib/libz.1.dylib", "BINARY"),
+        ("PySide6/Qt/lib/QtCore.framework/Versions/Current", "A", "SYMLINK"),  # a link inside the app
+    ])
+
+    build_app.check_provenance(toc)
+
+    assert "this Python, its packages or macOS" in capsys.readouterr().out
+    monkeypatch.setattr(build_app.sys, "base_prefix", "/Library/Frameworks/Python.framework/Versions/3.13")
+    with pytest.raises(SystemExit, match=r"(?s)outside this Python and macOS.*libssl\.3\.dylib"):
+        build_app.check_provenance(toc)

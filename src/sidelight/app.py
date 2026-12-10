@@ -44,7 +44,7 @@ from sidelight.chat.history import ChatHistory, ChatSummary, new_chat_id
 from sidelight.chat.session import ChatSession, Turn
 from sidelight.chat.streamer import ChatStreamer
 from sidelight.config import ProviderSettings, SecretStore, Settings, app_home, migrate_legacy_home
-from sidelight.environments import ENVIRONMENT_PROMPT, facts, secret_values, values
+from sidelight.environments import environment_prompt, facts, secret_values, values
 from sidelight.geometry import Rect
 from sidelight.llm.copilot import (
     CopilotModel,
@@ -1775,7 +1775,7 @@ class SidelightApp(QObject):
         parts.append(HIDDEN_PROMPT)
         known = facts(self.settings.active_environment())
         if known:
-            parts.append(f"{ENVIRONMENT_PROMPT}\n{known}")
+            parts.append(f"{environment_prompt()}\n{known}")
         return "\n\n".join(part for part in parts if part)
 
     def _on_delta(self, chunk: str) -> None:

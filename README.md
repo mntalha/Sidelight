@@ -2,10 +2,11 @@
 
 **A helper at the side of your screen that sees what you see.**
 
-Sidelight sits at the edge of your Windows desktop while you work, like a colleague next to you. You don't copy and
-paste things into a chat to explain them: you **talk to it** or type, **take a screenshot** of what you're looking at,
-**point at** an error, a dialog or a form, or let it **read the web page** you're on. It sees what you see: the
-screenshot, plus the text behind it (read through Windows UI Automation) and the app and window it came from.
+Sidelight sits at the edge of your screen while you work, on Windows or a Mac, like a colleague next to you. You don't
+copy and paste things into a chat to explain them: you **talk to it** or type, **take a screenshot** of what you're
+looking at, **point at** an error, a dialog or a form, or let it **read the web page** you're on. It sees what you see:
+the screenshot, plus the text behind it (read through Windows UI Automation, or the macOS Accessibility API) and the app
+and window it came from.
 
 It helps back, right on your screen. It **shows you where an answer goes**, with a line to the spot. It **points at the
 button to click** next, **fills in a field** when you ask, or **does the task for you** in an app, step by step, at a
@@ -16,9 +17,11 @@ VS Code. When you go back to work, the panel slides away into a slim handle on t
 
 <sub>Light theme (default). A dark theme is in Settings → Panel → Theme ([preview](docs/preview-dark.png)).</sub>
 
-**Contents:** [At a glance](#at-a-glance) · [Install](#install) · [Use it](#use-it) · [Hotkeys](#hotkeys) ·
+**Contents:** [At a glance](#at-a-glance) · [Install](#install) · [On a Mac](#on-a-mac) · [Use it](#use-it) ·
+[Hotkeys](#hotkeys) ·
 [Settings](#settings) · [Models](#models) · [What gets sent](#what-gets-sent) · [Safety](#safety) ·
-[Your data](#your-data) · [Troubleshooting](#troubleshooting) · [Building the app](#building-the-one-click-windows-app) ·
+[Your data](#your-data) · [Troubleshooting](#troubleshooting) · [Building the app](#building-the-one-click-windows-app)
+([Mac](#building-the-mac-app)) ·
 [How it works](#how-it-works) · [Development](#development) · [Roadmap](#roadmap)
 
 ## At a glance
@@ -41,7 +44,12 @@ VS Code. When you go back to work, the panel slides away into a slim handle on t
 Nothing is captured or sent until you ask (or say yes), Sidelight's own screenshots never show Sidelight, and keys,
 tokens and passwords in the text it reads from your screen are hidden before anything goes out.
 
+On a Mac it's the same, with <kbd>⌃</kbd><kbd>⌥</kbd> (Control+Option) for <kbd>Ctrl</kbd>+<kbd>Alt</kbd>,
+<kbd>⌘</kbd> for <kbd>Ctrl</kbd> in the panel, and zsh, bash or sh blocks for **Run**: see [On a Mac](#on-a-mac).
+
 ## Install
+
+On a Mac, see [On a Mac](#on-a-mac).
 
 ### The app (no Python needed)
 
@@ -98,6 +106,80 @@ saved), `--collapsed` (start tucked away), `--no-hotkeys`, `--self-test [REPORT]
 >
 > Anaconda/Miniconda Pythons work fine: Sidelight loads the Windows system ICU before PySide6 so conda's
 > `Library\bin\icuuc.dll` cannot break Qt ("DLL load failed … procedure could not be found").
+
+## On a Mac
+
+Sidelight runs on macOS 12 or later (Apple Silicon or Intel) with the same tools as on Windows. What's different:
+
+- **Keys.** Every hotkey is <kbd>⌃</kbd><kbd>⌥</kbd> (Control+Option) with the same letter or key:
+  <kbd>⌃</kbd><kbd>⌥</kbd><kbd>R</kbd> screenshot bar, <kbd>⌃</kbd><kbd>⌥</kbd><kbd>P</kbd> point,
+  <kbd>⌃</kbd><kbd>⌥</kbd><kbd>F</kbd> fill, <kbd>⌃</kbd><kbd>⌥</kbd><kbd>A</kbd> Do it, <kbd>⌃</kbd><kbd>⌥</kbd><kbd>D</kbd>
+  dictation, <kbd>⌃</kbd><kbd>⌥</kbd><kbd>Space</kbd> the panel. In the panel <kbd>⌘</kbd> takes the place of
+  <kbd>Ctrl</kbd>: <kbd>⌘</kbd><kbd>L</kbd> new chat, <kbd>⌘</kbd><kbd>H</kbd> chat history, <kbd>⌘</kbd><kbd>,</kbd>
+  settings, <kbd>⌘</kbd><kbd>V</kbd> pastes an image. <kbd>Esc</kbd> stops a task. **Settings → Hotkeys** shows and
+  records them the Mac way.
+- **Menu bar, no Dock icon.** Sidelight's icon is in the menu bar; a click opens its menu (show or tuck away the panel,
+  screenshot, move to another screen, settings, quit). There's no Dock icon, as there's no taskbar button on Windows.
+  The panel, its lines and bars show on every Space and over full-screen apps.
+- **Your data:** `~/Library/Application Support/Sidelight` instead of `%APPDATA%\Sidelight` (an earlier
+  `~/.config/Sidelight` moves there by itself); keys, tokens and secret values in your login Keychain instead of
+  Windows Credential Manager (entries named Sidelight). **Settings → Privacy → Open the folder** opens it in the Finder.
+- **Run** offers zsh, bash and sh blocks (one tagged shell or console runs in your own `$SHELL`), with the values of the
+  environment in use as `$NAME`; PowerShell and cmd stay on Windows. The risk check knows `rm -rf`, `sudo`,
+  `curl … | sh` and the like, and **Stop** ends the command's whole process group.
+- **Do it** presses <kbd>⌘</kbd> where Windows uses <kbd>Ctrl</kbd> (⌘S, ⌘C, ⌘Z), never opens Spotlight, never types
+  into secure (password) fields, and never works in System Settings, Keychain Access, password managers or the
+  system's security prompts: the Mac's counterpart of apps that run as administrator.
+- **Hide Sidelight from all screenshots and screen sharing** marks Sidelight's windows as not to be shared. Since macOS
+  15, apps that capture through ScreenCaptureKit (most recorders and meeting apps) can show them anyway, so for its own
+  screenshots Sidelight also makes its windows invisible for that moment.
+
+**Permissions.** macOS asks you to allow what Sidelight does with other apps. When a feature needs one, Sidelight says
+which and opens **System Settings → Privacy & Security** at the right list; `--self-test` lists all three.
+
+| Permission | For | Turn it on |
+| --- | --- | --- |
+| Accessibility | Reading and using other apps' windows: Do it, Fill, Show where, Put it here, the text of point & ask, reading web pages, making a window smaller | **Privacy & Security → Accessibility**: Sidelight |
+| Screen Recording | Seeing other apps in screenshots (and their window titles) | **Privacy & Security → Screen Recording**: Sidelight, then quit and start Sidelight again |
+| Microphone | Dictation | macOS asks the first time you dictate (**Privacy & Security → Microphone**) |
+
+Run from source, the permissions go to the app you start Sidelight from (Terminal, iTerm, VS Code…), not to Sidelight.
+
+**The app.** Someone builds it ([how](#building-the-mac-app)) and shares `Sidelight-<version>-macos-arm64.zip` with
+its SHA-256. Check it (`shasum -a 256 <the zip>`), double-click the zip, drag **Sidelight.app** to Applications and open
+it from there. It isn't notarized yet, so the first time: right-click it → **Open** → **Open** (on macOS 15: **System
+Settings → Privacy & Security → Open Anyway**). Sign in for Copilot models as on Windows (`brew install gh`, then
+`gh auth login`, or a token in **Settings → Model**). **Uninstall:** quit Sidelight and move it to the Trash; your
+settings folder and Keychain entries stay until you delete them, and `tccutil reset All com.sidelight.desktop` takes
+back its permissions.
+
+**From source.** Python 3.11+ (python.org, Homebrew or uv) and, for Copilot models, the GitHub CLI
+(`brew install gh`, `gh auth login`):
+
+```bash
+git clone https://github.com/mntalhakilic_microsoft/Sidelight.git
+cd Sidelight
+python3 -m venv .venv
+.venv/bin/python -m pip install -e .   # a few minutes: Qt, the speech model's runtime, pyobjc
+.venv/bin/sidelight & disown           # start (it keeps running when you close the Terminal)
+.venv/bin/python -m sidelight --demo   # or try it first with the offline demo model
+```
+
+**What works where.** Linux is a preview, for chat and voice:
+
+| | Windows | macOS | Linux (preview) |
+| --- | --- | --- | --- |
+| Chat, models, history, environments, settings, the tray / menu bar | ✓ | ✓ | ✓ |
+| Dictation | ✓ | ✓ (Microphone) | ✓ |
+| Screenshot bar, screenshots of any screen or window | ✓ | ✓ (Screen Recording) | screens and areas (X11) |
+| Point & ask with the element's text, reading web pages | ✓ | ✓ (Accessibility) | the area around the pointer, no text |
+| Show where, Put it here, Fill, Do it, making a window smaller | ✓ | ✓ (Accessibility, Screen Recording) | not yet |
+| Run | PowerShell, cmd | zsh, bash, sh | bash, zsh, sh |
+| Global hotkeys | <kbd>Ctrl</kbd>+<kbd>Alt</kbd> | <kbd>⌃</kbd><kbd>⌥</kbd> | not yet |
+| Hidden from screen sharing on request | ✓ (Windows 10 2004+) | ✓ (see above for macOS 15) | not yet |
+
+On Linux, install PortAudio and Qt's libraries first (`sudo apt install libportaudio2 libxkbcommon0 libegl1`), then
+as on a Mac.
 
 ## Use it
 
@@ -393,6 +475,9 @@ In the screenshot bar: <kbd>R</kbd> Rectangle, <kbd>F</kbd> Freeform, <kbd>W</kb
 instantly**. The bar remembers your last mode and the Ask instantly choice. When Sidelight asks you to click a text box
 (**Fill**), <kbd>Shift</kbd>+click replaces what's in the box, and <kbd>Esc</kbd> or right-click cancels.
 
+On a Mac: <kbd>⌃</kbd><kbd>⌥</kbd> for <kbd>Ctrl</kbd>+<kbd>Alt</kbd>, and <kbd>⌘</kbd> for <kbd>Ctrl</kbd> in
+the panel ([more](#on-a-mac)).
+
 All global hotkeys can be changed in **Settings → Hotkeys**. Avoid <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+letter combinations
 that your keyboard layout uses for AltGr characters (for example <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Q</kbd> types `@` on
 Turkish Q and German layouts).
@@ -415,6 +500,7 @@ Open **Settings** with the gear in the panel header (or <kbd>Ctrl</kbd>+<kbd>,</
 
 Settings are saved in `%APPDATA%\Sidelight\settings.json` and logs in `%APPDATA%\Sidelight\logs`. Sidelight used to be
 called GlanceAI; the first time it starts, it takes over the `%APPDATA%\GlanceAI` folder, so your settings carry over.
+On a Mac: `~/Library/Application Support/Sidelight`, keys in the Keychain, and the theme "Match macOS".
 
 ## Models
 
@@ -567,6 +653,9 @@ start.
 | Logs | `%APPDATA%\Sidelight\logs`: what Sidelight did and any problems (app and window names, the commands you ran, now and then part of a model's answer), never screenshots or page text; secrets hidden | Up to 4 MB, oldest dropped first |
 | Speech models | The Hugging Face cache in your user folder | Until you delete them; nothing of yours is in them |
 
+On a Mac, `%APPDATA%\Sidelight` is `~/Library/Application Support/Sidelight` and Windows Credential Manager is your
+login Keychain.
+
 **Delete my history…** clears the chat, deletes your chat history and the conversations the Copilot runtime keeps on
 disk, and empties the logs; settings, keys and environments stay. Nothing is collected or sent anywhere: there's no
 telemetry. When
@@ -616,6 +705,13 @@ a background thread goes to the log. When a session didn't end the way it should
   Capture → Hide Sidelight from all screenshots and screen sharing** is off.
 - **There's no Run on a command.** Only finished replies get it, on blocks tagged as PowerShell or cmd (or a shell),
   and only with **Settings → Do it → Offer Run on commands in replies** on.
+- **On a Mac, a feature says it needs a permission,** or screenshots show the desktop without other apps' windows.
+  Turn Sidelight (from source: the app you start it from, such as Terminal) on in **System Settings → Privacy &
+  Security → Accessibility** or **Screen Recording**, then quit and start Sidelight again. A rebuilt app counts as a
+  new one for macOS: turn it off and on again in those lists (or `tccutil reset All com.sidelight.desktop`).
+- **The self-test on a Mac:** `/Applications/Sidelight.app/Contents/MacOS/Sidelight --self-test ~/Desktop/check.txt`
+  (from source: `.venv/bin/python -m sidelight --self-test`). It also says which permissions are still to give. The
+  log is in `~/Library/Application Support/Sidelight/logs`.
 - **A command that works in a terminal fails under Run.** It runs without a window and can't take input: a command
   that asks a question (a confirmation, a password) fails instead of waiting. Most have a flag that skips the
   question (`-Confirm:$false`, `--yes`). A command that keeps running (a server, a watcher) is stopped after the time
@@ -705,6 +801,32 @@ from source).
 - *"Couldn't replace dist\exe":* a Sidelight started from `dist\exe` is still running. Close it, then build again.
 - `build\` (PyInstaller's work files), `dist\` and `.venv-build\` are ignored by git and safe to delete.
 
+## Building the Mac app
+
+On a Mac, the same `scripts/build_app.py` builds **Sidelight.app**, with the same checks.
+
+1. **Make a build environment** (once): `uv venv .venv-build --python 3.13 --seed` (or `python3 -m venv .venv-build`
+   with python.org's or Homebrew's Python), then `.venv-build/bin/python -m pip install -e ".[build]"`.
+2. **Build:** `.venv-build/bin/python scripts/build_app.py`. It draws the icon, bundles everything with PyInstaller
+   (pyobjc included), writes the Info.plist (the texts macOS shows when Sidelight asks for the microphone or for your
+   browser's tabs, and `LSUIElement`, so there's no Dock icon), signs the app ad hoc, checks that every file in it
+   came from this Python or macOS, and runs the built app's self-test without opening a window. Then `dist/` has:
+
+   | In `dist/` | |
+   | --- | --- |
+   | `Sidelight.app` | The app, ready to open or to drag to Applications |
+   | `Sidelight-<version>-macos-<arch>.zip` | What you share: the app and a read-me (made with `ditto`, which keeps the app's links) |
+   | `Sidelight-<version>-macos-<arch>.zip.sha256` | The zip's SHA-256 (`shasum -a 256 -c` checks it) |
+
+   `--no-zip` and `--zip-only` work as on Windows.
+3. **Sign and notarize** (optional, recommended): with a Developer ID certificate, sign `dist/Sidelight.app` with
+   `codesign --force --deep --options runtime --entitlements <a plist with com.apple.security.device.audio-input>
+   --sign "Developer ID Application: …"`, make the zip with `--zip-only`, notarize it with `xcrun notarytool submit
+   --wait` and staple the app (`xcrun stapler staple`). Unnotarized, macOS asks once before it opens the app.
+
+macOS keeps permissions per app signature: after you install a newly built (ad-hoc signed) app, turn its
+Accessibility and Screen Recording permissions off and on again.
+
 ## How it works
 
 ```
@@ -747,6 +869,7 @@ SidelightPanel (translucent, always on top) ◄── streamed Markdown, capture
 | `sidelight/ui/capture_shield.py` | Sidelight's windows on the screen show in screen sharing, but are hidden from capture for the moment Sidelight takes its own screenshots |
 | `sidelight/voice/` | Microphone listing and recording, silence detection, pause detection, local Whisper transcription, the dictation controller |
 | `sidelight/platform/` | Win32 bindings (incl. making a window smaller beside Sidelight and putting it back, job objects), global hotkeys, keyboard and mouse input (`SendInput`), UI Automation (elements, fields, controls, code editors, browser tabs, page text), app names |
+| `sidelight/platform/desktop.py`, `accessibility.py`, `capabilities.py`, `macos/`, `linux/` | The same desktop for every system: `desktop` (windows, monitors, the pointer, making room, hiding from capture) and `accessibility` hand each call to Windows' code above, to the Mac's (`macos/`: Quartz window lists and events, the Accessibility API, Carbon hotkeys, the pasteboard, permissions; through pyobjc) or to the Linux stub; `capabilities` says what works here and which macOS permission is missing |
 | `sidelight/llm/` | GitHub Copilot (Copilot SDK, and deleting its conversations from disk), OpenAI-compatible, Azure, Anthropic and demo providers (streaming) |
 | `sidelight/chat/` | The conversation (what the model gets of it), the chat history kept on this PC (`history.py`), and the streaming worker |
 | `sidelight/config.py` | Settings and secret storage |
@@ -764,8 +887,12 @@ SidelightPanel (translucent, always on top) ◄── streamed Markdown, capture
 .venv\Scripts\python scripts\render_preview.py docs\displays-menu.png --displays # displays menu (your monitors)
 ```
 
+On a Mac or Linux: the same commands with `.venv/bin/…` and `/` (the tests never touch the real desktop: the macOS
+frameworks are replaced by fakes, and `tests/test_macos.py` checks the Mac's code with them).
+
 [CI](.github/workflows/ci.yml) runs ruff and the tests on Windows with Python 3.11 and 3.13 (what the app is built
-with), for every push to `main` and every pull request. Its actions are pinned to commits.
+with), and on macOS and Ubuntu with Python 3.13, for every push to `main` and every pull request. Its actions are
+pinned to commits.
 
 ## Roadmap
 
