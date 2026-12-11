@@ -117,7 +117,12 @@ def test_a_mac_opens_settings_at_permissions_once_and_restarts_sidelight_to_appl
     monkeypatch.setattr(permissions, "holder", lambda: "Sidelight")
     monkeypatch.setattr(permissions, "relaunch_command", lambda pid: ["restart", str(pid)])
     spawned, quit_calls = [], []
-    monkeypatch.setattr(app_module.subprocess, "Popen", lambda command, **options: spawned.append(command))
+    popen = app_module.subprocess.Popen  # what else runs meanwhile (Linux's ctypes runs ldconfig) still runs
+
+    def spawn(command, **options):
+        return spawned.append(command) if command[0] == "restart" else popen(command, **options)
+
+    monkeypatch.setattr(app_module.subprocess, "Popen", spawn)
     monkeypatch.setattr(app_module, "leave_event_loop", lambda: quit_calls.append(True))
 
     def started() -> SidelightApp:
