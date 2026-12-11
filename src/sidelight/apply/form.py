@@ -32,6 +32,7 @@ class FormField:
     autocomplete: str = ""
     placeholder: str = ""
     group: str = ""  # the label of the group around it (a fieldset's legend, a role=group's label)
+    section: str = ""  # the heading it's under ("Education 2", "Work Experience")
     required: bool = False
     value: str | list[str] = ""  # what it said when Sidelight read it
     options: list[str] = field(default_factory=list)
@@ -62,6 +63,7 @@ class FormField:
             autocomplete=_text(data.get("autocomplete"), 100),
             placeholder=_text(data.get("placeholder"), MAX_LABEL),
             group=_text(data.get("group"), MAX_LABEL),
+            section=_text(data.get("section"), 100),
             required=data.get("required") is True,
             value=value,
             options=[text for text in (_text(o, MAX_LABEL) for o in options[:MAX_OPTIONS]) if text],

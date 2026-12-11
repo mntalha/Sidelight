@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from sidelight.apply.assistant import Review
+from sidelight.apply.learning import Learned
 from sidelight.apply.live import (
     ANOTHER,
     ASK,
@@ -49,7 +50,6 @@ from sidelight.apply.live import (
     Question,
 )
 from sidelight.apply.mapping import DRAFT, FILE_SOURCE, KEEP, SAVED, Proposal
-from sidelight.apply.profile import SavedAnswer
 from sidelight.platform import BACKEND
 from sidelight.ui.icons import set_glyph
 from sidelight.ui.text import plain_tooltip
@@ -123,7 +123,7 @@ def proposal_text(proposal: Proposal) -> str:
     if proposal.source == SAVED:
         return f"{value} · from your saved answers"
     if proposal.source == KEEP:
-        return f"Already filled in: {value}"
+        return f"Already filled in: {value}" if value else f"Left empty ({proposal.reason})"
     if proposal.fillable:
         return value
     return "You fill this" + (f" ({proposal.reason})" if proposal.reason else "")
@@ -258,6 +258,8 @@ class QuestionCard(_Card):
         q = self.question
         if q.mode == CONSENT:
             note = "Only you can agree to this: choose an answer only if you agree. Sidelight asks again next time."
+        elif q.tried:  # what's in it now, the page says, isn't right
+            note = f"The page doesn't take “{_short(q.tried)}” here. What should Sidelight put in?"
         else:
             note = "Sidelight doesn't know this one. What should it put in?"
             if not q.required:
@@ -362,6 +364,8 @@ class QuestionCard(_Card):
             edit = QLineEdit()
             edit.returnPressed.connect(self._fill_text)
         edit.setAccessibleName(f"Your answer: {self.question.label}")
+        if self.question.mode == ASK and self.question.tried:  # to correct, rather than type again
+            edit.setPlainText(self.question.tried) if multiline else edit.setText(self.question.tried)
         self.text_edit = edit
         self.body.addWidget(edit)
 
@@ -680,7 +684,7 @@ class ExtensionCard(_Card):
 
 class RememberCard(_Card):
     """``check_clicked()``: read the user's own answers from the page. Then ``remember_clicked(answers)``: keep these
-    (:class:`sidelight.apply.profile.SavedAnswer`); ``declined()``: not now."""
+    (:class:`sidelight.apply.learning.Learned`); ``declined()``: not now."""
 
     check_clicked = Signal()
     remember_clicked = Signal(list)
@@ -688,7 +692,7 @@ class RememberCard(_Card):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__("history", "Remember your answers?", parent)
-        self.answers: list[SavedAnswer] = []
+        self.answers: list[Learned] = []
         self.rows: list[_Row] = []
         self.intro = _label("Dim")
         self.intro.setText(
@@ -705,7 +709,7 @@ class RememberCard(_Card):
         self.no_button.clicked.connect(lambda: self.is_open and self.declined.emit())
         self._add_buttons(self.check_button, self.yes_button, self.no_button)
 
-    def show_answers(self, answers: list[SavedAnswer]) -> None:
+    def show_answers(self, answers: list[Learned]) -> None:
         """What the user filled in themselves: ask whether to remember it (each one can be unticked)."""
         for row in self.rows:
             row.setParent(None)
@@ -719,6 +723,7 @@ class RememberCard(_Card):
         )
         for answer in answers:
             value = _short(answer.answer) + (" · for reference only" if answer.reference_only else "")
+            value += f" · {answer.place}" if answer.place else ""
             row = _Row(answer.question, value, tickable=True, tip=answer.answer if len(answer.answer) > SHOWN_CHARS else "")
             self.rows.append(row)
             self.body.insertWidget(self.body.count(), row)

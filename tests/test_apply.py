@@ -23,6 +23,7 @@ from sidelight.apply.answers import (
 from sidelight.apply.browser import NO_PAGE, BrowserNotRunning, NoApplicationPage
 from sidelight.apply.fill_page import DRAFTED, FILLED, NEEDED, FieldResult, FillReport
 from sidelight.apply.form import Form, FormField
+from sidelight.apply.learning import remembered
 from sidelight.apply.mapping import (
     APPLY_SYSTEM_PROMPT,
     DRAFT,
@@ -31,17 +32,20 @@ from sidelight.apply.mapping import (
     NEVER,
     PROFILE,
     SAVED,
+    Proposal,
     apply_request,
     merge,
     model_fields,
+    model_hints,
     parse_answer,
     propose,
-    remembered,
 )
 from sidelight.apply.profile import (
     DECLINE,
     REFERENCE,
     Documents,
+    Education,
+    Experience,
     Links,
     Profile,
     SavedAnswer,
@@ -115,7 +119,7 @@ def test_the_profile_round_trips_through_profile_json_in_the_settings_folder(tmp
     monkeypatch.setenv("SIDELIGHT_HOME", str(tmp_path))
     assert profile_path() == tmp_path / "profile.json" and load_profile() == Profile()  # nothing saved yet
     new = Profile()
-    assert new.version == 1 and all(getattr(new.eeo, f) == DECLINE for f in vars(new.eeo))
+    assert new.version == 1 and all(getattr(new.eeo, f) == DECLINE for f in vars(new.eeo) if f != "other")
     profile = ada(tmp_path, saved_answers=[SavedAnswer("How did you hear about us?", "A friend", "text", "2026-12-01")])
     save_profile(profile)
     assert load_profile() == profile
@@ -165,7 +169,8 @@ def test_the_rules_fill_what_the_profile_settles_and_never_what_only_the_user_ma
     assert proposals["f18"].ask and proposals["f19"].ask  # for the model (a draft) or the user
     assert proposals["f20"].ask and not proposals["f20"].fillable  # a referrer's email isn't the user's
     assert shown["f21"] == (KEEP, "Ada already")  # what the user typed is left as it is
-    assert [f.id for f in model_fields(list(proposals.values()))] == ["f11", "f18", "f19", "f20"]
+    # The model gets what's left, and the guesses that aren't certain: "United Kingdom +44" isn't "United Kingdom".
+    assert [f.id for f in model_fields(list(proposals.values()))] == ["f9", "f11", "f18", "f19", "f20"]
 
 
 def test_a_cover_letter_is_attached_only_when_saved_and_only_where_the_page_takes_it(tmp_path):
@@ -241,6 +246,173 @@ def test_autofill_reads_the_tab_in_view_else_the_one_used_last():
 
     assert choose_tab(Tabs(), ["C", "B", "A"])["targetId"] == "C"  # DevTools lists the most recent first
     assert choose_tab(Tabs(visible="B"), ["C", "B", "A"])["targetId"] == "B"
+
+
+# ---- education, companies, phones ---------------------------------------------------------------------------------
+
+
+def schooled(**changes) -> Profile:
+    """Someone with two master's degrees and a bachelor's, listed as the user listed theirs."""
+    changes.setdefault("education", [
+        Education("Northwestern University", "M.S.", "Computer Science"),
+        Education("Istanbul Technical University", "M.S.", "Electronics Engineering", location="Istanbul, Turkey"),
+        Education("Selcuk University", "B.S.", "Electrical & Electronics Engineering"),
+    ])
+    return ada(**changes)
+
+
+def test_degrees_are_understood_as_levels_whatever_the_wording():
+    from sidelight.apply.education import BACHELOR, DOCTORATE, MASTER, completed, degree_level, degree_option
+
+    levels = [degree_level(d) for d in ("M.S.", "MSc", "Master of Science in CS", "MBA", "B.S.", "BEng",
+                                        "Ph.D.", "DPhil", "EdD", "Doctor of Philosophy")]
+    assert levels == [MASTER] * 4 + [BACHELOR] * 2 + [DOCTORATE] * 4
+    assert not completed(Education(degree="Ph.D. candidate")) and not completed(Education(degree="PhD", end="Present"))
+    wordings = {
+        ("Bachelor's Degree", "Master's Degree", "Doctorate"): "Master's Degree",
+        ("Bachelors", "Masters", "Doctoral degree"): "Masters",
+        ("Undergraduate degree", "Graduate degree – Master's", "Graduate degree – PhD"): "Graduate degree – Master's",
+        ("BS/BA", "MS/MA", "PhD"): "MS/MA",
+        ("Bachelor of Science", "Master of Arts", "Master of Science"): "Master of Science",  # the same kind, too
+    }
+    for options, wanted in wordings.items():
+        assert degree_option("M.S.", list(options))[0] == wanted
+    assert degree_option("PhD", ["Masters", "Ph.D. or equivalent"])[0] == "Ph.D. or equivalent"
+    assert degree_option("M.S.", ["Bachelor's Degree", "Doctorate"]) == (None, False)  # never a literal guess
+
+
+def test_the_highest_degree_and_questions_about_degrees_are_answered_from_the_education():
+    form = Form("u", "t", "", [
+        field("f1", "select", "Highest level of education", options=["High School", "Bachelor's Degree", "Master's Degree",
+                                                                     "Doctorate"]),
+        field("f2", "radio", "Do you have a Master's degree or higher?", options=["Yes", "No"]),
+        field("f3", "radio", "Do you have a PhD?", options=["Yes", "No"]),
+        field("f4", "select", "Do you have a Bachelor's degree or equivalent?", options=["Yes", "No"]),
+        field("f5", "radio", "Do you have a Bachelor's degree in Computer Science or a related field?", options=["Yes", "No"]),
+        field("f6", "select", "Highest Education Level of Caregiver/Parent", options=["Bachelor's Degree", "Master's Degree"]),
+    ])
+    proposals = propose(form, schooled())
+    assert [(p.source, p.value, p.check) for p in proposals[:5]] == [
+        (PROFILE, "Master's Degree", False), (PROFILE, "Yes", False), (PROFILE, "No", False), (PROFILE, "Yes", False),
+        (PROFILE, "Yes", True),  # "a related field" takes judgement: the model may correct it
+    ]
+    assert not proposals[5].fillable  # someone else's education isn't the user's
+    assert [f.id for f in model_fields(proposals)] == ["f5", "f6"]
+    unfinished = schooled(education=[Education("MIT", "Ph.D. candidate", "Physics"), Education("Yale", "B.A.", "Physics")])
+    assert propose(form, unfinished)[0].value == "Bachelor's Degree" and propose(form, unfinished)[2].value == "No"
+
+
+def test_each_education_group_of_a_form_is_filled_from_its_own_entry():
+    groups = [  # one section per entry, numbered as Workday's
+        field("f1", "text", "Country", section="My Information"),
+        *(field(f"f{i}{n}", kind, label, section=f"Education {n}", options=options)
+          for n in (1, 2) for i, (kind, label, options) in enumerate((
+              ("text", "School or University", []), ("select", "Degree", ["Bachelor's Degree", "Master's Degree"]),
+              ("text", "Field of Study", []), ("text", "Country", []), ("text", "City", [])), 2)),
+    ]
+    proposals = {p.field.id: p for p in propose(Form("u", "t", "", groups), schooled())}
+    shown = {fid: (p.source, p.value) for fid, p in proposals.items()}
+    assert shown["f1"] == (PROFILE, "United Kingdom")  # where the user lives, not where they studied
+    assert [shown[f"f{i}1"] for i in (2, 3, 4)] == [
+        (PROFILE, "Northwestern University"), (PROFILE, "Master's Degree"), (PROFILE, "Computer Science"),
+    ]
+    assert [shown[f"f{i}2"] for i in (2, 4, 5, 6)] == [
+        (PROFILE, "Istanbul Technical University"), (PROFILE, "Electronics Engineering"), (PROFILE, "Turkey"),
+        (PROFILE, "Istanbul"),
+    ]
+    where = proposals["f51"]  # where Northwestern is: the model knows from its name
+    assert where.ask and not where.fillable and "education 1 in the user's profile: Northwestern University" in where.about
+    repeated = [field(f"f{n}{i}", "text", label, section="Education") for n in (1, 2, 3)
+                for i, label in enumerate(("School", "Major"))]  # one section, the fields repeated: Oracle's
+    values = [p.value for p in propose(Form("u", "t", "", repeated), schooled())]
+    assert values == ["Northwestern University", "Computer Science", "Istanbul Technical University", "Electronics Engineering",
+                      "Selcuk University", "Electrical & Electronics Engineering"]
+    questions = [  # questions that mention a school or a degree, not fields of an entry
+        field("f1", "radio", "Do you hold a professional qualification such as a CPA?", options=["Yes", "No"]),
+        field("f2", "textarea", "Professional qualifications"),
+        field("f3", "textarea", "Briefly describe what you contributed to the team", section="Work Experience"),
+        field("f4", "text", "Name of a reference from your school or university who knows your work"),
+    ]
+    working = schooled(experience=[Experience("Microsoft", "Applied Scientist", start="2021", end="Present")])
+    assert not any(p.fillable for p in propose(Form("u", "t", "", questions), working))
+
+
+def test_each_job_of_a_form_is_filled_from_its_own_entry_and_the_current_one_has_no_end():
+    jobs = [
+        field(f"f{n}{i}", kind, label, section=f"Work Experience {n}", options=["Yes", "No"] if kind == "checkbox" else [])
+        for n in (1, 2) for i, (kind, label) in enumerate((
+            ("text", "Company"), ("text", "Job Title"), ("text", "From"), ("text", "To"),
+            ("checkbox", "I currently work here"), ("textarea", "Description")), 1)
+    ]
+    worked = ada(experience=[Experience("Microsoft", "Applied Scientist", start="2021", end="Present"),
+                             Experience("Example Labs", "Engineer", start="2018", end="2021")])
+    proposals = {p.field.id: p for p in propose(Form("u", "t", "", jobs), worked)}
+    shown = {fid: (p.source, p.value) for fid, p in proposals.items()}
+    assert [shown[f"f1{i}"] for i in range(1, 6)] == [
+        (PROFILE, "Microsoft"), (PROFILE, "Applied Scientist"), (PROFILE, "2021"), (KEEP, ""), (PROFILE, "Yes"),
+    ]  # still there: no end, and "I currently work here" ticked
+    assert [shown[f"f2{i}"] for i in range(1, 6)] == [
+        (PROFILE, "Example Labs"), (PROFILE, "Engineer"), (PROFILE, "2018"), (PROFILE, "2021"), (KEEP, ""),
+    ]
+    description = proposals["f26"]  # the model writes it from the CV, knowing which job it's about
+    assert description.ask and description.about.startswith("experience 2 in the user's profile: Engineer at Example Labs")
+
+
+def test_an_answer_about_one_company_is_kept_for_that_company_only():
+    from sidelight.apply.learning import learning
+
+    profile = Profile.from_dict({"first_name": "Ada", "saved_answers": [
+        {"question": "Have you previously worked for or are you currently working for Workday?", "answer": "No", "kind": "radio"},
+        {"question": "How did you hear about us?", "answer": "LinkedIn", "kind": "text"},
+        {"question": "Have you worked here before?", "answer": "Yes", "kind": "radio"},  # which company's, though?
+    ]})
+    assert [a.company for a in profile.saved_answers] == ["workday", "", ""]  # tagged as it loads
+    assert "(about workday only)" in facts(profile) and "worked here" not in facts(profile)
+
+    def question(label: str, url: str = "https://acme.wd1.myworkdayjobs.com/External/job/x/apply") -> Proposal:
+        return propose(Form(url, "Apply", "", [field("f1", "radio", label, options=["Yes", "No"])]), profile)[0]
+
+    assert (question("Have you previously worked for or are you currently working for Workday?").source,
+            question("Have you previously worked for or are you currently working for Workday?").value) == (SAVED, "No")
+    microsoft = question("Have you previously worked for or are you currently working for Microsoft?")
+    assert not microsoft.fillable and microsoft.ask and "Microsoft" in microsoft.about.title()  # never Workday's answer
+    here = Form("https://acme.wd1.myworkdayjobs.com/External/job/x/apply", "Apply", "",
+                [field("f1", "radio", "Have you ever worked for us?", options=["Yes", "No"])])
+    assert learning(here.fields[0], "Yes", here, profile).company == "acme"
+    assert not question("Have you ever worked for us?", "https://globex.wd1.myworkdayjobs.com/x").fillable
+    others = Form("u", "t", "", [
+        field("f1", "radio", "Are you legally authorized to work in Canada?", options=["Yes", "No"]),
+        field("f2", "radio", "Do you have experience working with Python?", options=["Yes", "No"]),
+    ])
+    authorized, python = propose(others, ada(work_authorization=[WorkAuthorization("Canada", "Yes", "No")]))
+    assert (authorized.source, authorized.value) == (PROFILE, "Yes") and python.about == ""  # a place, a skill
+
+
+def test_the_phone_goes_in_as_the_form_asks_for_it():
+    profile = ada(country="United States")
+    split = Form("u", "t", "", [
+        field("f1", "select", "Country Code", options=["Canada (+1)", "United Kingdom (+44)", "United States (+1)"]),
+        field("f2", "tel", "Phone Number"),
+    ])
+    assert [p.value for p in propose(split, profile)] == ["United States (+1)", "4155550100"]
+    search = Form("u", "t", "", [field("f1", "combobox", "Country Phone Code"), field("f2", "text", "Phone Number")])
+    assert [p.value for p in propose(search, profile)] == ["United States", "4155550100"]
+    short = propose(Form("u", "t", "", [field("f1", "tel", "Phone", max_length=10)]), profile)[0]
+    assert short.ask and not short.fillable and "+1 415 555 0100" in short.about  # never cut short: the model writes it
+    answer = parse_answer('{"f1": {"value": "4155550100", "source": "profile"}}', [short.field], profile)["f1"]
+    assert (answer.source, answer.value) == (PROFILE, "4155550100")  # the user's own number, written to fit
+    typed_once = ada(country="United States", saved_answers=[SavedAnswer("Phone Number", "4155550100", "tel")])
+    whole = propose(Form("u", "t", "", [field("f1", "tel", "Phone Number")]), typed_once)[0]
+    assert (whole.source, whole.value) == (PROFILE, "+1 415 555 0100")  # what the profile says comes first
+
+
+def test_a_saved_answer_counts_for_the_same_question_in_other_words():
+    saved = [SavedAnswer("Willing to relocate?", "Yes", "radio"), SavedAnswer("Desired salary", "150,000", "text")]
+    assert find_saved("Are you open to relocation?", saved).answer == "Yes"
+    assert find_saved("What are your salary expectations?", saved).answer == "150,000"
+    assert find_saved("Are you willing to travel?", saved) is None
+    form = Form("u", "t", "", [field("f1", "radio", "Are you open to relocation?", options=["Yes", "No"])])
+    assert propose(form, ada(saved_answers=saved, willing_to_relocate=""))[0].source == SAVED
 
 
 # ---- the model --------------------------------------------------------------------------------------------------------
@@ -373,6 +545,23 @@ def test_the_job_posting_is_found_for_a_workday_application_and_others(monkeypat
     assert posting.find_posting(fetch, "https://boards.greenhouse.io/acme/jobs/7", page_text)[1] == posting.JOB_PAGE
     assert posting.find_posting(lambda *args: "", "https://example.com/jobs/8/apply", "First name") == ("", "")
 
+    oracle = "https://abcd.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/25031/apply/section/1"
+    oracle_api = ("https://abcd.fa.ocs.oraclecloud.com/hcmRestApi/resources/latest/recruitingCEJobRequisitionDetails"
+                  "?expand=all&onlyData=true&finder=ById;Id=%2225031%22,siteNumber=CX_1")
+    assert posting.oracle_api(oracle) == oracle_api
+    assert posting.oracle_api(oracle.replace("/apply/section/1", "?utm_medium=jobshare")) == oracle_api
+    assert posting.oracle_api("https://abcd.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/requisitions") is None
+    assert posting.oracle_api(apply_url) is None and posting.workday_api(oracle) is None
+    details = json.dumps({"items": [{"Title": "Applied Scientist", "PrimaryLocation": "Seattle, WA",
+                                     "ShortDescriptionStr": "<p>Join the search team.</p>",
+                                     "ExternalDescriptionStr": html, "ExternalQualificationsStr": "<ul><li>PhD</li></ul>"}]})
+    assert posting.oracle_text(details) == (
+        "Applied Scientist\n\nSeattle, WA\n\nJoin the search team.\n\nAbout the role\nYou will build research tools & "
+        "ship them.\nResponsibilities: design experiments\nQualifications: Python\n\nPhD")
+    assert posting.oracle_text('{"items": [{"Title": "Applied Scientist"}]}') == "" == posting.oracle_text("<html>")
+    text, source = posting.find_posting(lambda address, as_json: details if address == oracle_api else "", oracle, "")
+    assert source == posting.ORACLE and text.startswith("Applied Scientist")
+
 
 def test_drafts_get_the_cv_and_the_job_posting_fenced_off(tmp_path):
     from sidelight.apply.mapping import suggest_messages
@@ -412,7 +601,7 @@ def test_questions_match_when_they_read_the_same_or_nearly():
 def test_saved_answers_fill_in_the_same_question_and_only_with_one_of_its_choices():
     profile = ada(saved_answers=[
         SavedAnswer("How did you hear about us?", "A friend", "text"),
-        SavedAnswer("Have you ever interviewed at Example Labs before?", "No", "combobox"),
+        SavedAnswer("Have you ever interviewed at Example Labs before?", "No", "combobox", company="example labs"),
         SavedAnswer("Why do you want to work here?", "I love your mission.", REFERENCE),
         SavedAnswer("Do you require visa sponsorship to work in the UK?", "No", "combobox"),  # typed in the editor
     ])
@@ -461,13 +650,16 @@ def test_answers_the_user_gave_are_remembered_but_never_secrets_or_what_only_the
         "f10": "I'd love to work on Example Labs' research tools.", "f11": "x" * 400, "f12": "4 weeks",
         "f13": "Ada", "f14": "", "f15": "Yes", "f16": "Something", "f17": "No", "f18": ["I agree to the terms"],
     }
-    found = {a.question: a for a in remembered(form, current, {"f12": "4 weeks", "f13": ""})}
+    found = {a.question: a for a in remembered(form, current, {"f12": "4 weeks", "f13": ""}, ada())}
     assert set(found) == {
-        "How did you hear about us?", "Have you ever interviewed at Example Labs before?",
-        "Tell us about a project you're proud of", "First name",
+        "How did you hear about us?", "Have you ever interviewed at Example Labs before?", "Veteran status",
+        "Tell us about a project you're proud of", "First name", "Will you require visa sponsorship to work in the US?",
     }  # never "Why do you want to work here?": written for this job
     assert (found["How did you hear about us?"].answer, found["How did you hear about us?"].kind) == ("A friend at work", "text")
-    assert found["Have you ever interviewed at Example Labs before?"].kind == "combobox"
+    interviewed = found["Have you ever interviewed at Example Labs before?"]
+    assert (interviewed.kind, interviewed.company) == ("combobox", "example labs")  # for Example Labs only
+    assert found["Veteran status"].where == "eeo.veteran"  # with the self-identification answers
+    assert found["Will you require visa sponsorship to work in the US?"].where == "authorization.needs_sponsorship.United States"
     assert found["Tell us about a project you're proud of"].kind == REFERENCE  # long free text
     assert found["First name"].updated  # dated, for the editor
 
@@ -500,6 +692,7 @@ class FakePage:
         self.kinds = {f.id: f.kind for f in form.fields}
         self.values: dict = {f.id: f.value for f in form.fields}
         self.stubborn, self.later = set(stubborn), list(later)
+        self.flagged: dict[str, str] = {}  # what the page says is wrong, by field
         self.calls: list[tuple] = []
         self.files: dict[str, str] = {}
 
@@ -525,6 +718,8 @@ class FakePage:
         self.calls.append((function, *args))
         if function in ("guard", "show", "mark", "comboDone", "comboSearch"):
             return True
+        if function == "errors":
+            return {i: self.flagged[i] for i in args[0] if i in self.flagged}
         if function == "has":
             return [i for i in args[0] if i in self.values]
         if function == "values":
@@ -718,6 +913,112 @@ def test_a_question_about_the_job_gets_a_suggestion_to_edit_and_is_never_remembe
     assert written == [("f1", "Version 1, edited", ""), ("f1", "", "the job description you pasted")]
     assert page.values["f1"] == "My own words, from Version 3" and learned == []
     assert [(r.status, r.remembered) for r in report.results] == [(ANSWERED, False)]
+
+
+def test_where_a_school_is_comes_from_the_model_and_what_the_user_adds_goes_into_that_entry():
+    from sidelight.apply.learning import apply_learned
+    from sidelight.apply.live import FILL, Answer
+
+    form = Form("https://jobs.example.com/apply/1", "Engineer", "", [
+        field(f"f{n}{i}", "text", label, section=f"Education {n}")
+        for n in (1, 2) for i, label in enumerate(("School", "Country", "City", "GPA"), 1)
+    ])
+    proposals = propose(form, schooled())
+    pending = model_fields(proposals)
+    assert [f.id for f in pending] == ["f12", "f13", "f14", "f24"]
+    said = parse_answer('{"f12": {"value": "United States", "source": "profile"}, "f13": {"value": "Evanston", '
+                        '"source": "profile"}, "f14": {"value": null, "source": "skip"}}', pending, schooled(),
+                        hints=model_hints(proposals))
+    page, report, asked, learned, _ = live(form, merge(proposals, said), Answer(1, FILL, "3.9", True),
+                                           Answer(2, FILL, "3.6", True), profile=schooled())
+    assert [q.field_id for q in asked] == ["f14", "f24"]
+    assert [page.values[f"f{n}{i}"] for n in (1, 2) for i in (1, 2, 3, 4)] == [
+        "Northwestern University", "United States", "Evanston", "3.9", "Istanbul Technical University", "Turkey",
+        "Istanbul", "3.6",
+    ]
+    assert [(a.where, a.answer) for a in learned] == [
+        ("education.0.gpa", "3.9"), ("education.1.gpa", "3.6"),
+        ("education.0.country", "United States"), ("education.0.city", "Evanston"),  # left as the model said: kept
+    ]
+    profile = schooled()
+    for item in learned:
+        apply_learned(profile, item)
+    assert [(e.location, e.gpa) for e in profile.education[:2]] == [("Evanston, United States", "3.9"),
+                                                                    ("Istanbul, Turkey", "3.6")]
+    assert report.located == ["Northwestern University: Evanston, United States"] and report.kept == []
+    assert propose(form, profile)[1].value == "United States" and propose(form, profile)[1].source == PROFILE
+
+
+def test_what_the_page_says_is_wrong_gets_one_more_try_and_then_the_user_is_asked():
+    from sidelight.apply.fill_page import ANSWERED
+    from sidelight.apply.live import FILL, Answer
+
+    profile = ada(postal_code="N1 9GU")
+    form = Form("https://jobs.example.com/apply/1", "Engineer", "", [field("f1", "tel", "Phone"),
+                                                                       field("f2", "text", "Postal code")])
+    page = FakePage(form)
+    page.flagged = {"f1": "Enter 10 digits.", "f2": "Enter a valid ZIP code."}  # once Sidelight has filled them in
+    tried = []
+
+    def repair(f, current, said, cancel):
+        tried.append((f.id, current, said))
+        if f.id == "f1":
+            del page.flagged["f1"]
+            return "4155550100", ""
+        return "", "the profile has no ZIP code"
+
+    page, report, asked, learned, _ = live(form, propose(form, profile), Answer(1, FILL, "94103", False), page=page,
+                                           on_ask=lambda question, page: page.flagged.clear(), profile=profile,
+                                           repair=repair)
+    assert tried == [("f1", "+1 415 555 0100", "Enter 10 digits."), ("f2", "N1 9GU", "Enter a valid ZIP code.")]
+    assert [(q.field_id, q.why, q.tried) for q in asked] == [("f2", "The page says: Enter a valid ZIP code.", "N1 9GU")]
+    assert page.values == {"f1": "4155550100", "f2": "94103"}
+    assert [(r.field_id, r.status, r.value) for r in report.results] == [("f1", FILLED, "4155550100"),
+                                                                        ("f2", ANSWERED, "94103")]
+
+
+def test_what_the_user_types_on_the_page_themselves_is_kept_too():
+    from sidelight.apply.fill_page import ANSWERED
+    from sidelight.apply.live import LEAVE, Answer
+
+    profile = ada(saved_answers=[SavedAnswer("Notice period", "4 weeks", "text")])
+    form = Form("https://jobs.example.com/apply/1", "Engineer at Example Labs", "", [
+        field("f1", "text", "First Name"), field("f2", "text", "Notice period"),
+        field("f3", "text", "How did you hear about us?"), field("f4", "text", "Postal code"),
+    ])
+
+    def user(question, page):  # instead of answering in the panel, they type on the page
+        page.values.update({"f1": "Augusta", "f2": "2 weeks", "f3": "A friend", "f4": "EC1A 1BB"})
+
+    page, report, asked, learned, _ = live(form, propose(form, profile), Answer(1, LEAVE), Answer(2, LEAVE),
+                                           on_ask=user, profile=profile)
+    assert [q.field_id for q in asked] == ["f3", "f4"]
+    assert [(a.question, a.answer, a.where) for a in learned] == [
+        ("Notice period", "2 weeks", ""), ("How did you hear about us?", "A friend", ""),
+        ("Postal code", "EC1A 1BB", "profile.postal_code"),
+    ]  # not the first name: what the profile says stays as it is
+    assert report.kept == ["Notice period", "How did you hear about us?", "Postal code"]
+    assert [(r.field_id, r.status) for r in report.results][1:] == [("f2", ANSWERED), ("f3", ANSWERED), ("f4", ANSWERED)]
+
+
+def test_answers_about_the_user_go_with_their_self_identification_answers_and_are_used_again():
+    from sidelight.apply.learning import apply_learned
+    from sidelight.apply.live import FILL, Answer
+
+    form = Form("https://jobs.example.com/apply/1", "Engineer", "", [
+        field("f1", "select", "Gender", options=["Female", "Male", "Non-binary"]),  # no "I'd rather not say"
+        field("f2", "select", "Country of citizenship", options=["Turkey", "United Kingdom", "United States"]),
+    ])
+    page, report, asked, learned, _ = live(form, propose(form, ada()), Answer(1, FILL, "Female", True),
+                                           Answer(2, FILL, "Turkey", True), profile=ada())
+    assert [q.field_id for q in asked] == ["f1", "f2"]
+    assert [(a.where, a.answer) for a in learned] == [("eeo.gender", "Female"), ("eeo.other", "Turkey")]
+    profile = ada()
+    for item in learned:
+        apply_learned(profile, item)
+    assert profile.eeo.gender == "Female" and profile.saved_answers == []
+    assert [(p.source, p.value) for p in propose(form, profile)] == [(PROFILE, "Female"), (SAVED, "Turkey")]
+    assert "Turkey" not in facts(profile) and "Female" not in facts(profile)  # never told to the model
 
 
 # ---- Autofill in the panel ----------------------------------------------------------------------------------------

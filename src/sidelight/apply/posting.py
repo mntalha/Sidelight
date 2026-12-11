@@ -1,9 +1,9 @@
 """The job posting an application is for, so drafted answers can be specific to the job: the application page's own
-text when it holds the posting, else the posting fetched by the page itself, from its own site only: Workday's public
-posting data for its application pages, or the posting's own page (the application's address without its /apply
-part, or the page's canonical address). It's found once per posting and kept for the session, so every question and
-every page of the application share it. Everything here comes from the web: it goes to the model fenced off as
-untrusted, with secrets hidden.
+text when it holds the posting, else the posting fetched by the page itself, from its own site only: Workday's or
+Oracle Cloud Recruiting's public posting data for their application pages, or the posting's own page (the
+application's address without its /apply part, or the page's canonical address). It's found once per posting and
+kept for the session, so every question and every page of the application share it. Everything here comes from the
+web: it goes to the model fenced off as untrusted, with secrets hidden.
 """
 
 from __future__ import annotations
@@ -22,8 +22,12 @@ log = logging.getLogger(__name__)
 
 POSTING_CHARS = 12000  # what the model gets of a posting
 FETCH_TIMEOUT_S = 20.0
-WORKDAY, JOB_PAGE, POSTING, PASTED = (
-    "the Workday posting", "the job page", "the job posting", "the job description you pasted"
+WORKDAY, ORACLE, JOB_PAGE, POSTING, PASTED = (
+    "the Workday posting", "the Oracle posting", "the job page", "the job posting", "the job description you pasted"
+)
+_ORACLE_FIELDS = (  # what Oracle Cloud Recruiting's posting data says, in the order it's read
+    "Title", "PrimaryLocation", "ShortDescriptionStr", "ExternalDescriptionStr", "ExternalResponsibilitiesStr",
+    "ExternalQualificationsStr",
 )
 _WORKDAY_HOST = re.compile(r"^([\w-]+)\.wd\d+\.myworkdayjobs\.", re.I)
 _WORKDAY_SITE_HOST = re.compile(r"^wd\d+\.myworkdaysite\.", re.I)
@@ -70,6 +74,26 @@ def workday_api(url: str) -> str | None:
     return urlunparse((parsed.scheme, parsed.netloc, f"/wday/cxs/{tenant}/{site}/job/{where}/{title}", "", "", ""))
 
 
+def oracle_api(url: str) -> str | None:
+    """Where Oracle Cloud Recruiting (its Candidate Experience: ``…/hcmUI/CandidateExperience/<language>/sites/<site>/
+    job/<id>/apply/…``) serves the public data of the posting an application page is for, on the same site. None for
+    other pages."""
+    parsed = urlparse(url)
+    parts = [part for part in parsed.path.split("/") if part]
+    lowered = [part.casefold() for part in parts]
+    if "candidateexperience" not in lowered or "sites" not in lowered:
+        return None
+    site_at = lowered.index("sites") + 1
+    job_at = next((i + 1 for i, part in enumerate(lowered) if part in ("job", "preview") and i + 1 < len(parts)), 0)
+    if site_at >= len(parts) or not job_at:
+        return None
+    if not re.fullmatch(r"[\w-]+", parts[job_at]) or not re.fullmatch(r"[\w-]+", parts[site_at]):
+        return None
+    finder = f'ById;Id=%22{parts[job_at]}%22,siteNumber={parts[site_at]}'
+    path = f"/hcmRestApi/resources/latest/recruitingCEJobRequisitionDetails?expand=all&onlyData=true&finder={finder}"
+    return f"{parsed.scheme}://{parsed.netloc}{path}"
+
+
 def posting_url(url: str) -> str | None:
     """The posting's own page for an application page whose address ends in /apply (or /application, …): the same
     address without that part. None when there's no such part."""
@@ -83,7 +107,7 @@ def posting_url(url: str) -> str | None:
 
 def posting_key(url: str) -> str:
     """What a posting is kept under: the same for every page of its application."""
-    api = workday_api(url)
+    api = workday_api(url) or oracle_api(url)
     if api:
         return api
     parsed = urlparse(posting_url(url) or url)
@@ -165,6 +189,20 @@ def workday_text(body: str) -> str:
     return "\n".join([*head, "", description]).strip() if description else ""
 
 
+def oracle_text(body: str) -> str:
+    """A posting's text from Oracle Cloud Recruiting's posting data (its title, where, and descriptions)."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return ""
+    items = data.get("items") if isinstance(data, dict) else None
+    item = items[0] if isinstance(items, list) and items and isinstance(items[0], dict) else None
+    if item is None:
+        return ""
+    parts = [html_text(str(item.get(key) or "")) for key in _ORACLE_FIELDS]
+    return "\n\n".join(part for part in parts if part) if any(parts[2:]) else ""
+
+
 def find_posting(fetch: Any, url: str, page_text: str, links: list[str] | None = None) -> tuple[str, str]:
     """The text of the job posting the application at ``url`` is for, and where it's from (see the module's
     description): ``page_text`` when it holds the posting, else what ``fetch(address, json)`` (the page fetching
@@ -177,11 +215,10 @@ def find_posting(fetch: Any, url: str, page_text: str, links: list[str] | None =
         result = (clean_posting(page_text), JOB_PAGE)
         keep(url, *result)
         return result
-    api = workday_api(url)
-    if api:
-        text = workday_text(fetch(api, True) or "")
+    for api, read, source in ((workday_api(url), workday_text, WORKDAY), (oracle_api(url), oracle_text, ORACLE)):
+        text = read(fetch(api, True) or "") if api else ""
         if text:
-            result = (clean_posting(text), WORKDAY)
+            result = (clean_posting(text), source)
             keep(url, *result)
             return result
     tried = {url}

@@ -32,6 +32,7 @@ from sidelight.apply.cdp import CDPError
 from sidelight.apply.documents import document_text
 from sidelight.apply.fill_page import FillReport
 from sidelight.apply.form import Form, FormField
+from sidelight.apply.learning import Learned, remembered
 from sidelight.apply.live import Answer
 from sidelight.apply.mapping import (
     MAX_LETTER,
@@ -41,12 +42,12 @@ from sidelight.apply.mapping import (
     baseline_for,
     merge,
     model_fields,
+    model_hints,
     parse_answer,
     propose,
-    remembered,
     suggest_messages,
 )
-from sidelight.apply.profile import Profile, SavedAnswer
+from sidelight.apply.profile import Profile
 from sidelight.chat.streamer import describe_error
 from sidelight.llm.base import ChatProvider
 from sidelight.ui.async_call import run_async
@@ -69,6 +70,10 @@ class Review:
     writer: Callable[[FormField, str, threading.Event], tuple[str, str]] | None = field(
         default=None, repr=False, compare=False
     )
+    # Another value for a field the page says is wrong (the field, its value, what the page said, a stop).
+    repairer: Callable[[FormField, str, str, threading.Event], tuple[str, str]] | None = field(
+        default=None, repr=False, compare=False
+    )
 
 
 def plain_error(error: BaseException, where: str = ApplicationBrowser.label) -> str:
@@ -86,8 +91,8 @@ class ApplyAssistant(QObject):
     proposed = Signal(object)  # Review
     filled = Signal(object)  # FillReport
     asked = Signal(object)  # filling in live: a Question for the user (answer it with answer())
-    learned = Signal(object)  # filling in live: a SavedAnswer the user asked Sidelight to remember
-    recalled = Signal(object)  # list[SavedAnswer]: what the user filled in themselves
+    learned = Signal(object)  # filling in live: something the user told Sidelight, to keep in their profile (Learned)
+    recalled = Signal(object)  # list[Learned]: what the user filled in themselves
     failed = Signal(str, bool)  # what went wrong, and whether there's no browser to work in (or an empty application browser)
     browser_opened = Signal(str)  # "" when it opened (or came forward), else what went wrong
     extension_changed = Signal()  # Sidelight's extension connected, or went away
@@ -211,14 +216,15 @@ class ApplyAssistant(QObject):
             form = browser.read_form(cancel=cancel, progress=report)
             proposals = propose(form, profile)
             note, asked = model_problem, ""
-            pending = model_fields(proposals)
+            pending, hints = model_fields(proposals), model_hints(proposals)
             resume = document_text(profile.documents.cv_path) if provider_factory is not None else ""
             letter = document_text(profile.documents.cover_letter_path, MAX_LETTER) if provider_factory is not None else ""
             if pending and provider_factory is not None and not cancel.is_set():
                 report(f"Asking {model_label} about {len(pending)} question(s)…")
                 try:
-                    messages = apply_messages(form, pending, profile, resume=resume, letter=letter)
-                    answers = parse_answer(self._chat(provider_factory, model, messages, cancel), pending, profile)
+                    messages = apply_messages(form, pending, profile, resume=resume, letter=letter, hints=hints)
+                    reply = self._chat(provider_factory, model, messages, cancel)
+                    answers = parse_answer(reply, pending, profile, hints=hints)
                 except Exception as exc:  # noqa: BLE001 - the rules' proposals still stand
                     log.info("The model couldn't help with the application: %s", exc.__class__.__name__)
                     note = f"Couldn't ask {model_label} ({describe_error(exc)}), so only what your profile settles is filled in."
@@ -228,10 +234,11 @@ class ApplyAssistant(QObject):
                         note = f"{model_label}'s answer couldn't be read, so only what your profile settles is filled in."
                     else:
                         proposals = merge(proposals, answers)
-            writer = None
+            writer = repairer = None
             if provider_factory is not None:
                 writer = self._writer(provider_factory, model, model_label, form, profile, resume, letter)
-            return Review(form, proposals, note, asked, browser.label, browser, resume, writer)
+                repairer = self._repairer(provider_factory, model, model_label, form, profile, resume, letter, hints)
+            return Review(form, proposals, note, asked, browser.label, browser, resume, writer, repairer)
 
         def done(result: object, error: BaseException | None) -> None:
             if generation == self._generation and isinstance(result, Review):
@@ -280,6 +287,38 @@ class ApplyAssistant(QObject):
 
         return write
 
+    @classmethod
+    def _repairer(
+        cls,
+        provider_factory: Callable[[], ChatProvider],
+        model: str,
+        model_label: str,
+        form: Form,
+        profile: Profile,
+        resume: str,
+        letter: str,
+        hints: dict[str, dict[str, str]],
+    ) -> Callable[[FormField, str, str, threading.Event], tuple[str, str]]:
+        """Asks the model for another value for a field the page says is wrong, showing it what the page said."""
+
+        def repair(f: FormField, value: str, said: str, cancel: threading.Event) -> tuple[str, str]:
+            hint = {**hints.get(f.id, {}), "error": said[:300]}
+            if value:
+                hint["guess"] = value[:300]
+            fixing = {f.id: hint}
+            messages = apply_messages(form, [f], profile, resume=resume, letter=letter, hints=fixing)
+            try:
+                found = parse_answer(cls._chat(provider_factory, model, messages, cancel), [f], profile, hints=fixing)
+            except Exception as exc:  # noqa: BLE001 - the user is asked instead
+                log.info("The model couldn't fix a field: %s", exc.__class__.__name__)
+                return "", f"Couldn't ask {model_label} ({describe_error(exc)})."
+            proposal = (found or {}).get(f.id)
+            if proposal is None or not proposal.fillable or proposal.value == value:
+                return "", f"{model_label} didn't find another value."
+            return proposal.value if isinstance(proposal.value, str) else "; ".join(proposal.value), ""
+
+        return repair
+
     # ---- fill it in ----------------------------------------------------------------------------------------------
 
     def fill(self, review: Review, selected: list[str]) -> bool:
@@ -316,7 +355,7 @@ class ApplyAssistant(QObject):
             return browser.fill_live(
                 review.form, review.proposals, profile=profile, answers=answers, cancel=cancel, progress=report,
                 ask=lambda question: self._asked.emit(generation, question), learned=self._learned.emit,
-                write=review.writer, has_resume=bool(review.resume),
+                write=review.writer, repair=review.repairer, has_resume=bool(review.resume),
             )
 
         def done(result: object, error: BaseException | None) -> None:
@@ -347,7 +386,7 @@ class ApplyAssistant(QObject):
         browser = self.source()
         where = browser.label
 
-        def work() -> list[SavedAnswer]:
+        def work() -> list[Learned]:
             if review is not None:
                 try:
                     current = (review.browser or self.browser).read_values(review.form, [f.id for f in review.form.fields])
@@ -355,9 +394,9 @@ class ApplyAssistant(QObject):
                     current = {}
                 if current:
                     filled = report.filled_values() if report is not None else {}
-                    return remembered(review.form, current, baseline_after(review.form, filled))
+                    return remembered(review.form, current, baseline_after(review.form, filled), profile)
             form = browser.read_form(read_options=False)
-            return remembered(form, {f.id: f.value for f in form.fields}, baseline_for(form, profile))
+            return remembered(form, {f.id: f.value for f in form.fields}, baseline_for(form, profile), profile)
 
         run_async(work, lambda result, error: self._done(generation, self.recalled.emit, result, error, where), self)
         return True

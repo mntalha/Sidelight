@@ -18,7 +18,7 @@ from __future__ import annotations
 
 LIBRARY = r"""
 (() => {
-  const VERSION = 7;
+  const VERSION = 8;
   if (globalThis.__sidelightApply && globalThis.__sidelightApply.version === VERSION) return 'ready';
   const ATTR = 'data-sidelight-field';
   const OPTION = 'data-sidelight-option';
@@ -36,6 +36,9 @@ LIBRARY = r"""
   const COLORS = {working: 'rgba(26, 115, 232, 0.95)', filled: 'rgba(46, 160, 67, 0.85)',
                   draft: 'rgba(130, 80, 223, 0.9)', needed: 'rgba(219, 140, 0, 0.95)'};
   const SCROLL_MS = 60;  // a list that only draws the choices in view draws the next ones in this time
+  const ERROR_WORDS = /\b(required|invalid|error|must|please (enter|select|provide|choose|fill|correct)|not valid|incorrect|too (long|short)|(enter|select|choose|provide) (a|an|the|your|one)|format|digits?|cannot be (empty|blank))\b/i;
+  const ERROR_BOXES = '[role="alert"], [aria-live="assertive"], [class*="error" i], [id*="error" i], '
+    + '[data-automation-id*="error" i], [class*="invalid" i], .oj-message-error, .oj-message-summary';
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const clean = (s) => String(s == null ? '' : s).replace(/[\s\u00a0\u200b]+/g, ' ').trim();
   const norm = (s) => clean(s).toLowerCase();
@@ -290,6 +293,15 @@ LIBRARY = r"""
   }
   const atEnd = (box) => box.scrollTop + box.clientHeight >= box.scrollHeight - 2;
   const step = (box) => { box.scrollTop += Math.max(24, Math.floor(box.clientHeight * 0.8)); };
+  async function drawn(el, before, was) {
+    // After a scroll: until a list that draws only the choices in view has drawn the next ones (or a while).
+    for (let i = 0; i < 8; i++) {
+      await sleep(i ? 40 : SCROLL_MS);
+      const now = comboOptions(el, before);
+      if (!now.length || !was.length || now[0] !== was[0] || now[now.length - 1] !== was[was.length - 1]) return now;
+    }
+    return comboOptions(el, before);
+  }
 
   async function allOptions(el, before, options) {
     // Every choice of a long list: scrolled through from the top (and back to where it was).
@@ -299,12 +311,12 @@ LIBRARY = r"""
     const seen = new Set(texts);
     const was = box.scrollTop;
     box.scrollTop = 0;
-    await sleep(SCROLL_MS);
+    let shownNow = await drawn(el, before, options);
     for (let i = 0; i < 120 && seen.size < 300; i++) {
-      for (const text of optionTexts(comboOptions(el, before))) if (!seen.has(text)) { seen.add(text); texts.push(text); }
+      for (const text of optionTexts(shownNow)) if (!seen.has(text)) { seen.add(text); texts.push(text); }
       if (atEnd(box)) break;
       step(box);
-      await sleep(SCROLL_MS);
+      shownNow = await drawn(el, before, shownNow);
     }
     box.scrollTop = was;
     return texts;
@@ -342,9 +354,21 @@ LIBRARY = r"""
     return texts;
   }
 
+  function sectionOf(el, heads) {
+    // The heading a field is under ("Education 2", "Work Experience"): the last one before it.
+    let found = null;
+    for (const head of heads) {
+      if (head.contains(el)) continue;
+      if (head.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) found = head;
+      else break;
+    }
+    return found ? textOf(found).slice(0, 100) : '';
+  }
+
   async function extract(start, maxText, readChoices, keep) {
     // keep: the fields read before stay as they are (and aren't read again): only fields new on the page are read.
     if (!keep) for (const old of document.querySelectorAll('[' + ATTR + ']')) { old.removeAttribute(ATTR); old.removeAttribute(OPTION); }
+    const heads = [...document.querySelectorAll('h1, h2, h3, h4, h5, h6, [role="heading"]')].filter((h) => shown(h) && textOf(h));
     let next = start;
     const fields = [];
     const seen = new Set();
@@ -409,7 +433,7 @@ LIBRARY = r"""
         if (kind === 'combobox' && !searches) comboboxes.push([el, field]);
       }
       Object.assign(field, {
-        name: el.getAttribute('name') || '', element_id: el.id || '',
+        section: sectionOf(el, heads), name: el.getAttribute('name') || '', element_id: el.id || '',
         autocomplete: el.getAttribute('autocomplete') || '', placeholder: clean(el.getAttribute('placeholder')),
         max_length: el.maxLength > 0 ? el.maxLength : 0, accept: el.getAttribute('accept') || '',
         typeable: typeable(el),
@@ -439,6 +463,44 @@ LIBRARY = r"""
     return out;
   }
   function has(ids) { return ids.filter((id) => !!one(id)); }
+
+  function errorText(el, nodes) {
+    // What the page says is wrong with a field: its error message (aria-errormessage, or text it's described by that
+    // reads as an error), else an error box beside it, in its own container.
+    const bits = [];
+    const invalid = el.getAttribute('aria-invalid') === 'true';
+    for (const attr of ['aria-errormessage', 'aria-describedby']) {
+      for (const ref of clean(el.getAttribute(attr)).split(' ').filter(Boolean)) {
+        const node = document.getElementById(ref);
+        const text = node && shown(node) ? textOf(node) : '';
+        const error = attr === 'aria-errormessage' || invalid || ERROR_WORDS.test(text) || node.matches(ERROR_BOXES)
+          || !!node.querySelector(ERROR_BOXES);
+        if (text && error) bits.push(text);
+      }
+    }
+    let box = nodes.length > 1 ? commonAncestor(nodes) : el;
+    for (let depth = 0; !bits.length && depth < 4 && box.parentElement; depth++) {
+      const parent = box.parentElement;
+      if (/^(form|body)$/.test(parent.localName) || parent.querySelectorAll('[' + ATTR + ']').length > nodes.length) break;
+      box = parent;
+      for (const node of box.querySelectorAll(ERROR_BOXES)) {
+        const text = shown(node) && !node.contains(el) ? textOf(node) : '';
+        if (text && text.length < 300 && ERROR_WORDS.test(text)) bits.push(text);
+      }
+    }
+    return clean([...new Set(bits)].join(' ')).slice(0, 300);
+  }
+  function errors(ids) {
+    // The fields the page says something is wrong with, and what it says ("" when it only marks them).
+    const out = {};
+    for (const id of ids) {
+      const nodes = all(id);
+      if (!nodes.length) continue;
+      const text = errorText(nodes[0], nodes);
+      if (text || nodes.some((n) => n.getAttribute('aria-invalid') === 'true')) out[id] = text;
+    }
+    return out;
+  }
 
   function setText(id, value) {
     const el = one(id);
@@ -530,15 +592,14 @@ LIBRARY = r"""
     if (!box) return {found: !!bestOption(options, wanted), options: optionTexts(options).slice(0, 12)};
     let near = -1;  // where a choice that has the words (not exactly) was seen
     box.scrollTop = 0;
-    await sleep(SCROLL_MS);
+    options = await drawn(el, null, options);
     for (let i = 0; i < 400; i++) {
-      options = comboOptions(el, null);
       const exact = exactOption(options, wanted);
       if (exact) { exact.scrollIntoView({block: 'nearest'}); return {found: true, options: []}; }
       if (near < 0 && bestOption(options, wanted)) near = box.scrollTop;
       if (atEnd(box)) break;
       step(box);
-      await sleep(SCROLL_MS);
+      options = await drawn(el, null, options);
     }
     if (near >= 0) {
       box.scrollTop = near;
@@ -676,7 +737,7 @@ LIBRARY = r"""
   }
 
   globalThis.__sidelightApply = {
-    version: VERSION, extract, values, has, setText, setSelect, setRadio, setChecks, comboStart, comboFind,
+    version: VERSION, extract, values, has, errors, setText, setSelect, setRadio, setChecks, comboStart, comboFind,
     comboSearch, comboScan, comboPick, comboDone, fileInfo, fileChunk, fileSet, pageShows, fetchText, postingLinks,
     mark, show, guard, element: one,
   };

@@ -57,6 +57,7 @@ class Education:
     start: str = ""
     end: str = ""
     gpa: str = ""
+    location: str = ""  # where the school is: "City, State or province, Country"
 
 
 @dataclass
@@ -68,25 +69,6 @@ class Experience:
     end: str = ""
 
 
-@dataclass
-class EEO:
-    """Voluntary self-identification questions. Sidelight answers them itself (never the model): with the choice
-    that says the user declines, unless they saved an answer."""
-
-    gender: str = DECLINE
-    race: str = DECLINE
-    hispanic_latino: str = DECLINE
-    veteran: str = DECLINE
-    disability: str = DECLINE
-    pronouns: str = DECLINE
-
-
-@dataclass
-class Documents:
-    cv_path: str = ""
-    cover_letter_path: str = ""
-
-
 REFERENCE = "reference"  # SavedAnswer.kind of an answer the model may draw on, never filled in as it is
 
 
@@ -94,16 +76,39 @@ REFERENCE = "reference"  # SavedAnswer.kind of an answer the model may draw on, 
 class SavedAnswer:
     """An answer the user gave to an application question, to fill in when the question comes up again. ``kind`` is
     the kind of field it was given in (text, select, combobox, …), or "reference" for free text written for one
-    company (why them, a cover letter): the model may draw on it for drafts, Sidelight never fills it in as it is."""
+    company (why them, a cover letter): the model may draw on it for drafts, Sidelight never fills it in as it is.
+    ``company``: a question about one company ("Have you worked for Acme?"), whose answer is for that company only."""
 
     question: str = ""  # the field's label, as the page showed it
     answer: str = ""  # the text, or the chosen option's text
     kind: str = ""
     updated: str = ""  # ISO date of the last change
+    company: str = ""  # the company the question is about (lowercase words), or "" for any
 
     @property
     def reference_only(self) -> bool:
         return self.kind == REFERENCE
+
+
+@dataclass
+class EEO:
+    """Voluntary self-identification questions. Sidelight answers them itself (never the model): with the choice
+    that says the user declines, unless they saved an answer. ``other``: the user's answers to other questions about
+    themselves (sexual orientation, citizenship, …), given while applying; never sent to the model either."""
+
+    gender: str = DECLINE
+    race: str = DECLINE
+    hispanic_latino: str = DECLINE
+    veteran: str = DECLINE
+    disability: str = DECLINE
+    pronouns: str = DECLINE
+    other: list[SavedAnswer] = field(default_factory=list, metadata={"item": SavedAnswer})
+
+
+@dataclass
+class Documents:
+    cv_path: str = ""
+    cover_letter_path: str = ""
 
 
 @dataclass
@@ -155,6 +160,13 @@ class Profile:
             entry.needs_sponsorship = yes_no(entry.needs_sponsorship)
         profile.willing_to_relocate = yes_no(profile.willing_to_relocate)
         profile.saved_answers = [a for a in profile.saved_answers if a.question.strip() and a.answer.strip()]
+        profile.eeo.other = [a for a in profile.eeo.other if a.question.strip() and a.answer.strip()]
+        from sidelight.apply.answers import company_in_question, normalize_question
+
+        for answer in profile.saved_answers:
+            # Saved before answers about one company were kept for that company: "Have you worked for Workday?"
+            # mustn't answer "Have you worked for Microsoft?".
+            answer.company = normalize_question(answer.company) or company_in_question(answer.question)
         return profile
 
 
@@ -223,6 +235,22 @@ def save_profile(profile: Profile, path: Path | None = None) -> None:
         raise
 
 
+def education_line(e: Education) -> str:
+    """One education entry as a line: school, degree and field, when, GPA, where."""
+    what = ", ".join(part for part in (e.degree.strip(), e.field.strip()) if part)
+    when = _span(e.start, e.end)
+    text = (e.school.strip() or "(school not given)") + (f" — {what}" if what else "") + (f" ({when})" if when else "")
+    text += f", GPA {e.gpa.strip()}" if e.gpa.strip() else ""
+    return text + (f"; in {e.location.strip()}" if e.location.strip() else "")
+
+
+def experience_line(e: Experience) -> str:
+    """One experience entry as a line: title at company, where, when."""
+    text = " at ".join(part for part in (e.title.strip(), e.company.strip()) if part) or "(not given)"
+    when = _span(e.start, e.end)
+    return text + (f", {e.location.strip()}" if e.location.strip() else "") + (f" ({when})" if when else "")
+
+
 def _span(start: str, end: str) -> str:
     start, end = start.strip(), end.strip()
     if start and end:
@@ -270,29 +298,30 @@ def facts(profile: Profile) -> str:
     add("Willing to relocate", p.willing_to_relocate)
     add("Earliest start", p.earliest_start)
     add("Salary expectation", p.salary_expectation)
-    schools = [e for e in p.education if e.school.strip() or e.degree.strip()]
-    if schools:
-        lines.append("Education:")
-        for e in schools:
-            what = ", ".join(part for part in (e.degree.strip(), e.field.strip()) if part)
-            when = _span(e.start, e.end)
-            text = e.school.strip() + (f" — {what}" if what else "") + (f" ({when})" if when else "")
-            lines.append(f"- {text}" + (f", GPA {e.gpa.strip()}" if e.gpa.strip() else ""))
-    jobs = [e for e in p.experience if e.company.strip() or e.title.strip()]
-    if jobs:
-        lines.append("Experience:")
-        for e in jobs:
-            text = " at ".join(part for part in (e.title.strip(), e.company.strip()) if part)
-            when = _span(e.start, e.end)
-            lines.append(f"- {text}" + (f", {e.location.strip()}" if e.location.strip() else "") + (f" ({when})" if when else ""))
+    if any(e.school.strip() or e.degree.strip() for e in p.education):
+        lines.append("Education (numbered as the user lists it):")
+        for number, e in enumerate(p.education, 1):
+            lines.append(f"{number}. {education_line(e)}")
+    if any(e.company.strip() or e.title.strip() for e in p.experience):
+        lines.append("Experience (numbered as the user lists it):")
+        for number, e in enumerate(p.experience, 1):
+            lines.append(f"{number}. {experience_line(e)}")
     if p.summary.strip():
         lines.append(f"About them (their own words):\n{p.summary.strip()}")
+    from sidelight.apply.answers import about_a_company
+
     answers = [a for a in p.saved_answers if a.question.strip() and a.answer.strip()]
-    usable = [a for a in answers if not a.reference_only]
+    # Not an answer about a company that doesn't say which ("Have you worked here before?", saved before Sidelight
+    # kept such answers for their company): it could be anyone's.
+    usable = [a for a in answers if not a.reference_only and (a.company or not about_a_company(a.question))]
     if usable:
-        lines.append("Answers they gave to earlier application questions (use one where a question asks the same thing):")
+        lines.append(
+            "Answers they gave to earlier application questions (use one where a question asks the same thing; one "
+            "marked as about a company answers only questions about that company):"
+        )
         for a in usable:
-            lines.append(f"- Q: {' '.join(a.question.split())}\n  A: {a.answer.strip()[:MAX_FACT_ANSWER]}")
+            about = f" (about {a.company} only)" if a.company else ""
+            lines.append(f"- Q: {' '.join(a.question.split())}{about}\n  A: {a.answer.strip()[:MAX_FACT_ANSWER]}")
     reference = [a for a in answers if a.reference_only]
     if reference:
         lines.append(

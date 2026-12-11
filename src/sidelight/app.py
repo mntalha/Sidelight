@@ -35,7 +35,6 @@ from sidelight.actions.commands import (
 from sidelight.actions.fill import FieldFiller, FillResult, FillReview
 from sidelight.actions.locate import LocateResult, Locator
 from sidelight.actions.snippets import request_body
-from sidelight.apply.answers import merge_saved_answers, new_answers
 from sidelight.apply.assistant import ApplyAssistant, Review
 from sidelight.apply.bridge import BridgeServer
 from sidelight.apply.browser import NO_PAGE, NOT_OPEN
@@ -52,9 +51,10 @@ from sidelight.apply.fill_page import (
     FieldResult,
     FillReport,
 )
+from sidelight.apply.learning import Learned, apply_learned, would_change
 from sidelight.apply.live import Question
 from sidelight.apply.mapping import can_remember
-from sidelight.apply.profile import SavedAnswer, load_profile, save_profile
+from sidelight.apply.profile import load_profile, save_profile
 from sidelight.capture.field_pick import FieldPicker, PickTarget
 from sidelight.capture.models import CommandOutput, ScreenCapture, WebPage, is_browser
 from sidelight.capture.overlay import RegionSelector
@@ -276,6 +276,7 @@ class SidelightApp(QObject):
         self.apply = ApplyAssistant(parent=self, bridge=self.bridge)
         self._review_card: ReviewCard | None = None  # what Autofill would fill in, until the user answers
         self._live_card: LiveCard | None = None  # Autofill filling in live: what it's on, its questions, Stop
+        self._kept_since_settings: list[Learned] = []  # kept while Settings is open: kept in what it saves too
         self._remember_card: RememberCard | None = None  # remember the answers the user filled in themselves?
         self._browser_card: BrowserCard | None = None  # set Autofill up in the browser, or open the application browser?
         self._extension_card: ExtensionCard | None = None  # how to load the extension, until it connects
@@ -2461,14 +2462,20 @@ class SidelightApp(QObject):
         self.panel.notify_reply_ready()
         QTimer.singleShot(0, self.panel.chat.scroll_to_bottom)
 
-    def _on_apply_learned(self, answer: SavedAnswer) -> None:
-        """An answer the user gave while Sidelight filled in live, to remember: kept in the profile right away."""
-        added, updated = merge_saved_answers(self.profile, [answer])
-        if not (added or updated):
-            return
-        self._save_profile()
-        if self._settings_dialog is not None and isValid(self._settings_dialog):
-            self._settings_dialog.apply_editor.add_saved_answers([answer])
+    def _on_apply_learned(self, learned: Learned) -> None:
+        """Something the user told Sidelight while it filled in live: kept in the profile right away."""
+        self._keep([learned])
+
+    def _keep(self, learned: list[Learned]) -> int:
+        """Keep what the user told Sidelight in their profile (and in Settings, when it's open); how much of it changed
+        the profile."""
+        changed = [item for item in learned if apply_learned(self.profile, item)]
+        if changed:
+            self._save_profile()
+            if self._settings_dialog is not None and isValid(self._settings_dialog):
+                self._kept_since_settings += changed
+                self._settings_dialog.apply_editor.add_saved_answers([item.saved() for item in changed if not item.where])
+        return len(changed)
 
     def _on_live_filled(self, report: FillReport) -> None:
         card, self._live_card = self._live_card, None
@@ -2500,6 +2507,8 @@ class SidelightApp(QObject):
             lines.append(f"- {_count(answered, 'field')} with your answers{kept}")
         if skipped:
             lines.append(f"- {_count(skipped, 'field')} skipped")
+        if report.kept:
+            lines.append(f"- {len(report.kept)} more kept for next time, as you set them on the page")
         body = head + ("\n\n" + "\n".join(lines) if lines else "\n\nNothing was filled in.")
         if private:  # labels from the page: shown as plain text
             body += "\n\nFill these in yourself (Sidelight never fills them in):\n\n" + code_block(
@@ -2508,6 +2517,10 @@ class SidelightApp(QObject):
         if left:
             ordered = sorted(left, key=lambda r: not r.required)
             body += "\n\nLeft for you:\n\n" + code_block("\n".join(_left_line(r) for r in ordered))
+        if report.located:  # where the model said the user's schools are: kept, and theirs to correct
+            body += "\n\nWhere you studied, now kept in your education (Settings → Apply, if it's wrong):\n\n" + code_block(
+                "\n".join(f"- {line}" for line in report.located)
+            )
         body += "\n\nSidelight didn't submit anything: check the page, then submit it yourself."
         if report.paged:
             body += " When this page is done, go to the next page yourself and click **Autofill** again."
@@ -2585,12 +2598,12 @@ class SidelightApp(QObject):
         self.panel.handle.set_busy(True)
         self.panel.chat.scroll_to_bottom()
 
-    def _on_answers_recalled(self, answers: list[SavedAnswer]) -> None:
+    def _on_answers_recalled(self, answers: list[Learned]) -> None:
         self.panel.handle.set_busy(self.streamer.busy)
         card = self._remember_card
         if card is None or not isValid(card):
             return
-        fresh = new_answers(self.profile, answers)
+        fresh = [answer for answer in answers if would_change(self.profile, answer)]
         if not fresh:
             card.nothing(
                 "Nothing new to remember yet. Fill in a field on the page yourself, then click Remember my answers "
@@ -2600,17 +2613,13 @@ class SidelightApp(QObject):
         card.show_answers(fresh)
         self.panel.chat.scroll_to_bottom()
 
-    def _remember(self, card: RememberCard, answers: list[SavedAnswer]) -> None:
+    def _remember(self, card: RememberCard, answers: list[Learned]) -> None:
         if card is self._remember_card:
             self._remember_card = None
         if not answers:
             card.resolve("Nothing was remembered.")
             return
-        added, updated = merge_saved_answers(self.profile, answers)
-        self._save_profile()
-        if self._settings_dialog is not None and isValid(self._settings_dialog):
-            self._settings_dialog.apply_editor.add_saved_answers(answers)
-        count = added + updated
+        count = self._keep(answers)
         card.resolve(
             f"Remembered {count} answer{'s' if count != 1 else ''}. Sidelight fills them in when a form asks the "
             "same; see or change them in Settings → Apply."
@@ -2822,6 +2831,7 @@ class SidelightApp(QObject):
         if self.panel.is_collapsed:
             self.panel.expand(focus_input=False)
         dialog = SettingsDialog(self.settings, self.secrets, self.panel, profile=self.profile)
+        self._kept_since_settings = []
         if tab:
             dialog.show_tab(tab)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -2848,11 +2858,14 @@ class SidelightApp(QObject):
 
     def _on_settings_closed(self, dialog: SettingsDialog, code: int) -> None:
         self._settings_dialog = None
+        kept, self._kept_since_settings = self._kept_since_settings, []
         if code == QDialog.DialogCode.Accepted:
             before = self.settings.history
             self.settings = dialog.result_settings()
             self._save()
             profile = dialog.result_profile()
+            for learned in kept:  # learned while it was open: not lost to what it had
+                apply_learned(profile, learned)
             if profile.to_dict() != self.profile.to_dict():
                 self.profile = profile
                 self._save_profile()

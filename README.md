@@ -388,7 +388,8 @@ click:
 
 1. **Set up your profile** in **Settings → Apply**: your name and contact details, your street address (**Address
    line 1** and **Address line 2**, for the apartment or suite), links (LinkedIn, GitHub, website, Google Scholar),
-   where you may work and whether you'd need visa sponsorship there, education and experience, the voluntary
+   where you may work and whether you'd need visa sponsorship there, education (each school with its **Location**:
+   leave it empty and Sidelight's model fills it in from the school's name) and experience, the voluntary
    self-identification answers (they start as "Decline to self-identify"), a few lines about yourself for drafted
    answers, and **Choose CV…** (and a cover letter, if you like).
 2. **Let Autofill into your browser, once:** **Settings → Apply → Use Autofill in my own browser** (or **Set up
@@ -411,11 +412,20 @@ click:
    of the one you used last. Sidelight reads every field, in forms embedded from Greenhouse or Lever too, pickers
    that only show their choices once opened, dropdowns that are buttons (Workday's "Select One"), and search boxes
    that show their choices only once you press Enter.
-   It knows what your profile settles itself: names, contact details, your address, links, location, education, work
+   It knows what your profile settles itself: names, contact details, your address, links, location, work
    authorization for a country the question names, the self-identification questions (with the choice that declines,
-   unless you saved another answer), your CV and cover letter, and your saved answers. It asks your model about the
-   rest in one request: the model drafts answers such as "Why do you want to work here?" from your profile, the text
-   of your CV and the job posting, and skips what it doesn't know rather than make it up.
+   unless you saved another answer), your CV and cover letter, and your saved answers. Your phone goes in as the form
+   asks for it, as one number or as a country code and a number. Your education and experience too: each group on
+   the page from the matching entry of your profile (the first group from the first entry, and so on; a job you're
+   still in gets no end date, and "I currently work here" ticked), and degrees by their level, whatever the form
+   calls them: an M.S. is a "Master's Degree" (or "Masters", "Master of Science", "MS/MA"), a Ph.D. a "Doctorate".
+   Your highest degree, and questions such as "Do you have a Master's degree or higher?", come from the degrees you
+   finished.
+   It asks your model about the rest in one request, and about what the rules aren't sure of (a choice that only
+   comes close, a date or phone number in another format), with your profile, your education and experience, the text
+   of your CV, your saved answers and the job posting. The model answers what follows from those and general
+   knowledge (that an M.S. is a Master's degree, where your university is, the years between two dates), drafts
+   answers such as "Why do you want to work here?", and skips what only you can say rather than make it up.
 4. **Watch it fill in.** Sidelight goes through the page one field at a time, in order: it scrolls to each field,
    outlines it in blue while it works on it, fills it in and outlines it in green (a draft in purple: read it before
    you submit). The panel says where it is ("Filling 5 of 31: Country"); **Stop** stops it before the next field.
@@ -425,7 +435,9 @@ click:
    it fills your answer in right away, or **Skip**. With **Remember for next time** ticked (it is, at first), Sidelight
    keeps your answer and fills it in itself the next time a form asks the same. When a field doesn't take a value,
    Sidelight says what it tried and asks you to set it on the page yourself; click **Continue** and it reads what you
-   set (and remembers it, if you like).
+   set (and remembers it, if you like). When the page says a value is wrong once it's filled in (a message under the
+   field), Sidelight tries once more with your model, which sees what the page said; else it asks you, with the
+   page's message.
 6. **Questions about the job** ("Why do you want to work at …?", what interests you, why you're a good fit, a cover
    letter) get an answer suggested from the job posting and your CV, in a box you can edit. Click **Fill** to put in
    what the box says, **Another version** for a new one, or **Skip**. The card says what the answer was written from;
@@ -435,10 +447,10 @@ click:
    what's left for you (outlined in orange on the page). For applications that go over several pages (Workday, say),
    go to the next page yourself when this one is done, and click Autofill again.
 
-**The job posting.** Workday shows the posting on another page than the application, so Sidelight asks Workday for
-it (the posting data Workday shows the public, from the same site); on other sites it uses the application page
-when the posting is on it, else the posting's own page (the application's address without its /apply part). It's
-fetched by the page itself, only from its own site, once per application.
+**The job posting.** Workday and Oracle Cloud Recruiting show the posting on another page than the application, so
+Sidelight asks the site for it (the posting data it shows the public, from the same site); on other sites it uses the
+application page when the posting is on it, else the posting's own page (the application's address without its
+/apply part). It's fetched by the page itself, only from its own site, once per application.
 
 **Rather check everything first?** Untick **Fill live, one field at a time, and ask me when Sidelight doesn't know**
 in Settings → Apply. Then the chat lists every field and what would go in first: drafts are marked **draft – check
@@ -478,16 +490,23 @@ passwords, social security or insurance numbers, dates of birth, bank or payment
 them: they're listed at the end for you to fill in. It ticks a box that asks you to agree, consent, certify or
 acknowledge only when you click **Tick it**, asks again each time, and never remembers it.
 
-**Sidelight learns the answers you give.** The answers you give in the panel are kept as you go (with **Remember for
-next time** ticked). Filled in something yourself on the page? Click **Remember my answers** under the report (or in
-the menu next to **Autofill**): Sidelight shows what you filled in yourself and keeps what you leave ticked. The next
-time a form asks the same question, even worded or formatted a little differently, it fills your answer in (into a
-picker or list only when your answer is one of its choices). Answers to questions about the job itself (why this
-company or role, a cover letter) are never kept: they're for that job. Other free text that names the company, or
-is as long as a cover letter, is kept for reference only: the model may draw on it for drafts, but Sidelight never
-pastes it in as it is. It never remembers files, passwords, identity or bank numbers, dates of birth, consent boxes,
-the self-identification questions or anything that looks like a secret. See, change or delete your saved answers in
-**Settings → Apply**.
+**Sidelight learns the answers you give.** Every answer you give in the panel is kept as you go (unless you untick
+**Remember for next time**), where it belongs: a detail of an education or job in that entry of your profile, a
+self-identification answer with your self-identification answers, what **About you** has a place for but leaves
+empty (your postal code, say) there, and anything else as a saved answer. A question about one company ("Have you
+worked for Acme?", "Do you know anyone at Acme?") is kept for that company only, and never answers the same question
+about another. Where the model said your school is, once you've seen it on the page and left it, goes into that
+education entry (the chat lists it; correct it in Settings → Apply if it's wrong). What you type on the page yourself
+during a live fill, in a field Sidelight left for you, is kept at the end the same way. Filled in a page another way?
+Click **Remember my answers** under the report (or in the menu next to **Autofill**): Sidelight shows what you filled
+in yourself and keeps what you leave ticked. The next time a form asks the same question, even in other words ("Are
+you open to relocation?" for "Willing to relocate?") or formatted a little differently, it fills your answer in (into
+a picker or list only when your answer is one of its choices); what your profile says comes first. Answers to
+questions about the job itself (why this company or role, a cover letter) are never kept: they're for that job.
+Other free text that names the company, or is as long as a cover letter, is kept for reference only: the model may
+draw on it for drafts, but Sidelight never pastes it in as it is. It never remembers files, passwords, identity or
+bank numbers, dates of birth, consent boxes or anything that looks like a secret, and never tells your model your
+self-identification answers. See, change or delete your saved answers in **Settings → Apply**.
 
 With the offline demo model, Autofill fills in only what your profile settles (filling in live, it asks you the
 rest). For applications that go over several pages (Workday, say), click Autofill on each page.
@@ -627,7 +646,7 @@ Open **Settings** with the gear in the panel header (or <kbd>Ctrl</kbd>+<kbd>,</
 | **Voice** | The speech model (*Tiny*, about 75 MB, to *Large v3 Turbo*, about 1.6 GB; *Small* by default), the language, the microphone (with **Test**), stopping when you pause (after 1.6 s), sending right after dictating |
 | **Do it** | **Ask me first** (before risky steps, or before every step that changes something); the **Model** for tasks; **Show each step for** (0.5 to 5 s; 1 s by default); **Stop after** (30 steps). **Commands:** offering **Run** on commands in replies (on); **Stop a command after** (300 s) |
 | **Environments** | Named sets of values for your work (Dev, Prod…): add, rename, delete, **Import a .env file…**, mark values **Secret** (kept in Windows Credential Manager), and **Use this environment now**. See [Keep the values you work with](#keep-the-values-you-work-with-environments) |
-| **Apply** | **Fill live, one field at a time, and ask me when Sidelight doesn't know** (on; off: review every value first, then **Fill**); your applicant profile for Autofill: details, street address, links, work authorization, education, experience, self-identification answers, **Choose CV…**, what drafted answers are built from, and your saved answers (edit or delete them); **Use Autofill in my own browser** (whether Sidelight's extension is connected, its folder and the steps to load it; **Remove**); **Open application browser**. See [Apply to jobs](#apply-to-jobs-autofill) |
+| **Apply** | **Fill live, one field at a time, and ask me when Sidelight doesn't know** (on; off: review every value first, then **Fill**); your applicant profile for Autofill: details, street address, links, work authorization, education (with where each school is), experience, self-identification answers (and your other answers about yourself), **Choose CV…**, what drafted answers are built from, and your saved answers (some for one company only; edit or delete them); **Use Autofill in my own browser** (whether Sidelight's extension is connected, its folder and the steps to load it; **Remove**); **Open application browser**. See [Apply to jobs](#apply-to-jobs-autofill) |
 | **Hotkeys** | Every global hotkey |
 | **Instructions** | What the model is told with every conversation (**Reset to default** brings back the original) |
 | **Privacy** | What Sidelight keeps on this PC and how much is there now; **Open the folder**; **Delete my history…**; **Chat history**: keeping conversations (on), **Delete one not used for** (30 days; or never), **Keep their screenshots too** (off); **Hide passwords, keys, tokens and card numbers in text read from the screen** (on); **Save a support report…**. See [Your data](#your-data) |

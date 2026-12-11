@@ -68,6 +68,8 @@ class FillReport:
     stopped: bool = False  # the user stopped it
     paged: bool = False  # the form goes on over more pages
     problem: str = ""  # why it ended early (the page was closed, the browser let go of it)
+    kept: list[str] = field(default_factory=list)  # fields whose answer, typed on the page, was kept in the profile
+    located: list[str] = field(default_factory=list)  # "<school>: <where it is>", as the model said, kept too
 
     def having(self, *statuses: str) -> list[FieldResult]:
         return [r for r in self.results if r.status in statuses]

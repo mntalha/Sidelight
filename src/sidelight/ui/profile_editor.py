@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from sidelight import privacy
-from sidelight.apply.answers import merge_saved_answers
+from sidelight.apply.answers import merge_saved_answers, normalize_question
 from sidelight.apply.profile import (
     DECLINE,
     EEO,
@@ -290,11 +290,16 @@ class ProfileEditor(QWidget):
         layout.addWidget(self.work_table)
 
         layout.addWidget(_title("Education"))
+        layout.addWidget(_note(
+            "In the order forms ask for them: Sidelight fills a form's first education group from the first row, the "
+            "second from the second. Location is where the school is (City, State, Country): Sidelight finds it from "
+            "the school's name when it's empty, and keeps it here."
+        ))
         self.education_table = _Table(
             "Education",
-            ["School", "Degree", "Field of study", "Start", "End", "GPA"],
-            [[e.school, e.degree, e.field, e.start, e.end, e.gpa] for e in p.education],
-            stretch=(0, 2),
+            ["School", "Degree", "Field of study", "Start", "End", "GPA", "Location"],
+            [[e.school, e.degree, e.field, e.start, e.end, e.gpa, e.location] for e in p.education],
+            stretch=(0, 2, 6),
             height=90,
         )
         layout.addWidget(self.education_table)
@@ -323,6 +328,20 @@ class ProfileEditor(QWidget):
             "Sidelight answers these itself (never the model) and picks the choice that says you'd rather not say, "
             "unless you choose another answer here."
         ))
+        layout.addWidget(_title("Other answers about you"))
+        layout.addWidget(_note(
+            "What you answered to other questions about yourself (citizenship, say) while applying. Sidelight fills "
+            "these in itself when a form asks again, and never sends them to the model."
+        ))
+        self.eeo_other_table = _Table(
+            "Other answers about you",
+            ["Question", "Answer", "Updated"],
+            [[a.question, a.answer, a.updated] for a in p.eeo.other],
+            read_only=frozenset({2}),
+            stretch=(0, 1),
+            height=80,
+        )
+        layout.addWidget(self.eeo_other_table)
 
         documents = form("Documents")
         self.cv_edit = self._file_row(documents, "documents.cv_path", "CV", "Choose CV…")
@@ -341,15 +360,16 @@ class ProfileEditor(QWidget):
         layout.addWidget(_title("Saved answers"))
         layout.addWidget(_note(
             "Answers Sidelight learned from what you filled in yourself (or that you add here). When a form asks the "
-            "same question, Sidelight fills the answer in. Ones for reference only (written for one company) are "
-            "never filled in as they are: the model may draw on them for drafts."
+            "same question, Sidelight fills the answer in. One for a company (\"Have you worked for …?\") is only used "
+            "for that company. Ones for reference only (written for one company) are never filled in as they are: "
+            "the model may draw on them for drafts."
         ))
         self.answers_table = _Table(
             "Saved answers",
-            ["Question", "Answer", "Reference only", "Updated"],
+            ["Question", "Answer", "For company", "Reference only", "Updated"],
             [],
-            checks=frozenset({2}),
-            read_only=frozenset({3}),
+            checks=frozenset({3}),
+            read_only=frozenset({4}),
             stretch=(0, 1),
             height=130,
         )
@@ -454,7 +474,8 @@ class ProfileEditor(QWidget):
         self.answers_table.table.setRowCount(0)
         for answer in answers:
             self.answers_table.add_row(
-                [answer.question, answer.answer, "yes" if answer.reference_only else "", answer.updated],
+                [answer.question, answer.answer, answer.company.title(), "yes" if answer.reference_only else "",
+                 answer.updated],
                 edit=False,
                 kind=answer.kind,
             )
@@ -504,7 +525,10 @@ class ProfileEditor(QWidget):
         ]
         profile.education = [Education(*row) for row in self.education_table.rows()]
         profile.experience = [Experience(*row) for row in self.experience_table.rows()]
-        profile.eeo = EEO(**{key: combo.currentText().strip() or DECLINE for key, combo in self.eeo_combos.items()})
+        other = [SavedAnswer(question, answer, "", updated or date.today().isoformat())
+                 for question, answer, updated in self.eeo_other_table.rows() if question and answer]
+        profile.eeo = EEO(**{key: combo.currentText().strip() or DECLINE for key, combo in self.eeo_combos.items()},
+                          other=other)
         profile.summary = self.summary_edit.toPlainText().replace("\x00", "").strip()
         answers = []
         table = self.answers_table
@@ -513,10 +537,11 @@ class ProfileEditor(QWidget):
             if not question or not answer:
                 continue
             kind = table.kind(row)
-            if table.cell(row, 2):
+            if table.cell(row, 3):
                 kind = REFERENCE
             elif kind == REFERENCE:
                 kind = "text"
-            answers.append(SavedAnswer(question, answer, kind, table.cell(row, 3) or date.today().isoformat()))
+            company = normalize_question(table.cell(row, 2))
+            answers.append(SavedAnswer(question, answer, kind, table.cell(row, 4) or date.today().isoformat(), company))
         profile.saved_answers = answers
         return profile

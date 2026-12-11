@@ -3,7 +3,11 @@ Each field is scrolled into view and outlined in blue while Sidelight works on i
 in green (purple for a draft the user should read), then a short pause, so the user can follow.
 
 When Sidelight has no value for a field, it stops there and asks the user (a :class:`Question`, answered in the panel
-with an :class:`Answer`): it fills their answer in right away and, when they say so, remembers it for next time. A
+with an :class:`Answer`): it fills their answer in right away and, unless they say not to, keeps it in their profile
+for next time (see :mod:`sidelight.apply.learning`: an education answer in that education entry, a question about one
+company for that company only, …). What the user types on the page themselves meanwhile is kept the same way at the
+end, and so is where their school is, once the model has said and the user left it as it was. A field the page says
+something is wrong with gets another try (the model sees what the page said), else the user is asked. A
 question about the job itself (why this company or role, a cover letter) gets an answer suggested from the job
 posting and the user's CV, for them to edit, rewrite or skip; it's never remembered. When a field doesn't take a
 value, the user is asked to set it on the page themselves, and what they set is read back. Fields only the user may
@@ -24,11 +28,11 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date
 
-from sidelight.apply.answers import company_names, merge_saved_answers, normalize_question
+from sidelight.apply.answers import company_names, normalize_question
 from sidelight.apply.browser import EXTRACT_TIMEOUT_S, Frame, PageSession, same_page
 from sidelight.apply.cdp import CDPError
+from sidelight.apply.education import entry_slots, location_parts
 from sidelight.apply.fill_page import (
     ANSWERED,
     ATTACHED,
@@ -45,12 +49,14 @@ from sidelight.apply.fill_page import (
     _same_value,
 )
 from sidelight.apply.form import FILE, Form, FormField
+from sidelight.apply.learning import Learned, apply_learned, learning
 from sidelight.apply.mapping import (
     DRAFT,
     FILE_SOURCE,
     KEEP,
     NEVER,
     PROFILE,
+    SAVED,
     Proposal,
     about_the_job,
     asks_consent,
@@ -60,11 +66,10 @@ from sidelight.apply.mapping import (
     fits,
     norm,
     propose,
-    remember_kind,
     sensitive,
 )
 from sidelight.apply.posting import PASTED, clean_posting, keep
-from sidelight.apply.profile import YES, Profile, SavedAnswer
+from sidelight.apply.profile import YES, Profile
 
 log = logging.getLogger(__name__)
 
@@ -96,7 +101,7 @@ class Question:
     options: list[str] = field(default_factory=list)  # the page's own choices
     required: bool = False
     remember: bool = False  # "Remember for next time" is offered
-    tried: str = ""  # fix: what Sidelight tried to put in
+    tried: str = ""  # fix: what Sidelight tried to put in; ask: what's in it, which the page says is wrong
     why: str = ""  # fix: why it didn't take; ask: why the last answer didn't fit; suggest: why there's no suggestion
     place: str = ""  # where it is in the form ("5 of 31")
     suggestion: str = ""  # suggest: the answer Sidelight suggests
@@ -125,9 +130,10 @@ def _flat(value: str | list[str]) -> str:
 class LiveFill:
     """One live fill of ``form`` in ``page`` (see the module's description). The user is asked through ``ask``
     (called on this thread; it shows the question) and answers on ``answers``; ``learned`` gets each answer the user
-    asked to remember, once it's in the page; ``cancel`` stops it before the next field (or question). ``write``
-    writes another answer to a question about the job (none: there's no model); ``has_resume``: the model got the
-    text of the user's CV."""
+    gave, to keep in their profile (:class:`~sidelight.apply.learning.Learned`), once it's in the page; ``cancel`` stops
+    it before the next field (or question). ``write`` writes another answer to a question about the job, ``repair``
+    another value for a field the page says is wrong (none: there's no model); ``has_resume``: the model got the text
+    of the user's CV."""
 
     def __init__(
         self,
@@ -138,11 +144,12 @@ class LiveFill:
         profile: Profile,
         answers: queue.Queue,
         ask: Callable[[Question], None],
-        learned: Callable[[SavedAnswer], None] | None = None,
+        learned: Callable[[Learned], None] | None = None,
         progress: Callable[[str], None] | None = None,
         cancel: threading.Event | None = None,
         pace_s: float | None = None,
         write: Callable[[FormField, str, threading.Event], tuple[str, str]] | None = None,
+        repair: Callable[[FormField, str, str, threading.Event], tuple[str, str]] | None = None,
         has_resume: bool = False,
     ) -> None:
         self.page = page
@@ -156,7 +163,12 @@ class LiveFill:
         self.cancel = cancel or threading.Event()
         self.pace_s = PACE_S if pace_s is None else pace_s
         self.write = write
+        self.repair = repair
         self.has_resume = has_resume
+        self.slots = entry_slots(form)
+        self.taught: set[str] = set()  # the fields whose answer the user gave in the panel
+        self.inferred: dict[str, str | list[str]] = {}  # where the user's school is, as the model said
+        self.saved: set[str] = set()  # the fields filled with an answer the user saved before
         self.report = FillReport(form.url, form.title, live=True, paged=form.paged)
         self.filler = _Filler(page, self.cancel)
         self.companies = company_names(form.title, form.url)
@@ -186,6 +198,7 @@ class LiveFill:
                 if not fresh:
                     break
                 self._pass(fresh)
+            self._fix_errors()
         except _PageLost as exc:
             self.report.problem = str(exc)
         finally:
@@ -230,8 +243,10 @@ class LiveFill:
             if sensitive(f):
                 self._result(f, NEEDED, detail=proposal.reason, private=True)
                 self._show(frame, f.id, ORANGE)
-            else:  # a box to agree to, or a question about the user: theirs to answer, each time, never remembered
-                self._ask(frame, f, mode=CONSENT if asks_consent(f) else ASK, remember=False)
+            elif asks_consent(f):  # a box to agree to: the user's to answer, each time, never remembered
+                self._ask(frame, f, mode=CONSENT, remember=False)
+            else:  # a question about the user: theirs to answer (kept with their self-identification answers)
+                self._ask(frame, f)
         elif about_the_job(f):
             self._suggest(frame, proposal)
         elif proposal.fillable:
@@ -249,15 +264,24 @@ class LiveFill:
             return
         status = ATTACHED if proposal.source == FILE_SOURCE else DRAFTED if proposal.source == DRAFT else FILLED
         self._result(f, status, proposal.value)
+        if proposal.source == SAVED:
+            self.saved.add(f.id)
         self._show(frame, f.id, PURPLE if status == DRAFTED else GREEN)
+        slot = self.slots.get(f.id)
+        if slot is not None and slot.area == "education" and slot.attr in ("city", "region", "country", "location"):
+            entries = self.profile.education
+            if slot.index < len(entries) and not location_parts(entries[slot.index].location).get(slot.attr):
+                self.inferred[f.id] = proposal.value  # kept once the user has seen it and left it as it is
         self._pause()
 
-    def _ask(self, frame: Frame, f: FormField, *, mode: str = ASK, remember: bool | None = None) -> None:
-        """Ask the user for ``f``'s value (or, ``mode`` consent, whether they agree), and fill it in."""
+    def _ask(
+        self, frame: Frame, f: FormField, *, mode: str = ASK, remember: bool | None = None, why: str = "", tried: str = ""
+    ) -> None:
+        """Ask the user for ``f``'s value (or, ``mode`` consent, whether they agree), and fill it in. ``why``: what to
+        tell them first (what the page said about the value in it, ``tried``)."""
         offer = can_remember(f) if remember is None else remember
-        why = ""
         while True:
-            answer = self._wait(self._question(f, mode, remember=offer, why=why))
+            answer = self._wait(self._question(f, mode, remember=offer, why=why, tried=tried))
             if answer.action == STOP:
                 self._result(f, NEEDED, detail="you stopped Sidelight there")
                 self._show(frame, f.id, ORANGE)
@@ -426,15 +450,97 @@ class LiveFill:
         return fits(f, text)
 
     def _learn(self, f: FormField, value: str | list[str]) -> bool:
-        """Remember the user's answer to ``f`` (when it may be remembered at all)."""
-        text = _flat(value).strip()
-        kind = remember_kind(f, text, self.companies)
-        if kind is None:
+        """Keep the user's answer to ``f`` in their profile, where it belongs (when it may be kept at all)."""
+        self.taught.add(f.id)
+        learned = learning(f, value, self.form, self.profile, slots=self.slots)
+        if learned is None:
             return False
-        answer = SavedAnswer(f.label.strip(), text, kind, date.today().isoformat())
-        merge_saved_answers(self.profile, [answer])
-        self.learned(answer)
+        apply_learned(self.profile, learned)
+        self.learned(learned)
         return True
+
+    def _fix_errors(self) -> None:
+        """The fields the page says something is wrong with (after Sidelight filled them in) get one more try, the
+        model seeing what the page said; else the user is asked, with what the page said."""
+        if self.cancel.is_set():
+            return
+        done = {r.field_id: r for r in self.report.results if r.status in (FILLED, DRAFTED, ANSWERED)}
+        flagged: dict[str, str] = {}
+        for frame in self.page.frames:
+            ids = [field_id for field_id in done if self.where.get(field_id) is frame]
+            if ids:
+                try:
+                    flagged.update(self.page.call(frame, "errors", ids) or {})
+                except CDPError as exc:
+                    self._check_page(exc)
+        for field_id, said in flagged.items():
+            f, frame = self.form.find(field_id), self.where[field_id]
+            if f is None or self.cancel.is_set():
+                continue
+            why = f"The page says: {said}" if said else "The page says something is wrong with it."
+            self.progress(f"Checking: {f.shown_label[:60]}")
+            self._show(frame, field_id, WORKING, scroll=True)
+            try:
+                if self._repaired(frame, f, done[field_id], said):
+                    continue
+                if about_the_job(f):
+                    self._suggest(frame, Proposal(f, done[field_id].value, DRAFT))
+                elif asks_consent(f):
+                    self._ask(frame, f, mode=CONSENT, why=why, remember=False)
+                else:
+                    self._ask(frame, f, why=why, tried=_flat(self._value(frame, f)))
+            except CDPError as exc:
+                self._check_page(exc)
+
+    def _repaired(self, frame: Frame, f: FormField, result: FieldResult, said: str) -> bool:
+        """Another value for a field the page says is wrong, from the model: whether the page takes it."""
+        if self.repair is None or about_the_job(f):
+            return False
+        value, _problem = self.repair(f, _flat(self._value(frame, f)), said or "the page marks it as not valid", self.cancel)
+        if not value or self.cancel.is_set():
+            return False
+        ok, _why = self._put(frame, f, value)
+        try:
+            still = f.id in (self.page.call(frame, "errors", [f.id]) or {})
+        except CDPError as exc:
+            self._check_page(exc)
+            still = True
+        if not ok or still:
+            return False
+        result.value, result.detail = value, f"another try, as the page asked ({said or 'not valid'})"
+        self._show(frame, f.id, GREEN)
+        return True
+
+    def _keep_from_page(self, current: dict[str, str | list[str]]) -> set[str]:
+        """What the user typed (or picked) on the page themselves meanwhile, in a field Sidelight left for them, or
+        instead of a saved answer or the model's draft, and where their school is as the model said and they left
+        it: kept in their profile, as an answer in the panel would be. (A value from their profile they change on
+        the page is for this application only: their profile stays as it is.)"""
+        results = {r.field_id: r for r in self.report.results}
+        kept: set[str] = set()  # set by the user
+        located: set[int] = set()  # the education entries whose place the model said
+        for f in self.form.fields:
+            now, result = current.get(f.id), results.get(f.id)
+            if now is None or not _flat(now).strip() or f.id in self.taught:
+                continue
+            confirmed = f.id in self.inferred and _same_value(now, self.inferred[f.id], f.kind)
+            if not confirmed:
+                put = result is not None and (result.status == DRAFTED or f.id in self.saved or f.id in self.inferred)
+                if result is not None and result.status in (FILLED, ATTACHED, ANSWERED) and not put:
+                    continue
+                if _same_value(now, result.value if put else f.value, f.kind):
+                    continue  # as Sidelight put it, or as it was
+            learned = learning(f, now, self.form, self.profile, slots=self.slots)
+            if learned is None or not apply_learned(self.profile, learned):
+                continue
+            self.learned(learned)
+            if confirmed:
+                located.add(self.slots[f.id].index)
+            else:
+                self.report.kept.append(f.shown_label)
+                kept.add(f.id)
+        self.report.located = [f"{e.school}: {e.location}" for i, e in enumerate(self.profile.education) if i in located]
+        return kept
 
     # ---- the page ----------------------------------------------------------------------------------------------
 
@@ -524,12 +630,16 @@ class LiveFill:
         return todo
 
     def _finish(self) -> None:
-        """Every field read back once more (one changed back is orange after all); then the first required field
-        left is shown."""
+        """Every field read back once more (one changed back is orange after all, what the user typed there is kept);
+        then the first required field left is shown."""
         current = _read(self.page, self.form, self.where) if not self.report.problem else {}
+        kept = self._keep_from_page(current)
         for result in self.report.results:
             f = self.form.find(result.field_id)
-            if result.status in (FILLED, DRAFTED, ANSWERED) and f is not None and result.field_id in current:
+            if result.field_id in kept:
+                result.status, result.value, result.detail = ANSWERED, current[result.field_id], "you set it on the page"
+                self._show(self.where[result.field_id], result.field_id, GREEN)
+            elif result.status in (FILLED, DRAFTED, ANSWERED) and f is not None and result.field_id in current:
                 if not _same_value(current[result.field_id], result.value, f.kind):
                     result.status, result.detail = FAILED, "the page changed it back"
                     self._show(self.where[result.field_id], result.field_id, ORANGE)
@@ -547,6 +657,7 @@ class LiveFill:
         self, f: FormField, status: str, value: str | list[str] = "", *, detail: str = "", private: bool = False
     ) -> FieldResult:
         result = FieldResult(f.id, f.shown_label, status, value, detail, f.required, private)
+        self.report.results = [r for r in self.report.results if r.field_id != f.id]  # asked again: the last word
         self.report.results.append(result)
         return result
 

@@ -329,6 +329,160 @@ WORKDAY_STATE = """JSON.stringify({
   ssn: ssn.value, terms: terms.checked, nextClicks: window.nextClicks, url: location.href})"""
 
 
+# A page of an application shaped like Oracle Cloud Recruiting's: pickers shaped like Oracle JET's (a text box with a
+# list that opens below it, filtered as you type; typed text that isn't a choice goes when the box loses focus), the
+# phone as a country code and a number, a ZIP code the page checks, two education groups with an Add Education button,
+# questions about degrees and about the company. Its posting is served apart, as Oracle's posting data.
+ORACLE = r"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Applied Scientist - Abcd Careers</title>
+<style>
+ body { font-family: sans-serif; max-width: 720px; margin: 20px auto; }
+ .field { margin: 12px 0; } label, legend { display: block; font-weight: 600; margin-bottom: 4px; }
+ input[type=text], input[type=email], input[type=tel] { width: 100%; padding: 6px; box-sizing: border-box; }
+ .oj-listbox-drop { position: absolute; background: #fff; border: 1px solid #999; max-height: 200px; overflow-y: auto; z-index: 10; }
+ .oj-listbox-drop ul { margin: 0; padding: 0; list-style: none; } .oj-listbox-drop li { padding: 4px 6px; }
+ .oj-message-error { color: #b00; } .education { border: 1px solid #ccc; padding: 4px 10px; margin: 8px 0; }
+</style></head><body>
+<h1>Applied Scientist</h1>
+<h2>Contact Information</h2>
+<div class="field"><label for="email|input">Email Address</label><input type="email" id="email|input"></div>
+<div class="field"><label for="code|input">Country Code</label>
+ <oj-select-single id="code" data-options="Canada (+1);Turkey (+90);United Kingdom (+44);United States (+1)"></oj-select-single></div>
+<div class="field"><label for="phone|input">Phone Number</label><input type="tel" id="phone|input"></div>
+<h2>Address</h2>
+<div class="field"><label for="country|input">Country</label>
+ <oj-select-single id="country" data-options="Canada;Turkey;United Kingdom;United States"></oj-select-single></div>
+<div class="field"><label for="zip|input">ZIP Code</label><input type="text" id="zip|input" aria-describedby="zip-messages">
+ <div id="zip-messages"></div></div>
+<h2>Education</h2>
+<div id="educations"></div>
+<button type="button" id="add-education">Add Education</button>
+<h2>Questions</h2>
+<div class="field"><label for="highest|input">What is your highest level of education?</label>
+ <oj-select-single id="highest" data-options="High school or equivalent;Associate's;Bachelor's;Master's or equivalent;Doctorate or equivalent"></oj-select-single></div>
+<fieldset class="field"><legend>Do you have a Master's degree or higher?</legend>
+ <label><input type="radio" name="masters" value="Y"> Yes</label><label><input type="radio" name="masters" value="N"> No</label></fieldset>
+<fieldset class="field"><legend>Have you previously worked for Abcd?</legend>
+ <label><input type="radio" name="worked" value="Y"> Yes</label><label><input type="radio" name="worked" value="N"> No</label></fieldset>
+<div class="actions"><button type="button" id="next">Next</button></div>
+<script>
+(function () {
+  window.clicks = {next: 0, add: 0};
+  document.getElementById('next').addEventListener('click', function () { window.clicks.next += 1; });
+  let groups = 0;
+  function addEducation() {
+    groups += 1;
+    const n = groups;
+    const box = document.createElement('div');
+    box.className = 'education';
+    box.innerHTML =
+      '<div class="field"><label for="school' + n + '|input">School</label><input type="text" id="school' + n + '|input"></div>' +
+      '<div class="field"><label for="degree' + n + '|input">Degree</label><oj-select-single id="degree' + n +
+      '" data-options="Bachelor of Arts;Bachelor of Science;Master of Arts;Master of Science;MBA;PhD"></oj-select-single></div>' +
+      '<div class="field"><label for="major' + n + '|input">Major</label><input type="text" id="major' + n + '|input"></div>' +
+      '<div class="field"><label for="schoolcountry' + n + '|input">Country</label><oj-select-single id="schoolcountry' + n +
+      '" data-options="Canada;Turkey;United Kingdom;United States"></oj-select-single></div>' +
+      '<div class="field"><label for="schoolcity' + n + '|input">City</label><input type="text" id="schoolcity' + n + '|input"></div>';
+    document.getElementById('educations').appendChild(box);
+    box.querySelectorAll('oj-select-single').forEach(picker);
+  }
+  document.getElementById('add-education').addEventListener('click', function () { window.clicks.add += 1; addEducation(); });
+  let open = null;
+  function close() {
+    if (!open) return;
+    open.popup.remove(); open.input.setAttribute('aria-expanded', 'false'); open = null;
+  }
+  function picker(host) {
+    const options = host.dataset.options.split(';');
+    const main = document.createElement('div');
+    main.className = 'oj-searchselect-main-field';
+    const input = document.createElement('input');
+    Object.assign(input, {type: 'text', id: host.id + '|input', autocomplete: 'off', className: 'oj-inputtext-input'});
+    input.setAttribute('role', 'combobox');
+    input.setAttribute('aria-autocomplete', 'list');
+    input.setAttribute('aria-haspopup', 'listbox');
+    input.setAttribute('aria-expanded', 'false');
+    main.appendChild(input);
+    host.appendChild(main);
+    let chosen = '', typing = false;
+    function show() {
+      close();
+      const popup = document.createElement('div');
+      popup.className = 'oj-listbox-drop';
+      const list = document.createElement('ul');
+      list.setAttribute('role', 'listbox');
+      list.id = host.id + '-listbox';
+      input.setAttribute('aria-controls', list.id);
+      const typed = typing ? input.value.trim().toLowerCase() : '';
+      for (const text of options) {
+        if (typed && !text.toLowerCase().includes(typed)) continue;
+        const item = document.createElement('li');
+        item.setAttribute('role', 'option');
+        item.textContent = text;
+        item.addEventListener('mousedown', function (e) { e.preventDefault(); });
+        item.addEventListener('click', function () {
+          chosen = text; typing = false; input.value = text; close();
+          host.dispatchEvent(new Event('valueChanged', {bubbles: true}));
+        });
+        list.appendChild(item);
+      }
+      popup.appendChild(list);
+      const rect = input.getBoundingClientRect();
+      popup.style.left = (rect.left + window.scrollX) + 'px';
+      popup.style.top = (rect.bottom + window.scrollY) + 'px';
+      popup.style.width = rect.width + 'px';
+      document.body.appendChild(popup);
+      input.setAttribute('aria-expanded', 'true');
+      open = {popup, input};
+    }
+    input.addEventListener('click', show);
+    input.addEventListener('input', function () { typing = true; show(); });
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); show(); }
+      if (e.key === 'Escape' && open && open.input === input) close();
+    });
+    input.addEventListener('blur', function () {  // typed text that isn't a choice goes
+      setTimeout(function () { if (input.value !== chosen) input.value = chosen; typing = false; }, 100);
+    });
+    document.addEventListener('mousedown', function (e) {
+      if (open && open.input === input && !open.popup.contains(e.target) && e.target !== input) close();
+    }, true);
+  }
+  document.querySelectorAll('oj-select-single').forEach(picker);
+  addEducation();
+  addEducation();
+  const zip = document.getElementById('zip|input');
+  zip.addEventListener('change', function () {  // the page checks it, as Oracle's does
+    const box = document.getElementById('zip-messages');
+    if (/^\d{5}$/.test(zip.value.trim())) {
+      zip.removeAttribute('aria-invalid');
+      box.innerHTML = '';
+    } else {
+      zip.setAttribute('aria-invalid', 'true');
+      box.innerHTML = '<div class="oj-message-error">Enter a 5-digit ZIP code.</div>';
+    }
+  });
+})();
+</script></body></html>
+"""
+ORACLE_PATH = "/hcmUI/CandidateExperience/en/sites/CX_1/job/25031/apply/section/1/"
+ORACLE_DATA = {"items": [{
+    "Title": "Applied Scientist", "PrimaryLocation": "Seattle, WA",
+    "ShortDescriptionStr": "<p>Join the team that builds search for scientists.</p>",
+    "ExternalQualificationsStr": "<ul><li>MS or PhD in Computer Science</li></ul>",
+}]}
+ORACLE_STATE = """JSON.stringify({
+  email: document.getElementById('email|input').value, code: document.getElementById('code|input').value,
+  phone: document.getElementById('phone|input').value, country: document.getElementById('country|input').value,
+  zip: document.getElementById('zip|input').value,
+  zipChecked: document.getElementById('zip|input').getAttribute('aria-invalid') !== 'true',
+  education: [1, 2].map((n) => ['school', 'degree', 'major', 'schoolcountry', 'schoolcity'].map(
+    (name) => document.getElementById(name + n + '|input').value)),
+  groups: document.querySelectorAll('.education').length, highest: document.getElementById('highest|input').value,
+  masters: (document.querySelector('input[name=masters]:checked') || {}).value || '',
+  worked: (document.querySelector('input[name=worked]:checked') || {}).value || '', clicks: window.clicks})"""
+
+
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *_args):
         pass
@@ -361,6 +515,12 @@ def site(tmp_path_factory):
     data = folder / "wday" / "cxs" / "acme" / "External" / "job" / "Remote"
     data.mkdir(parents=True)
     (data / "Research-Engineer_R1").write_text(json.dumps(POSTING_DATA), encoding="utf-8")
+    page = folder / ORACLE_PATH.strip("/")
+    page.mkdir(parents=True)
+    (page / "index.html").write_text(ORACLE, encoding="utf-8")
+    data = folder / "hcmRestApi" / "resources" / "latest"
+    data.mkdir(parents=True)
+    (data / "recruitingCEJobRequisitionDetails").write_text(json.dumps(ORACLE_DATA), encoding="utf-8")
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(folder)))
     port = server.server_address[1]
     # A company's career page on another site (localhost) with the form embedded from 127.0.0.1: Chrome runs that
@@ -492,7 +652,7 @@ def test_autofill_fills_a_greenhouse_style_form_and_never_submits(qtbot, chrome,
 
 
 def test_answers_the_user_fills_in_are_remembered_and_filled_in_next_time(qtbot, chrome, assistant, site, tmp_path):
-    from sidelight.apply.answers import merge_saved_answers
+    from sidelight.apply.learning import apply_learned
 
     tab = Tab(chrome)
     tab.go(f"{site}/apply.html")
@@ -511,7 +671,8 @@ def test_answers_the_user_fills_in_are_remembered_and_filled_in_next_time(qtbot,
         "How did you hear about us?": ("A friend at work", "text"),
         "Have you ever interviewed at Example Labs before?": ("No", "combobox"),
     }  # never the SSN, the password, the consent box or the CV
-    merge_saved_answers(applicant, recalled.args[0])
+    for learned in recalled.args[0]:
+        apply_learned(applicant, learned)
 
     tab.go(f"{site}/second.html")
     review, report = autofill(qtbot, assistant, applicant)
@@ -552,7 +713,7 @@ def workday_applicant(tmp_path, make_pdf) -> Profile:
 def fill_workday(qtbot, assistant: ApplyAssistant, tab: Tab, applicant: Profile, model: ChatProvider):
     """Autofill the Workday-shaped page live, answering Sidelight's questions as the user would (and clicking Save and
     Continue while it waits, which the page mustn't take)."""
-    from sidelight.apply.live import FILL, Answer
+    from sidelight.apply.live import FILL, LEAVE, Answer
 
     with qtbot.waitSignal(assistant.proposed, timeout=120000) as proposed:
         assert assistant.start(applicant, provider_factory=lambda: model, model="fake", model_label="Fake")
@@ -567,6 +728,9 @@ def fill_workday(qtbot, assistant: ApplyAssistant, tab: Tab, applicant: Profile,
         asked.append(question)
         if len(asked) == 1:
             tab.run("document.getElementById('next').click()")
+        if question.mode != "suggest" and question.label not in replies:
+            assistant.answer(Answer(question.number, LEAVE))  # not expected: the assertions on what was asked say so
+            return
         value = question.suggestion if question.mode == "suggest" else replies[question.label]
         assistant.answer(Answer(question.number, FILL, value, True))
 
@@ -623,6 +787,106 @@ def test_live_autofill_fills_a_workday_style_application_one_field_at_a_time(
     review, report, asked, learned = fill_workday(qtbot, assistant, tab, workday_applicant(tmp_path, make_pdf), model)
     check_workday(review, report, asked, learned, model, json.loads(tab.run(WORKDAY_STATE)), url)
     assert tab.run("document.querySelectorAll('[style*=outline]').length") >= 10  # what Sidelight filled is outlined
+
+
+class KnowsPlaces(ChatProvider):
+    """A model that knows where Northwestern University is and writes a ZIP code as the page asks for it (once the
+    page has said so), and skips everything else."""
+
+    def __init__(self) -> None:
+        super().__init__("test", ProviderSettings(kind="openai"))
+        self.requests: list = []
+
+    def stream_chat(self, messages, model, cancel=None):
+        self.requests.append(messages)
+        answers = {}
+        for f in json.loads(messages[-1].text.split("<<<\n", 1)[1].split("\n>>>", 1)[0]):
+            value = None
+            if f["label"] == "ZIP Code" and "error" in f:
+                value = "60201"
+            elif "Northwestern University" in f.get("about", ""):
+                value = {"Country": "United States", "City": "Evanston"}.get(f["label"])
+            answers[f["id"]] = {"value": value, "source": "profile" if value else "skip"}
+        yield json.dumps(answers)
+
+
+def oracle_applicant(tmp_path) -> Profile:
+    from sidelight.apply.profile import Education
+
+    applicant = profile(tmp_path)
+    applicant.postal_code = "60201-1234"
+    applicant.education = [
+        Education("Northwestern University", "M.S.", "Computer Science"),
+        Education("Istanbul Technical University", "M.S.", "Electronics Engineering", location="Istanbul, Turkey"),
+        Education("Selcuk University", "B.S.", "Electrical & Electronics Engineering"),
+    ]
+    return applicant
+
+
+def fill_oracle(qtbot, assistant: ApplyAssistant, applicant: Profile, model: ChatProvider):
+    """Autofill the Oracle-shaped page live, answering the question about the company as the user would."""
+    from sidelight.apply.live import FILL, LEAVE, Answer
+
+    with qtbot.waitSignal(assistant.proposed, timeout=120000) as proposed:
+        assert assistant.start(applicant, provider_factory=lambda: model, model="fake", model_label="Fake")
+    review = proposed.args[0]
+    asked, learned = [], []
+
+    def answer(question):
+        asked.append(question)
+        if question.label == "Have you previously worked for Abcd?":
+            assistant.answer(Answer(question.number, FILL, "No", True))
+        else:
+            assistant.answer(Answer(question.number, LEAVE))  # not expected: the assertion on what was asked says so
+
+    assistant.asked.connect(answer)
+    assistant.learned.connect(learned.append)
+    try:
+        with qtbot.waitSignal(assistant.filled, timeout=180000) as filled:
+            assert assistant.fill_live(review, applicant)
+    finally:
+        assistant.asked.disconnect(answer)
+        assistant.learned.disconnect(learned.append)
+    return review, filled.args[0], asked, learned
+
+
+def check_oracle(review, report, asked, learned, model, state):
+    kinds = {f.id: (f.label, f.kind, f.typeable, len(f.options)) for f in review.form.fields}
+    assert ("Degree", "combobox", True, 6) in kinds.values()  # the choices of a JET picker, read as it opens
+    assert review.form.posting_from == "the Oracle posting"
+    assert "MS or PhD in Computer Science" in model.requests[0][-1].text
+    assert [q.label for q in asked] == ["Have you previously worked for Abcd?"]
+    assert state == {
+        "email": "ada@example.com", "code": "United States (+1)", "phone": "4155550100", "country": "United States",
+        "zip": "60201", "zipChecked": True,  # the page said what it wants: the model wrote it so
+        "education": [
+            ["Northwestern University", "Master of Science", "Computer Science", "United States", "Evanston"],
+            ["Istanbul Technical University", "Master of Science", "Electronics Engineering", "Turkey", "Istanbul"],
+        ],
+        "groups": 2, "highest": "Master's or equivalent", "masters": "Y", "worked": "N",
+        "clicks": {"next": 0, "add": 0},  # never Add Education, never Next
+    }
+    assert '"error": "Enter a 5-digit ZIP code."' in model.requests[-1][-1].text
+    assert [(a.question, a.answer, a.company, a.where) for a in learned] == [
+        ("Have you previously worked for Abcd?", "No", "abcd", ""),
+        ("Country", "United States", "", "education.0.country"), ("City", "Evanston", "", "education.0.city"),
+    ]
+    assert report.located == ["Northwestern University: Evanston, United States"]
+    assert not report.having("failed", "needed", "skipped")
+
+
+def test_live_autofill_fills_an_oracle_style_application_and_its_education_groups(
+    qtbot, chrome, assistant, site, tmp_path, monkeypatch
+):
+    from sidelight.apply import posting
+
+    monkeypatch.setattr("sidelight.apply.live.PACE_S", 0)
+    monkeypatch.setattr(posting, "_cache", {})
+    tab = Tab(chrome)
+    tab.go(site.replace("127.0.0.1", "abcd.fa.ocs.oraclecloud.localhost") + ORACLE_PATH)
+    model = KnowsPlaces()
+    review, report, asked, learned = fill_oracle(qtbot, assistant, oracle_applicant(tmp_path), model)
+    check_oracle(review, report, asked, learned, model, json.loads(tab.run(ORACLE_STATE)))
 
 
 def test_a_cv_the_browser_wont_take_from_disk_goes_in_as_its_bytes(qtbot, chrome, assistant, site, tmp_path, monkeypatch):
@@ -745,7 +1009,7 @@ def let_go(browser: OwnBrowser) -> bool:
 def test_autofill_fills_the_application_in_the_users_own_tab_and_learns_answers_there(
     qtbot, own_browser, own_assistant, site, tmp_path
 ):
-    from sidelight.apply.answers import merge_saved_answers
+    from sidelight.apply.learning import apply_learned
 
     tab = Tab(own_browser)
     tab.go(f"{site}/apply.html")
@@ -769,7 +1033,8 @@ def test_autofill_fills_the_application_in_the_users_own_tab_and_learns_answers_
         assert own_assistant.recall(applicant)
     found = {a.question: a.answer for a in recalled.args[0]}
     assert found == {"How did you hear about us?": "A friend at work", "Have you ever interviewed at Example Labs before?": "No"}
-    merge_saved_answers(applicant, recalled.args[0])
+    for learned in recalled.args[0]:
+        apply_learned(applicant, learned)
 
     tab.go(f"{site}/second.html")
     review, report = autofill(qtbot, own_assistant, applicant)
@@ -812,6 +1077,22 @@ def test_live_autofill_fills_a_workday_style_application_through_the_extension(
     review, report, asked, learned = fill_workday(qtbot, own_assistant, tab, workday_applicant(tmp_path, make_pdf), model)
     assert review.where == f"your {own_browser.bridge.best().browser} tab"
     check_workday(review, report, asked, learned, model, json.loads(tab.run(WORKDAY_STATE)), url)
+    assert let_go(own_browser)
+
+
+def test_live_autofill_fills_an_oracle_style_application_through_the_extension(
+    qtbot, own_browser, own_assistant, site, tmp_path, monkeypatch
+):
+    from sidelight.apply import posting
+
+    monkeypatch.setattr("sidelight.apply.live.PACE_S", 0)
+    monkeypatch.setattr(posting, "_cache", {})
+    tab = Tab(own_browser)
+    tab.go(site.replace("127.0.0.1", "abcd.fa.ocs.oraclecloud.localhost") + ORACLE_PATH)
+    model = KnowsPlaces()
+    review, report, asked, learned = fill_oracle(qtbot, own_assistant, oracle_applicant(tmp_path), model)
+    assert review.where == f"your {own_browser.bridge.best().browser} tab"
+    check_oracle(review, report, asked, learned, model, json.loads(tab.run(ORACLE_STATE)))
     assert let_go(own_browser)
 
 

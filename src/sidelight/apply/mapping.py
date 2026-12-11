@@ -1,30 +1,64 @@
 """Which value goes into each field of an application (:func:`propose`), what the model is asked about the rest
-(:func:`apply_messages`) and how its answer is checked (:func:`parse_answer`); and which of the user's own answers
-are worth remembering (:func:`remembered`).
+(:func:`apply_messages`) and how its answer is checked (:func:`parse_answer`); and which fields' answers may be kept
+at all (:func:`can_remember`; :mod:`sidelight.apply.learning` keeps them).
 
-Rules come first: names, contact details, links, location, education, work authorization for a country the
+Rules come first: names, contact details, links, location, the phone (split into its country code and number when
+the form asks for them apart), each education and experience group of the form from the matching entry of the
+profile (the second group from the second entry), the highest degree as a level ("M.S." is a master's degree, picked
+as "Master's Degree" or answering "Do you have a Master's degree or higher?"), work authorization for a country the
 question names, the voluntary self-identification questions (answered with the choice that declines, unless the
-user saved an answer), the CV and cover letter, and the answers the user saved. The model gets only what's left, in
-one request, with the page's text and the job posting fenced off as untrusted, and the text of the user's CV fenced
-off as data. Some fields are never filled: anything about passwords, identity or bank numbers, dates of birth or
-payment, and every box that asks the user to agree, consent, certify or sign. Those are left for the user.
+user saved an answer), the CV and cover letter, and the answers the user saved (one about a company only for that
+company). The model gets the rest, and every guess of the rules that isn't certain (a choice that doesn't read
+exactly as the profile, a value in a format the field may not take), in one request with the context of each field,
+the page's text and the job posting fenced off as untrusted, and the text of the user's CV fenced off as data. Some
+fields are never filled: anything about passwords, identity or bank numbers, dates of birth or payment, and every
+box that asks the user to agree, consent, certify or sign. Those are left for the user.
 """
 
 from __future__ import annotations
 
 import json
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
-from datetime import date
 from pathlib import Path
 
-from sidelight.apply.answers import answer_kind, company_names, find_saved, job_specific
+from sidelight.apply.answers import (
+    about_a_company,
+    company_in_question,
+    company_names,
+    find_saved,
+    job_specific,
+)
+from sidelight.apply.education import (
+    LEVELS,
+    Slot,
+    asks_degree,
+    asks_highest,
+    degree_option,
+    entry_slots,
+    highest,
+    level_option,
+    location_parts,
+    ongoing,
+)
 from sidelight.apply.form import FILE, TEXT_KINDS, Form, FormField
+from sidelight.apply.phones import code_option, split_phone
 from sidelight.apply.posting import JOB_PAGE
-from sidelight.apply.profile import DECLINE, NO, YES, Profile, SavedAnswer, WorkAuthorization, facts
+from sidelight.apply.profile import (
+    DECLINE,
+    NO,
+    YES,
+    Profile,
+    SavedAnswer,
+    WorkAuthorization,
+    education_line,
+    experience_line,
+    facts,
+)
 from sidelight.capture.models import fence_safe
 from sidelight.llm.types import Message
-from sidelight.redact import has_hidden, redact
+from sidelight.redact import has_hidden
 
 PROFILE, SAVED, DRAFT, FILE_SOURCE, SKIP, NEVER, KEEP = "profile", "saved", "draft", "file", "skip", "never", "keep"
 FILLED_SOURCES = frozenset({PROFILE, SAVED, DRAFT, FILE_SOURCE})
@@ -37,26 +71,32 @@ FREE_TEXT = frozenset({"text", "textarea"})
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 APPLY_SYSTEM_PROMPT = """You are Sidelight's job-application assistant. The user is applying for a job in their \
-browser and asked Sidelight to fill in the application form. You get the fields that still need an answer, the text \
-of the job page (and the job posting, when Sidelight found it apart from the page), the text of the user's CV when \
-they saved one, and the facts the user saved about themselves (their applicant profile).
+browser and asked Sidelight to fill in the application form. You get the fields Sidelight's rules couldn't settle \
+for certain, the text of the job page (and the job posting, when Sidelight found it apart from the page), the text \
+of the user's CV when they saved one, and the facts the user saved about themselves (their applicant profile).
 Reply with ONLY a JSON object, no Markdown and no code fences: {"<field id>": {"value": ..., "source": "profile" | \
 "draft" | "skip", "reason": "..."}}, one entry for each field id you were given.
-- "profile": the answer is stated in the user's facts (a name, a link, a date, a saved answer to the same question, \
-or a choice those facts settle).
+- A field may come with "section" (the heading it's under), "about" (what Sidelight knows it's about, such as the \
+profile entry a group of education or experience fields is about), "guess" (what Sidelight's rules would put in: \
+keep it when it's right, else give the right value) and "error" (what the page said about the value that's in it).
+- "profile": the answer follows from the user's facts or CV, with general knowledge where it takes some: what level \
+a degree is (an M.S. is a master's degree, a Ph.D. a doctorate; a master's degree is "a bachelor's degree or \
+higher" too), where a university is (its city, state and country), years between dates, whether a field of study \
+is related to another, the user's phone or a date written the way the field takes it, a saved answer to the same \
+question in other words.
 - "draft": text you wrote for the user from their facts, their CV and the job posting, such as a few sentences for \
 "Why do you want to work here?". Keep drafts short (at most about 150 words), in the first person, as plain text, \
 without placeholders. The user reads every draft before anything is filled in.
 - A question about the job itself (why this company or role, what interests them in it, why they're a good fit, a \
 cover letter): write the strongest answer you can for this job. Tie what the posting asks for to what the user's CV \
 and facts show, specifically and in their voice; never invent experience, employers, skills or numbers.
-- "skip" (value null): neither their facts nor their CV answer it. Never invent personal facts: no employers, \
-dates, numbers, degrees, links, names or yes/no answers about the user that their facts or CV don't state. Skip \
-instead.
+- "skip" (value null): answering would take personal facts the user hasn't given (in their facts or CV). Never \
+invent employers, dates, numbers, degrees, credentials, links or names: skip instead, and Sidelight asks the user.
 - For a field with options (select, radio, combobox), the value must be exactly one of its options as listed; for a \
 checkbox group, a list of them; for a single checkbox, "Yes" to tick it.
 - Work authorization and visa sponsorship: answer only from the user's work authorization facts for the country \
 the question, or else the job's location, refers to. If that country isn't clear, or their facts don't cover it, skip.
+- A saved answer marked as about one company answers only the same question about that company, never about another.
 - Skip questions about gender, race, ethnicity, veteran status, disability or other demographics, and anything that \
 asks the user to agree, consent, certify, acknowledge or sign: the user answers those themselves.
 - Answers marked as for reference only were written for other applications: never copy them; you may draw on them \
@@ -108,7 +148,9 @@ _DECLINE = re.compile(
 )
 _RESUME = re.compile(r"\b(resume|résumé|cv|curriculum vitae)\b")
 _COVER = re.compile(r"\b(cover|motivation(al)?) ?letter\b")
-_SOMEONE_ELSE = re.compile(r"\b(refer\w*|reference|emergency|manager|supervisor|recruiter|spouse|parent|guardian|next of kin)\b")
+_SOMEONE_ELSE = re.compile(
+    r"\b(refer\w*|reference|emergency|manager|supervisor|recruiter|spouse|parents?|guardian|caregiver|next of kin)\b"
+)
 _URL_KINDS = frozenset({"url"})
 _TEXT_ONLY = "text"
 _CHOICE_OK = "choice"
@@ -125,6 +167,9 @@ _RULES: tuple[tuple[str, re.Pattern[str], str], ...] = tuple(
         ("last_name", r"\b((last|family|sur) ?name|surname)\b", _TEXT_ONLY),
         ("full_name", r"^(your )?(full |legal |complete )?name$|\b(full|legal) name\b", _TEXT_ONLY),
         ("email", r"\be ?mail\b", _TEXT_ONLY),
+        ("phone_code", r"\b(country|dial(l)?ing|calling|international|phone|telephone|mobile)( phone| dialing| calling)?"
+         r" code\b|\bdial code\b|^code$", _CHOICE_OK),
+        ("phone_extension", r"\b(phone )?(extension|ext)\b", _TEXT_ONLY),
         ("phone", r"\b(phone|mobile|cell|telephone)\b", _TEXT_ONLY),
         ("linkedin", r"\blinked ?in\b", _TEXT_ONLY),
         ("github", r"\bgit ?hub\b", _TEXT_ONLY),
@@ -146,12 +191,6 @@ _RULES: tuple[tuple[str, re.Pattern[str], str], ...] = tuple(
         ("current_company", r"\b(current|present|most recent) (company|employer|organi[sz]ation)\b|^(company|employer)$", _TEXT_ONLY),
         ("current_title", r"\b(current|present|most recent) (job )?(title|role|position)\b|^(job )?title$", _TEXT_ONLY),
         ("years_experience", r"\byears\b.*\bexperience\b(?!.*\b(with|in|using|of)\b)", _TEXT_ONLY),
-        ("school", r"^(school|university|college|institution)( name)?$|\b(school|university|college) (name|attended)\b"
-         r"|\bwhich (school|university|college)\b|\bname of (your )?(school|university|college|institution)\b", _CHOICE_OK),
-        ("degree", r"^(highest )?degree( obtained| earned| level| type)?$|\bwhat degree\b|\bdegree (type|level|obtained|earned)\b",
-         _CHOICE_OK),
-        ("discipline", r"\b(discipline|major|(field|area|course) of study)\b", _CHOICE_OK),
-        ("gpa", r"\b(gpa|grade point)\b", _TEXT_ONLY),
         ("salary", r"\b(salary|compensation|pay)\b.*\b(expect\w*|requirement\w*|desired|range)\b"
          r"|\b(desired|expected) (salary|compensation|pay)\b", _TEXT_ONLY),
         ("start_date", r"\b(earliest|available|availability)\b.*\b(start|date|begin)\w*|\bstart date\b"
@@ -187,6 +226,8 @@ class Proposal:
     source: str = SKIP  # profile | saved | draft | file | skip | never | keep
     reason: str = ""
     ask: bool = False  # skipped for now: the model may answer it
+    check: bool = False  # a guess of the rules that isn't certain: the model may correct it
+    about: str = ""  # what the model is told about it (the profile entry a group of fields is about, …)
 
     @property
     def fillable(self) -> bool:
@@ -301,6 +342,8 @@ def decline_option(options: list[str]) -> str | None:
 
 def _mentions_country(text: str, country: str) -> bool:
     words = norm(text)
+    if "united states" in _aliases(country) and re.search(r"\bU\.?S\.?(?![\w.])", text):
+        return True  # "the US", "the U.S." (in capitals: "us" is someone else)
     return any(re.search(rf"(^| ){re.escape(alias)}( |$)", words) for alias in _aliases(country))
 
 
@@ -350,7 +393,6 @@ def _rule_key(f: FormField) -> str:
 
 def _profile_value(key: str, profile: Profile) -> str:
     p = profile
-    school = p.education[0] if p.education else None
     location = ", ".join(part for part in (p.city.strip(), (p.region or p.country).strip()) if part)
     return {
         "first_name": p.first_name, "last_name": p.last_name, "preferred_name": p.preferred_name or p.first_name,
@@ -359,8 +401,6 @@ def _profile_value(key: str, profile: Profile) -> str:
         "address_line1": p.address_line1, "address_line2": p.address_line2,
         "city": p.city, "region": p.region, "country": p.country, "location": location,
         "current_company": p.current_company, "current_title": p.current_title, "years_experience": p.years_experience,
-        "school": school.school if school else "", "degree": school.degree if school else "",
-        "discipline": school.field if school else "", "gpa": school.gpa if school else "",
         "salary": p.salary_expectation, "start_date": p.earliest_start, "relocate": p.willing_to_relocate,
     }.get(key, "").strip()
 
@@ -384,7 +424,9 @@ def fits(f: FormField, value: str) -> str | None:
         return None
     if f.kind in _URL_KINDS and not re.match(r"https?://", value, re.I):
         value = f"https://{value}"
-    if f.max_length:
+    if f.max_length and len(value) > f.max_length:
+        if f.kind != "textarea" and len(value) <= 200:
+            return None  # a phone number, a link, a date cut short is wrong: the model (or the user) words it to fit
         value = value[: f.max_length]
     return value
 
@@ -401,6 +443,22 @@ def _choice(f: FormField, value: str) -> str | list[str] | None:
     if f.options:
         return choose_option(value, f.options)
     return value if f.kind == "combobox" else None
+
+
+def _certain(f: FormField, raw: str, value: str | list[str]) -> bool:
+    """Whether a choice the rules picked for ``raw`` reads as it (or is the same country by another name)."""
+    if not f.options or isinstance(value, list) or f.kind == "checkbox":
+        return True
+    return exact_option(raw, f.options) is not None or _option_key(str(value)) in _aliases(raw)
+
+
+def _format_differs(f: FormField, value: str) -> bool:
+    """Whether a text box asks for a format ("MM/YYYY") that ``value`` isn't in."""
+    hint = f.placeholder.casefold()
+    if not re.search(r"\b(mm|dd|yy|yyyy)\b", hint):
+        return False
+    shape = re.sub(r"[a-z]", "9", re.sub(r"yyyy", "9999", hint)).replace(" ", "")
+    return re.sub(r"\d", "9", value).replace(" ", "") != shape
 
 
 def _file(f: FormField, profile: Profile) -> Proposal:
@@ -446,17 +504,138 @@ def _eeo(f: FormField, key: str, profile: Profile) -> Proposal:
 
 def _saved(f: FormField, saved: SavedAnswer) -> Proposal:
     value = _choice(f, saved.answer) if f.choice else fits(f, saved.answer)
+    if value is None:  # the model may still tell which choice (or wording) it is
+        return Proposal(f, reason=f"your saved answer “{saved.answer[:60]}” doesn't fit it", ask=True,
+                        about=f"the user's saved answer to this question: {saved.answer[:200]}")
+    return Proposal(f, value, SAVED, "from your saved answers", check=not _certain(f, saved.answer, value))
+
+
+def _from_entry(f: FormField, slot: Slot, profile: Profile) -> Proposal:
+    """A field of an education or experience group, from the matching entry of the profile."""
+    entries = profile.education if slot.area == "education" else profile.experience
+    number = slot.index + 1
+    if slot.index >= len(entries):
+        return Proposal(f, reason=f"your profile has no {slot.area} entry {number}",
+                        about=f"{slot.area} {number}: the user's profile has no such entry")
+    entry = entries[slot.index]
+    line = education_line(entry) if slot.area == "education" else experience_line(entry)
+    about = f"{slot.area} {number} in the user's profile: {line}"
+    goes_on = ongoing(entry.start, entry.end)
+    if slot.attr == "current":  # "I currently work here"
+        if f.kind == "checkbox":
+            return Proposal(f, YES, PROFILE, about=about) if goes_on else Proposal(f, "", KEEP, "it has ended")
+        value = _yes_no(f, YES if goes_on else NO)
+        return Proposal(f, value, PROFILE, about=about) if value else Proposal(f, ask=True, about=about)
+    if slot.attr == "end" and goes_on:
+        if re.search(r"\bexpected\b", entry.end, re.I):  # a date to come: the model writes it as the field takes it
+            return Proposal(f, reason="it hasn't ended yet", ask=True, about=about)
+        return Proposal(f, "", KEEP, "you're still there")  # left empty, as forms want it for what goes on
+    if slot.attr in ("city", "region", "country", "location"):
+        raw = location_parts(entry.location).get(slot.attr, "")
+        if not raw:  # where a school is, the model knows from its name
+            return Proposal(f, reason=f"where {getattr(entry, 'school', '') or 'it'} is isn't in your profile",
+                            ask=bool(getattr(entry, "school", "")), about=about)
+    else:
+        raw = str(getattr(entry, slot.attr, "") or "").strip()
+    if not raw:
+        return Proposal(f, reason="not in your profile", ask=True, about=about)
+    if slot.attr == "degree" and f.choice and f.options:
+        option, certain = degree_option(raw, f.options)
+        if option is None:
+            return Proposal(f, reason=f"none of its choices stands for “{raw}”", ask=True, about=about)
+        return Proposal(f, option, PROFILE, check=not certain, about=about)
+    value = _choice(f, raw) if f.choice else fits(f, raw)
     if value is None:
-        return Proposal(f, reason=f"your saved answer “{saved.answer[:60]}” doesn't fit it")
-    return Proposal(f, value, SAVED, "from your saved answers")
+        return Proposal(f, reason=f"none of its choices matches “{raw}”" if f.choice else "", ask=True, about=about)
+    check = not _certain(f, raw, value) or (isinstance(value, str) and _format_differs(f, value))
+    return Proposal(f, value, PROFILE, check=check, about=about)
 
 
-def _from_profile(f: FormField, profile: Profile) -> Proposal:
+_LEVEL_TEXT = {1: "High school", 2: "Some college", 3: "Associate degree", 4: "Bachelor's degree", 5: "Master's degree",
+               6: "Doctorate"}
+
+
+def _highest_degree(f: FormField, profile: Profile) -> Proposal:
+    """The user's highest level of education, as one of the field's choices."""
+    level, entry = highest(profile)
+    if entry is None:
+        return Proposal(f, reason="your profile has no finished degree", ask=True)
+    about = f"the user's highest finished degree is {LEVELS[level]}: {education_line(entry)}"
+    if f.choice and f.options:
+        option, certain = level_option(level, f.options, entry.degree)
+        if option is None:
+            return Proposal(f, reason=f"none of its choices stands for {LEVELS[level]}", ask=True, about=about)
+        return Proposal(f, option, PROFILE, check=not certain, about=about)
+    value = _LEVEL_TEXT[level] if f.kind in ("combobox", "text", "textarea") else None
+    return Proposal(f, value, PROFILE, check=True, about=about) if value else Proposal(f, ask=True, about=about)
+
+
+def _has_degree(f: FormField, profile: Profile, level: int, judgement: bool) -> Proposal:
+    """"Do you have a Master's degree or higher?": yes when the user's highest finished degree is at that level."""
+    if not profile.education:
+        return Proposal(f, reason="your profile has no education", ask=True)
+    best, entry = highest(profile)
+    about = (f"the user's highest finished degree is {LEVELS[best]}: {education_line(entry)}" if entry is not None
+             else "the user's profile lists no finished degree")
+    value = _yes_no(f, YES if best >= level else NO)
+    if value is None:
+        return Proposal(f, ask=True, about=about)
+    return Proposal(f, value, PROFILE, "from your education", check=judgement, about=about)
+
+
+def _phone_code(f: FormField, profile: Profile) -> Proposal:
+    """A form's country code for the phone, apart from its number: "+1", or the choice "United States (+1)"."""
+    code, _national = split_phone(profile.phone)
+    about = f"the user's phone is {profile.phone}; this field takes its country calling code only"
+    if not code:
+        return Proposal(f, reason="your phone number doesn't start with its country code", ask=bool(profile.phone),
+                        about=about)
+    if f.choice and f.options:
+        option = code_option(code, f.options, profile.country)
+        return Proposal(f, option, PROFILE) if option else Proposal(f, ask=True, about=about)
+    if f.kind == "combobox":  # a search box: the country's name finds it there
+        return Proposal(f, profile.country.strip() or f"+{code}", PROFILE, check=True, about=about)
+    return Proposal(f, f"+{code}", PROFILE, check=f.kind != "tel", about=about)
+
+
+def _phone(f: FormField, profile: Profile, apart: bool) -> Proposal:
+    """The phone number: on its own when the form asks for the country code apart (the national number, digits
+    only), else as the profile has it."""
+    if not profile.phone.strip():
+        return Proposal(f, reason="not in your profile")
+    code, national = split_phone(profile.phone)
+    about = f"the user's phone is {profile.phone}" + ("; the form asks for the country code apart" if apart else "")
+    if apart:
+        if not code:
+            return Proposal(f, ask=True, about=about)
+        value = fits(f, national)
+        return Proposal(f, value, PROFILE, about=about) if value else Proposal(f, ask=True, about=about)
+    value = fits(f, profile.phone)
+    return Proposal(f, value, PROFILE, about=about) if value else Proposal(f, ask=True, about=about)
+
+
+def _about_company(f: FormField, profile: Profile, company: str) -> Proposal:
+    """A question about the user and one company ("Have you worked for Acme?"): the user's answer about that same
+    company, else the model (from their experience) or the user."""
+    saved = find_saved(f.label, profile.saved_answers, company=company) if company else None
+    if saved is not None:
+        return _saved(f, saved)
+    about = (f"a question about the user and {company}: answer it only from what the user's facts say about "
+             f"{company}" if company else "a question about the user and this company")
+    return Proposal(f, ask=True, about=about)
+
+
+def _from_profile(f: FormField, profile: Profile, *, phone_apart: bool = False, company: str = "") -> Proposal:
     key = _rule_key(f)
+    if key == "phone_code":
+        return _phone_code(f, profile)
+    if key == "phone":
+        return _phone(f, profile, phone_apart)
     if key in ("sponsorship", "authorization"):
         entry = _work_authorization(f, profile)
-        if entry is None:
-            return Proposal(f, ask=True)  # the job's location may tell the model which country it's about
+        if entry is None:  # the user's answer for this company, else the job's location may tell the model the country
+            saved = find_saved(f.label, profile.saved_answers, company=company) if company else None
+            return _saved(f, saved) if saved is not None else Proposal(f, ask=True)
         if key == "sponsorship" and re.search(r"\bwithout\b", norm(f.label)):
             answer = YES if entry.authorized == YES and entry.needs_sponsorship == NO else NO if entry.needs_sponsorship == YES else ""
         else:
@@ -475,16 +654,34 @@ def _from_profile(f: FormField, profile: Profile) -> Proposal:
         return Proposal(f, reason="not in your profile")
     value = _choice(f, raw) if f.choice else fits(f, raw)
     if value is None:  # the model may still tell which choice (or wording) it is
-        return Proposal(f, reason=f"none of its choices matches “{raw}”" if f.choice else "", ask=True)
-    return Proposal(f, value, PROFILE)
+        return Proposal(f, reason=f"none of its choices matches “{raw}”" if f.choice else "", ask=True,
+                        about=f"the user's {key.replace('_', ' ')}: {raw}")
+    check = not _certain(f, raw, value) or (isinstance(value, str) and _format_differs(f, value))
+    return Proposal(f, value, PROFILE, check=check, about=f"the user's {key.replace('_', ' ')}: {raw}" if check else "")
+
+
+def company_of(f: FormField, form: Form) -> str:
+    """The company a question about the user and one company is about: the one it names, else the page's ("Have
+    you worked for us?"); "" for a question about no company (or about the job itself, or work authorization)."""
+    if not about_a_company(f.label) or about_the_job(f) or _rule_key(f) in ("sponsorship", "authorization"):
+        return ""
+    named = company_in_question(f.label)
+    if named:
+        return named
+    companies = company_names(form.title, form.url)
+    return companies[0] if companies else ""
 
 
 def propose(form: Form, profile: Profile, *, keep_filled: bool = True) -> list[Proposal]:
-    """A proposal for every field of ``form``: what Sidelight's rules settle, what's left for the model (``ask``),
-    and what's left for the user. Fields that already say something are kept as they are (unless ``keep_filled`` is
-    off: what Sidelight would put into them if they were empty)."""
+    """A proposal for every field of ``form``: what Sidelight's rules settle (``check``: a guess the model may
+    correct), what's left for the model (``ask``), and what's left for the user. Fields that already say something
+    are kept as they are (unless ``keep_filled`` is off: what Sidelight would put into them if they were empty)."""
+    slots = entry_slots(form)
+    phone_apart = any(_rule_key(f) == "phone_code" for f in form.fields)
     proposals = []
     for f in form.fields:
+        someone_else = bool(_SOMEONE_ELSE.search(_words(f)))
+        degree = None if someone_else else asks_degree(f.label)
         if keep_filled and f.current.strip():
             proposals.append(Proposal(f, f.current, KEEP, "already filled in"))
         elif sensitive(f):
@@ -496,10 +693,27 @@ def propose(form: Form, profile: Profile, *, keep_filled: bool = True) -> list[P
         elif eeo_key(f):
             proposals.append(_eeo(f, eeo_key(f), profile))
         elif _DEMOGRAPHIC.search(_words(f)):
-            proposals.append(Proposal(f, source=NEVER, reason="a question about you that you answer yourself"))
+            saved = find_saved(f.label, profile.eeo.other)  # the user's own answer, given before
+            proposals.append(_saved(f, saved) if saved is not None
+                             else Proposal(f, source=NEVER, reason="a question about you that you answer yourself"))
+        elif f.id in slots:
+            proposals.append(_from_entry(f, slots[f.id], profile))
+        elif not someone_else and asks_highest(f.label):
+            proposals.append(_highest_degree(f, profile))
+        elif degree is not None:
+            proposals.append(_has_degree(f, profile, *degree))
+        elif company_of(f, form):
+            proposals.append(_about_company(f, profile, company_of(f, form)))
         else:
+            company = company_names(form.title, form.url)[:1]
+            ruled = _from_profile(f, profile, phone_apart=phone_apart, company=company[0] if company else "")
             saved = find_saved(f.label, profile.saved_answers) if learnable(f) else None
-            proposals.append(_saved(f, saved) if saved is not None else _from_profile(f, profile))
+            # What the profile says for certain comes first (a phone number typed for one form fits that form only);
+            # a saved answer fills in what it doesn't say, or doesn't quite.
+            if saved is not None and not (ruled.source == PROFILE and ruled.fillable and not ruled.check):
+                from_saved = _saved(f, saved)
+                ruled = from_saved if from_saved.fillable or not ruled.fillable else ruled
+            proposals.append(ruled)
     return proposals
 
 
@@ -516,23 +730,51 @@ def learnable(f: FormField) -> bool:
 
 
 def model_fields(proposals: list[Proposal]) -> list[FormField]:
-    """The fields the model is asked about: those no rule settled, that may be answered at all."""
-    return [p.field for p in proposals if p.ask and p.source == SKIP]
+    """The fields the model is asked about: those no rule settled, that may be answered at all, and the rules'
+    guesses that aren't certain."""
+    return [p.field for p in proposals if (p.ask and p.source == SKIP) or (p.check and p.fillable)]
 
 
-def apply_request(form: Form, pending: list[FormField], profile: Profile, *, resume: str = "", letter: str = "") -> str:
+def model_hints(proposals: list[Proposal]) -> dict[str, dict[str, str]]:
+    """What the model is told about each field besides what the page says: the profile entry it's about, and the
+    rules' guess it may correct."""
+    hints: dict[str, dict[str, str]] = {}
+    for p in proposals:
+        hint = {"about": p.about} if p.about else {}
+        if p.check and p.fillable:
+            hint["guess"] = p.shown
+        if hint:
+            hints[p.field.id] = hint
+    return hints
+
+
+def apply_request(
+    form: Form,
+    pending: list[FormField],
+    profile: Profile,
+    *,
+    resume: str = "",
+    letter: str = "",
+    hints: dict[str, dict[str, str]] | None = None,
+) -> str:
     """The user message for the model. The page's text, labels and options, and the job posting, go in fenced,
     untrusted blocks; the text of the user's CV (``resume``) and of a cover letter they saved (``letter``) in fenced
-    blocks of data; the user's own facts in a block of their own."""
+    blocks of data; the user's own facts in a block of their own. ``hints``: what Sidelight knows about each field
+    (see :func:`model_hints`)."""
     listing = []
     for f in pending:
         item: dict[str, object] = {"id": f.id, "kind": f.kind, "label": f.shown_label}
+        if f.section or f.group:
+            item["section"] = f.section or f.group
         if f.options:
             item["options"] = f.options[:MAX_MODEL_OPTIONS]
         if f.required:
             item["required"] = True
         if f.max_length:
             item["max_length"] = f.max_length
+        if f.placeholder and f.placeholder != f.shown_label:
+            item["placeholder"] = f.placeholder
+        item.update((hints or {}).get(f.id, {}))
         listing.append(item)
     known = facts(profile)
     apart = bool(form.posting) and form.posting_from != JOB_PAGE
@@ -585,9 +827,15 @@ def apply_request(form: Form, pending: list[FormField], profile: Profile, *, res
 
 
 def apply_messages(
-    form: Form, pending: list[FormField], profile: Profile, *, resume: str = "", letter: str = ""
+    form: Form,
+    pending: list[FormField],
+    profile: Profile,
+    *,
+    resume: str = "",
+    letter: str = "",
+    hints: dict[str, dict[str, str]] | None = None,
 ) -> list[Message]:
-    request = apply_request(form, pending, profile, resume=resume, letter=letter)
+    request = apply_request(form, pending, profile, resume=resume, letter=letter, hints=hints)
     return [Message("system", APPLY_SYSTEM_PROMPT), Message("user", request)]
 
 
@@ -620,15 +868,19 @@ def _json_object(text: str) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def parse_answer(text: str, pending: list[FormField], profile: Profile) -> dict[str, Proposal] | None:
+def parse_answer(
+    text: str, pending: list[FormField], profile: Profile, *, hints: dict[str, dict[str, str]] | None = None
+) -> dict[str, Proposal] | None:
     """The model's answer as proposals for the fields it was asked about (None when the reply isn't a JSON object).
     Anything else is dropped: ids it wasn't given, values that aren't one of a field's choices, markers of hidden
-    secrets. Long text, and anything the profile doesn't say, are drafts for the user to check."""
+    secrets. Long text, and anything the profile doesn't say, are drafts for the user to check (short answers about
+    what Sidelight told it, ``hints``, such as where a school is or the phone written for the field, aside)."""
     data = _json_object(text)
     if data is None:
         return None
     by_id = {f.id: f for f in pending}
     known = norm(facts(profile))
+    numbers = {re.sub(r"\D", "", line) for line in facts(profile).splitlines()} - {""}
     proposals: dict[str, Proposal] = {}
     for key, entry in data.items():
         f = by_id.get(str(key))
@@ -639,11 +891,16 @@ def parse_answer(text: str, pending: list[FormField], profile: Profile) -> dict[
         else:
             value, source, reason = entry, DRAFT, ""
         reason = " ".join(str(reason or "").split())[:200]
-        proposals[f.id] = _checked(f, value, source, reason, known)
+        about = (hints or {}).get(f.id, {}).get("about", "")
+        proposals[f.id] = _checked(f, value, source, reason, known, numbers, informed=bool(about))
+        proposals[f.id].about = about
     return proposals
 
 
-def _checked(f: FormField, value: object, source: str, reason: str, known: str) -> Proposal:
+def _checked(
+    f: FormField, value: object, source: str, reason: str, known: str, numbers: Collection[str] = (),
+    *, informed: bool = False,
+) -> Proposal:
     def skip(why: str) -> Proposal:
         return Proposal(f, reason=why)
 
@@ -677,16 +934,30 @@ def _checked(f: FormField, value: object, source: str, reason: str, known: str) 
     fitted = fits(f, text[:MAX_DRAFT])
     if fitted is None:
         return skip("the model's answer didn't fit it")
+    digits = re.sub(r"\D", "", fitted)
     if f.kind == "textarea" or len(fitted) > LONG_ANSWER or "\n" in fitted:
         source = DRAFT
-    elif source == PROFILE and norm(fitted) not in known:
+    elif source == PROFILE and not (
+        norm(fitted) in known
+        or (len(digits) >= 6 and any(digits in number for number in numbers))  # the user's phone, written for the field
+        or (informed and len(fitted) <= 60)  # about what Sidelight told it: where the user's school is, say
+    ):
         source = DRAFT  # it says it's from the profile, but the profile doesn't say it: the user checks it
     return Proposal(f, fitted, source, reason)
 
 
 def merge(proposals: list[Proposal], answers: dict[str, Proposal]) -> list[Proposal]:
-    """``proposals`` with the model's ``answers`` in place of the fields it was asked about."""
-    return [answers.get(p.field.id, p) if p.ask and p.source == SKIP else p for p in proposals]
+    """``proposals`` with the model's ``answers`` in place of the fields it was asked about: what no rule settled,
+    and the rules' uncertain guesses it gave another value for (a guess it skipped stands)."""
+    merged = []
+    for p in proposals:
+        answer = answers.get(p.field.id)
+        if answer is not None and ((p.ask and p.source == SKIP) or (p.check and answer.fillable)):
+            answer.about = answer.about or p.about
+            merged.append(answer)
+        else:
+            merged.append(p)
+    return merged
 
 
 # ---- learning the user's own answers ------------------------------------------------------------------------------
@@ -699,52 +970,12 @@ def about_the_job(f: FormField) -> bool:
 
 
 def can_remember(f: FormField) -> bool:
-    """Whether an answer to ``f`` may be remembered at all: never for files, passwords, identity and bank numbers,
-    dates of birth, payment, consent boxes, questions about the user's demographics (Settings → Apply has those), or
-    questions about the job itself."""
-    return (
-        f.kind != FILE and learnable(f) and not sensitive(f) and not asks_consent(f) and not demographic(f)
-        and not about_the_job(f)
-    )
-
-
-def remember_kind(f: FormField, answer: str, companies: list[str]) -> str | None:
-    """What the user's answer ``answer`` in ``f`` is remembered as (see :func:`sidelight.apply.answers.answer_kind`),
-    or None when it must never be remembered (see :func:`can_remember`), or when it looks like a secret."""
-    if not answer.strip() or not can_remember(f):
-        return None
-    if redact(answer) != answer or has_hidden(answer):
-        return None
-    if f.kind == "checkbox" and answer != YES:
-        return None
-    return answer_kind(f.kind, f.shown_label, answer, companies, free_text=f.kind in ("text", "textarea"))
-
-
-def _same(a: str | list[str], b: str | list[str]) -> bool:
-    def flat(value: str | list[str]) -> str:
-        return norm("; ".join(value) if isinstance(value, list) else str(value))
-
-    return flat(a) == flat(b)
-
-
-def remembered(form: Form, current: dict[str, str | list[str]], baseline: dict[str, str | list[str]]) -> list[SavedAnswer]:
-    """The answers the user gave themselves: fields of ``form`` that say something now (``current``) other than
-    what Sidelight put there or found there (``baseline``), and that may be remembered."""
-    companies = company_names(form.title, form.url)
-    today = date.today().isoformat()
-    found = []
-    for f in form.fields:
-        if f.id not in current:
-            continue
-        value = current[f.id]
-        text = ("; ".join(value) if isinstance(value, list) else str(value)).strip()
-        if not text or _same(value, baseline.get(f.id, "")):
-            continue
-        kind = remember_kind(f, text, companies)
-        if kind is None:
-            continue
-        found.append(SavedAnswer(f.label.strip(), text, kind, today))
-    return found
+    """Whether an answer to ``f`` may be kept at all: never for files, passwords, identity and bank numbers, dates
+    of birth, payment, consent boxes, questions about the job itself, or a box without a real question."""
+    if f.kind == FILE or sensitive(f) or asks_consent(f) or about_the_job(f):
+        return False
+    label = f.label.strip()
+    return bool(re.search(r"[^\W\d_]{2}", label)) and norm(label) not in ("on", "yes", "no", "true", "false")
 
 
 def baseline_after(form: Form, filled: dict[str, str | list[str]]) -> dict[str, str | list[str]]:
