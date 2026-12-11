@@ -1,5 +1,5 @@
 """Settings → Apply: the applicant profile Autofill fills job applications from, the CV it attaches, the answers it
-learned, and the application browser.
+learned, Autofill in the user's own browser (Sidelight's extension) and the application browser.
 
 The profile is kept in profile.json in Sidelight's settings folder when the user clicks Save; nothing in it goes
 anywhere until they click Autofill (see "What gets sent" in the README).
@@ -12,6 +12,7 @@ from datetime import date
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractButton,
     QAbstractItemView,
@@ -32,6 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sidelight import privacy
 from sidelight.apply.answers import merge_saved_answers
 from sidelight.apply.profile import (
     DECLINE,
@@ -47,6 +49,7 @@ from sidelight.apply.profile import (
     profile_path,
     yes_no,
 )
+from sidelight.ui.apply_card import DEBUGGING_BAR, EXTENSION_STEPS, PASTE_PATH, SHOW_FOLDER
 
 KIND_ROLE = Qt.ItemDataRole.UserRole
 DOCUMENT_FILTER = "Documents (*.pdf *.doc *.docx *.odt *.rtf *.txt);;All files (*)"
@@ -185,9 +188,12 @@ class _Table(QWidget):
 
 
 class ProfileEditor(QWidget):
-    """``browser_requested()``: Open application browser was clicked."""
+    """``browser_requested()``: Open application browser was clicked. ``extension_setup_requested()``: Use Autofill
+    in my own browser (or Set it up again); ``extension_remove_requested()``: Remove it."""
 
     browser_requested = Signal()
+    extension_setup_requested = Signal()
+    extension_remove_requested = Signal()
 
     def __init__(self, profile: Profile, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -205,9 +211,10 @@ class ProfileEditor(QWidget):
         outer.addWidget(scroll)
 
         intro = QLabel(
-            "Autofill fills job applications in from what you save here: on an application in the application browser, "
-            "click Autofill (next to Do it), check what Sidelight proposes, then click Fill. It attaches your CV and "
-            "never submits. Kept on this computer only, in " + str(profile_path()) + "."
+            "Autofill fills job applications in from what you save here: on an application in your browser (see "
+            "Autofill in your browser, below) or in the application browser, click Autofill (next to Do it), check "
+            "what Sidelight proposes, then click Fill. It attaches your CV and never submits. Kept on this computer "
+            "only, in " + str(profile_path()) + "."
         )
         intro.setWordWrap(True)
         intro.setTextFormat(Qt.TextFormat.PlainText)
@@ -338,10 +345,48 @@ class ProfileEditor(QWidget):
         self._load_answers(p.saved_answers)
         layout.addWidget(self.answers_table)
 
+        layout.addWidget(_title("Autofill in your browser"))
+        layout.addWidget(_note(
+            "With Sidelight's extension, Autofill fills in the application in the tab you're looking at, in Chrome, "
+            "Edge, Brave or another Chromium browser, where you're signed in already. The extension talks only to "
+            "Sidelight on this computer, and only while you use Autofill."
+        ))
+        self.extension_status = _note("")
+        layout.addWidget(self.extension_status)
+        extension_row = QHBoxLayout()
+        self.extension_button = QPushButton("Use Autofill in my own browser")
+        self.extension_button.clicked.connect(self.extension_setup_requested)
+        self.extension_remove_button = QPushButton("Remove")
+        self.extension_remove_button.setAccessibleName("Remove Autofill in my own browser")
+        self.extension_remove_button.clicked.connect(self.extension_remove_requested)
+        extension_row.addWidget(self.extension_button)
+        extension_row.addWidget(self.extension_remove_button)
+        extension_row.addStretch(1)
+        layout.addLayout(extension_row)
+        self.extension_steps = QWidget()
+        steps = QVBoxLayout(self.extension_steps)
+        steps.setContentsMargins(0, 0, 0, 0)
+        steps.addWidget(_note("Then, once, in your browser:\n" + EXTENSION_STEPS.rstrip()))
+        folder_row = QHBoxLayout()
+        self.extension_folder = QLineEdit()
+        self.extension_folder.setReadOnly(True)
+        self.extension_folder.setAccessibleName("Sidelight's extension folder")
+        self.copy_path_button = QPushButton("Copy path")
+        self.copy_path_button.clicked.connect(lambda: QGuiApplication.clipboard().setText(self.extension_folder.text()))
+        show_folder = QPushButton(SHOW_FOLDER)
+        show_folder.clicked.connect(lambda: privacy.reveal(Path(self.extension_folder.text())))
+        folder_row.addWidget(self.extension_folder, 1)
+        folder_row.addWidget(self.copy_path_button)
+        folder_row.addWidget(show_folder)
+        steps.addLayout(folder_row)
+        steps.addWidget(_note(f"{PASTE_PATH} {DEBUGGING_BAR}"))
+        layout.addWidget(self.extension_steps)
+        self.set_extension_state("off", "")
+
         layout.addWidget(_title("Application browser"))
         layout.addWidget(_note(
-            "Autofill works in a Chrome window of its own (Microsoft Edge on Windows when there's no Chrome), with its "
-            "own profile, so your everyday browser stays as it is. Sign in to job sites there once."
+            "Or Autofill works in a Chrome window of its own (Microsoft Edge on Windows when there's no Chrome), with "
+            "its own profile, so your everyday browser stays as it is. Sign in to job sites there once."
         ))
         browser_row = QHBoxLayout()
         self.browser_button = QPushButton("Open application browser")
@@ -408,6 +453,19 @@ class ProfileEditor(QWidget):
     def set_browser_status(self, text: str) -> None:
         self.browser_note.setText(text)
         self.browser_note.setVisible(bool(text))
+
+    def set_extension_state(self, state: str, text: str, folder: str = "") -> None:
+        """Autofill in the user's own browser: ``state`` is "off" (not set up), "waiting" (set up, the extension
+        isn't connected) or "connected"; ``text`` says so; ``folder`` is the extension's."""
+        self.extension_state = state
+        self.extension_status.setText(text)
+        self.extension_status.setVisible(bool(text))
+        set_up = state != "off"
+        self.extension_button.setText("Set it up again" if set_up else "Use Autofill in my own browser")
+        self.extension_remove_button.setVisible(set_up)
+        if folder:
+            self.extension_folder.setText(folder)
+        self.extension_steps.setVisible(state == "waiting")
 
     def add_saved_answers(self, answers: list[SavedAnswer]) -> None:
         """Answers Sidelight just learned, while this is open: they show in the table (and are kept on Save)."""

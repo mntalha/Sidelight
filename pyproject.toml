@@ -39,6 +39,9 @@ sidelight = "sidelight.__main__:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"sidelight.apply" = ["chrome_extension/*.json", "chrome_extension/*.js", "chrome_extension/icons/*.png"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 qt_api = "pyside6"

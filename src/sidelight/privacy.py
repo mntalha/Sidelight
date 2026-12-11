@@ -163,6 +163,21 @@ def save_support_report(path: Path, settings: Settings) -> str:
     return f"the self-test, {len(logs)} log file(s) and your settings (without environment values)"
 
 
+def reveal(path: Path) -> None:
+    """Show ``path`` selected in its folder, in File Explorer (Windows) or the Finder (a Mac); on Linux, open the folder
+    it's in."""
+    if sys.platform == "win32":
+        command = [str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "explorer.exe"), f"/select,{path}"]
+    elif sys.platform == "darwin":
+        command = ["/usr/bin/open", "-R", str(path)]
+    else:
+        command = ["xdg-open", str(path.parent)]
+    try:
+        subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # noqa: S603
+    except OSError as exc:
+        log.warning("Couldn't show %s: %s", path, exc)
+
+
 def open_folder(folder: Path) -> None:
     """Show Sidelight's folder in File Explorer (Windows), the Finder (a Mac) or the file manager (Linux)."""
     folder.mkdir(parents=True, exist_ok=True)

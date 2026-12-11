@@ -65,6 +65,7 @@ PYINSTALLER_OPTIONS = [
     "--collect-submodules", "markdown.extensions",
     "--collect-submodules", "keyring.backends",
     "--collect-data", "faster_whisper",  # the voice-activity model
+    "--collect-data", "sidelight",  # Sidelight's browser extension (sidelight/apply/chrome_extension)
     "--collect-binaries", "ctranslate2",
     "--copy-metadata", "Markdown",  # Markdown finds its extensions ("tables") through its package metadata
     "--copy-metadata", "keyring",

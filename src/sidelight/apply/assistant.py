@@ -1,6 +1,10 @@
 """Apply in the app: reading the application, asking the model about what the profile doesn't settle, filling the
 page in and learning the user's own answers. Each step runs on a worker thread; its result comes back on the GUI
 thread as a signal.
+
+Autofill works in the tab the user is looking at in their own browser when Sidelight's extension is connected
+(:class:`~sidelight.apply.browser.ExtensionBrowser`), else in the application browser; it never opens a window by
+itself.
 """
 
 from __future__ import annotations
@@ -10,11 +14,18 @@ import copy
 import logging
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from PySide6.QtCore import QObject, Qt, Signal
 
-from sidelight.apply.browser import ApplicationBrowser, BrowserError, BrowserNotRunning, PageChanged
+from sidelight.apply.bridge import AUTOFILL, BridgeServer
+from sidelight.apply.browser import (
+    ApplicationBrowser,
+    BrowserError,
+    BrowserNotRunning,
+    ExtensionBrowser,
+    PageChanged,
+)
 from sidelight.apply.cdp import CDPError
 from sidelight.apply.fill_page import FillReport
 from sidelight.apply.form import Form
@@ -45,13 +56,17 @@ class Review:
     proposals: list[Proposal]
     note: str = ""  # e.g. why the model couldn't help
     model_label: str = ""  # who wrote the drafts ("" when no model was asked)
+    where: str = ApplicationBrowser.label  # where the application is: "your Chrome tab", "the application browser"
+    browser: ApplicationBrowser | None = field(default=None, repr=False, compare=False)  # what read it, and fills it
 
 
-def plain_error(error: BaseException) -> str:
+def plain_error(error: BaseException, where: str = ApplicationBrowser.label) -> str:
     if isinstance(error, BrowserError):
         return str(error)
     if isinstance(error, CDPError):
-        return f"Sidelight lost touch with the application browser ({error}). Try again."
+        place = "your browser" if where.startswith("your ") else where
+        text = str(error)
+        return text if text.startswith("You stopped") else f"Sidelight lost touch with {place} ({text}). Try again."
     return describe_error(error)
 
 
@@ -60,20 +75,45 @@ class ApplyAssistant(QObject):
     proposed = Signal(object)  # Review
     filled = Signal(object)  # FillReport
     recalled = Signal(object)  # list[SavedAnswer]: what the user filled in themselves
-    failed = Signal(str, bool)  # what went wrong, and whether it's that the application browser isn't open
+    failed = Signal(str, bool)  # what went wrong, and whether it's that there's no browser to work in
     browser_opened = Signal(str)  # "" when it opened (or came forward), else what went wrong
+    extension_changed = Signal()  # Sidelight's extension connected, or went away
+    autofill_requested = Signal()  # the extension's button in the browser was clicked
 
     _progress = Signal(int, str)
+    _bridge_note = Signal(str)
 
-    def __init__(self, browser: ApplicationBrowser | None = None, parent: QObject | None = None) -> None:
+    def __init__(
+        self,
+        browser: ApplicationBrowser | None = None,
+        parent: QObject | None = None,
+        *,
+        bridge: BridgeServer | None = None,
+    ) -> None:
         super().__init__(parent)
         self.browser = browser or ApplicationBrowser()
+        self.bridge = bridge  # where Sidelight's extension connects; None: only the application browser
         self.review: Review | None = None  # the last application read
         self.report: FillReport | None = None  # how filling it in went
         self._generation = 0
         self._busy = ""
         self._cancel = threading.Event()
         self._progress.connect(self._on_progress, Qt.ConnectionType.QueuedConnection)
+        self._bridge_note.connect(self._on_bridge_note, Qt.ConnectionType.QueuedConnection)
+        if bridge is not None:
+            bridge.listener = self._bridge_note.emit  # called on the bridge's threads
+
+    def _on_bridge_note(self, what: str) -> None:
+        if what == AUTOFILL:
+            self.autofill_requested.emit()
+        else:
+            self.extension_changed.emit()
+
+    def source(self) -> ApplicationBrowser:
+        """Where Autofill works: the tab the user is looking at in their own browser when Sidelight's extension is
+        connected (the browser they were in last, when there are several), else the application browser."""
+        link = self.bridge.best() if self.bridge is not None else None
+        return ExtensionBrowser(link) if link is not None else self.browser
 
     @property
     def busy(self) -> bool:
@@ -98,14 +138,21 @@ class ApplyAssistant(QObject):
         if generation == self._generation and self._busy:
             self.progress.emit(text)
 
-    def _done(self, generation: int, emit: Callable[[object], None], result: object, error: BaseException | None) -> None:
+    def _done(
+        self,
+        generation: int,
+        emit: Callable[[object], None],
+        result: object,
+        error: BaseException | None,
+        where: str = ApplicationBrowser.label,
+    ) -> None:
         if generation != self._generation:
             return  # cancelled, or a newer one started
         self._busy = ""
         if error is not None:
             if not isinstance(error, BrowserError):
                 log.warning("Apply failed: %s", error.__class__.__name__)
-            self.failed.emit(plain_error(error), isinstance(error, BrowserNotRunning))
+            self.failed.emit(plain_error(error, where), isinstance(error, BrowserNotRunning))
             return
         emit(result)
 
@@ -125,9 +172,10 @@ class ApplyAssistant(QObject):
         generation, cancel = self._begin("reading")
         profile = copy.deepcopy(profile)
         report = self._reporter(generation)
+        browser = self.source()
 
         def work() -> Review:
-            form = self.browser.read_form(cancel=cancel, progress=report)
+            form = browser.read_form(cancel=cancel, progress=report)
             proposals = propose(form, profile)
             note, asked = model_problem, ""
             pending = model_fields(proposals)
@@ -144,12 +192,12 @@ class ApplyAssistant(QObject):
                         note = f"{model_label}'s answer couldn't be read, so only what your profile settles is filled in."
                     else:
                         proposals = merge(proposals, answers)
-            return Review(form, proposals, note, asked)
+            return Review(form, proposals, note, asked, browser.label, browser)
 
         def done(result: object, error: BaseException | None) -> None:
             if generation == self._generation and isinstance(result, Review):
                 self.review, self.report = result, None
-            self._done(generation, self.proposed.emit, result, error)
+            self._done(generation, self.proposed.emit, result, error, browser.label)
 
         run_async(work, done, self)
         return True
@@ -182,13 +230,14 @@ class ApplyAssistant(QObject):
         generation, cancel = self._begin("filling")
         chosen = [p for p in review.proposals if p.field.id in set(selected) and p.fillable]
         report = self._reporter(generation)
+        browser = review.browser or self.browser  # the page it was read from, wherever Autofill works now
 
         def done(result: object, error: BaseException | None) -> None:
             if generation == self._generation and isinstance(result, FillReport):
                 self.review, self.report = review, result
-            self._done(generation, self.filled.emit, result, error)
+            self._done(generation, self.filled.emit, result, error, review.where)
 
-        run_async(lambda: self.browser.fill(review.form, chosen, cancel=cancel, progress=report), done, self)
+        run_async(lambda: browser.fill(review.form, chosen, cancel=cancel, progress=report), done, self)
         return True
 
     # ---- learn the user's own answers ----------------------------------------------------------------------------
@@ -201,20 +250,22 @@ class ApplyAssistant(QObject):
         generation, _cancel = self._begin("recalling")
         review, report = self.review, self.report
         profile = copy.deepcopy(profile)
+        browser = self.source()
+        where = browser.label
 
         def work() -> list[SavedAnswer]:
             if review is not None:
                 try:
-                    current = self.browser.read_values(review.form, [f.id for f in review.form.fields])
-                except PageChanged:
+                    current = (review.browser or self.browser).read_values(review.form, [f.id for f in review.form.fields])
+                except (PageChanged, BrowserNotRunning):
                     current = {}
                 if current:
                     filled = report.filled_values() if report is not None else {}
                     return remembered(review.form, current, baseline_after(review.form, filled))
-            form = self.browser.read_form(read_options=False)
+            form = browser.read_form(read_options=False)
             return remembered(form, {f.id: f.value for f in form.fields}, baseline_for(form, profile))
 
-        run_async(work, lambda result, error: self._done(generation, self.recalled.emit, result, error), self)
+        run_async(work, lambda result, error: self._done(generation, self.recalled.emit, result, error, where), self)
         return True
 
     # ---- the application browser ---------------------------------------------------------------------------------

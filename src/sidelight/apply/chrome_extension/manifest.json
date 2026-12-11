@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "Sidelight",
+  "short_name": "Sidelight",
+  "version": "1.0.0",
+  "description": "Lets Sidelight, the app on this computer, fill in the job application in the tab you're looking at.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA9DPvV4mnk9018OVFmUGslPvPCfuC3UI9m0fmQwJjaY5c9UPnqzir1hbJ5Eq3siRgfA9XZz2kPmdu46J2Dbkdt7UefXeEPkb1fYZ1EOdxEnhB6dQIeJhpXKVlV/WX2axsJuI21GMf8ClTIa24/hrvMvHetcCSvmM+UCR/YKRITDwtpzNWp40WW2cEENylTp2gFWZVjjzZ3TesOpDCOUfgggEm0m0kGxDHEYR9xibLPU6gaEO7y/u9gb46tRZbqnNeOFWw/hMMktMQYJwwBLasQ+iyh+46GtIaETRcok4gHzoicQvfyrCJ2MY/lyJQIgdhnRfKzTmABAMH2W3nDIpw/wIDAQAB",
+  "minimum_chrome_version": "125",
+  "permissions": ["debugger", "nativeMessaging", "tabs"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Autofill this application with Sidelight",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

@@ -152,6 +152,20 @@ def _network() -> str:
     return f"httpx {httpx.__version__}, TLS certificates found"
 
 
+def _browser_extension() -> str:
+    from sidelight.apply import bridge_host  # noqa: F401 - what the browser starts for the extension
+    from sidelight.apply.extension import BUNDLED, EXTENSION_ID, bundled_manifest, extension_id
+
+    manifest = bundled_manifest()
+    if extension_id(manifest) != EXTENSION_ID:
+        raise RuntimeError(f"its key doesn't give the ID {EXTENSION_ID}")
+    files = ["background.js", *manifest["icons"].values()]
+    missing = [name for name in files if not (BUNDLED / name).is_file()]
+    if missing:
+        raise RuntimeError(f"{', '.join(missing)} missing from {BUNDLED}")
+    return f"Sidelight's extension {manifest['version']} ({EXTENSION_ID}) and its native messaging host"
+
+
 CHECKS: list[tuple[str, Callable[[], str]]] = [
     ("Qt", _qt),
     *_desktop_checks(),
@@ -161,6 +175,7 @@ CHECKS: list[tuple[str, Callable[[], str]]] = [
     ("GitHub Copilot SDK", _copilot),
     ("Rendering", _rendering),
     ("Network", _network),
+    ("Browser extension", _browser_extension),
 ]
 
 

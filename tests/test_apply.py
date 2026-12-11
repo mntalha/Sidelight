@@ -1,6 +1,7 @@
 """Apply: the applicant profile, which value goes into which field (rules, then the model, never a guess), learning
-the answers the user fills in themselves, and Autofill in the panel (with a stand-in for the application browser).
-The browser itself is tested against a real headless Chrome in test_apply_chrome.py."""
+the answers the user fills in themselves, and Autofill in the panel (with stand-ins for the application browser and
+for the user's own tab through Sidelight's extension). The browsers themselves are tested against a real headless
+Chrome in test_apply_chrome.py; the extension's connection in test_apply_bridge.py."""
 
 import copy
 import json
@@ -8,6 +9,7 @@ import os
 import sys
 
 import pytest
+from PySide6.QtGui import QGuiApplication
 
 from sidelight.apply.answers import (
     find_saved,
@@ -384,15 +386,19 @@ def test_remembering_keeps_one_answer_per_question_and_updates_a_changed_one():
 class FakeBrowser:
     """The application browser, as Autofill sees it."""
 
+    label = "the application browser"
+
     def __init__(self, form: Form, *, running: bool = True) -> None:
         self.form, self.running = form, running
         self.filled: list = []
         self.values: dict = {}
         self.opened = 0
+        self.read = 0
 
     def read_form(self, *, read_options=True, cancel=None, progress=None):
         if not self.running:
             raise BrowserNotRunning("The application browser isn't open.")
+        self.read += 1
         return copy.deepcopy(self.form)
 
     def fill(self, form, proposals, *, cancel=None, progress=None):
@@ -531,6 +537,8 @@ def test_autofill_offers_to_open_the_application_browser_and_works_without_a_mod
     sidelight.autofill()
     qtbot.waitUntil(lambda: card_of(sidelight, BrowserCard) is not None, timeout=10000)
     offer = card_of(sidelight, BrowserCard)
+    assert sidelight.apply.browser.opened == 0  # nothing opens before the user says where
+    assert offer.text.text().startswith("In your own browser") and offer.setup_button.isVisibleTo(offer)
     offer.open_button.click()
     qtbot.waitUntil(lambda: not offer.is_open and offer.state == "closed", timeout=10000)
     assert sidelight.apply.browser.opened == 1 and "Sign in to the job site" in offer.status.text()
@@ -538,6 +546,109 @@ def test_autofill_offers_to_open_the_application_browser_and_works_without_a_mod
     qtbot.waitUntil(lambda: card_of(sidelight, ReviewCard) is not None, timeout=10000)
     rows = {fid: row.value.text() for fid, row in card_of(sidelight, ReviewCard).rows.items()}
     assert rows["f1"] == "Ada" and rows["f3"].startswith("You fill this")  # only what the profile settles
+
+
+class FakeLink:
+    """Sidelight's extension in a browser, connected."""
+
+    def __init__(self, browser: str = "Chrome") -> None:
+        self.browser, self.version, self.closed = browser, "1.0.0", False
+
+
+class FakeBridge:
+    """Where Sidelight's extension connects, as Autofill sees it."""
+
+    def __init__(self, link: FakeLink | None = None) -> None:
+        self.link, self.running, self.listener = link, link is not None, None
+
+    def best(self):
+        return self.link
+
+    def start(self) -> None:
+        self.running = True
+
+    def stop(self) -> None:
+        self.running, self.link = False, None
+
+
+@pytest.fixture
+def host_setup(tmp_path, monkeypatch):
+    """Setting Autofill up in the browser, into folders of the test's own (a Mac with Chrome)."""
+    from sidelight.apply.extension import HostSetup
+
+    (tmp_path / "user" / "Library" / "Application Support" / "Google" / "Chrome").mkdir(parents=True)
+    options = {"home": tmp_path / "home", "user_home": tmp_path / "user", "platform": "darwin",
+               "command": ["python3", "-I", "run.py"], "environ": {}}
+    monkeypatch.setattr("sidelight.app.HostSetup", lambda: HostSetup(**options))
+    return tmp_path / "home"
+
+
+def test_the_extensions_button_autofills_the_users_own_tab_and_never_the_application_browser(sidelight, qtbot, monkeypatch):
+    from sidelight.apply.bridge import AUTOFILL
+    from sidelight.ui.apply_card import RememberCard, ReviewCard
+
+    own = FakeBrowser(application())
+    own.label = "your Chrome tab"
+    monkeypatch.setattr("sidelight.apply.assistant.ExtensionBrowser", lambda link: own)
+    sidelight.bridge = sidelight.apply.bridge = FakeBridge(FakeLink("Chrome"))
+    monkeypatch.setattr("sidelight.app.create_provider", lambda *args: Answers("{}"))
+    sidelight.panel.collapse()
+    sidelight.apply._bridge_note.emit(AUTOFILL)  # the button in Chrome's toolbar, from the bridge's thread
+    qtbot.waitUntil(lambda: card_of(sidelight, ReviewCard) is not None, timeout=10000)
+    assert not sidelight.panel.is_collapsed  # the panel came out for the review
+    card = card_of(sidelight, ReviewCard)
+    assert card.where.text() == "Your Chrome tab: Engineer at Example Labs · jobs.example.com"
+    assert "on the page in your Chrome tab" in card.note.text()
+    card.fill_button.click()
+    qtbot.waitUntil(lambda: card_of(sidelight, RememberCard) is not None, timeout=10000)
+    assert own.read == 1 and len(own.filled) == 1  # read and filled in the user's tab…
+    browser = sidelight.apply.browser
+    assert browser.read == 0 and not browser.filled and browser.opened == 0  # …never in the application browser
+    assert "**Filled in 3 fields** in your Chrome tab" in sidelight.panel.chat.messages()[-1].text
+
+
+def test_with_nowhere_to_work_autofill_offers_to_set_itself_up_in_the_users_browser(sidelight, qtbot, host_setup):
+    from sidelight.apply.bridge import CHANGED
+    from sidelight.ui.apply_card import BrowserCard, ExtensionCard
+
+    sidelight.apply.browser.running = False  # nor the application browser
+    sidelight.bridge = sidelight.apply.bridge = bridge = FakeBridge()
+    sidelight.autofill()
+    qtbot.waitUntil(lambda: card_of(sidelight, BrowserCard) is not None, timeout=10000)
+    card_of(sidelight, BrowserCard).setup_button.click()
+    card = card_of(sidelight, ExtensionCard)
+    folder = host_setup / "chrome-extension"
+    assert card.folder == str(folder) and (folder / "manifest.json").is_file() and bridge.running
+    assert sidelight.apply.browser.opened == 0  # no window opened, ever
+    card.copy_button.click()
+    assert QGuiApplication.clipboard().text() == str(folder) and card.is_open
+    bridge.link = FakeLink("Brave")
+    sidelight.apply._bridge_note.emit(CHANGED)  # the extension connected
+    qtbot.waitUntil(lambda: card.state == "closed", timeout=10000)
+    assert card.status.text().startswith("Connected to Brave.")
+
+
+def test_settings_apply_says_whether_autofill_works_in_the_users_browser(sidelight, qtbot, host_setup):
+    from sidelight.apply.bridge import CHANGED
+
+    sidelight.bridge = sidelight.apply.bridge = bridge = FakeBridge()
+    sidelight.open_settings(tab="Apply")
+    dialog = sidelight._settings_dialog
+    editor = dialog.apply_editor
+    try:
+        assert editor.extension_state == "off" and not editor.extension_steps.isVisibleTo(editor)
+        editor.extension_button.click()
+        assert editor.extension_state == "waiting" and editor.extension_steps.isVisibleTo(editor)
+        assert editor.extension_folder.text() == str(host_setup / "chrome-extension") and bridge.running
+        bridge.link = FakeLink("Edge")
+        sidelight.apply._bridge_note.emit(CHANGED)
+        qtbot.waitUntil(lambda: editor.extension_state == "connected", timeout=10000)
+        assert editor.extension_status.text() == "Connected: Sidelight's extension in Edge."
+        editor.extension_remove_button.click()
+        assert editor.extension_state == "off" and not bridge.running
+        assert not (host_setup / "chrome-extension").exists() and not (host_setup / "bridge").exists()
+    finally:
+        dialog.reject()
 
 
 def test_autofill_without_a_profile_opens_settings_on_apply(sidelight, qtbot):

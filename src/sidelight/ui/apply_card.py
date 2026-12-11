@@ -2,7 +2,10 @@
 
 - :class:`ReviewCard`: what Sidelight would put into each field of an application. Nothing is filled until the
   user clicks Fill (and a field they untick is left as it is).
-- :class:`BrowserCard`: the application browser isn't open; open it?
+- :class:`BrowserCard`: Autofill has no browser to work in: set it up in the user's own browser, or open the
+  application browser?
+- :class:`ExtensionCard`: how to load Sidelight's extension in the browser (its folder and four steps), until it
+  connects.
 - :class:`RememberCard`: after a fill, remember the answers the user filled in themselves, so they're filled in for
   them next time. Sidelight shows what it found first, and keeps only what the user leaves ticked.
 
@@ -12,16 +15,43 @@ Labels, options and values come from the web page: they're always shown as plain
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtGui import QFont, QGuiApplication
+from PySide6.QtWidgets import (
+    QBoxLayout,
+    QCheckBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from sidelight.apply.assistant import Review
 from sidelight.apply.mapping import DRAFT, FILE_SOURCE, KEEP, SAVED, Proposal
 from sidelight.apply.profile import SavedAnswer
+from sidelight.platform import BACKEND
 from sidelight.ui.icons import set_glyph
 from sidelight.ui.text import plain_tooltip
 
 SHOWN_CHARS = 160  # a longer value shows its start; the tooltip has all of it
+SHOW_FOLDER = {"macos": "Show in Finder", "windows": "Show in Explorer", "linux": "Show the folder"}[BACKEND]
+PASTE_PATH = {  # how a path goes into the browser's folder picker
+    "macos": "In the folder picker, ⌘⇧G takes the path you copied.",
+    "windows": "In the folder picker, paste the path you copied into the address bar.",
+    "linux": "In the folder picker, Ctrl+L takes the path you copied.",
+}[BACKEND]
+EXTENSION_STEPS = (
+    "1. In your browser, go to chrome://extensions (edge://extensions in Edge): type it in the address bar, Sidelight "
+    "can't open it for you.\n"
+    "2. Turn on Developer mode.\n"
+    "3. Click Load unpacked.\n"
+    "4. Choose Sidelight's extension folder: "
+)
+DEBUGGING_BAR = (
+    "While Sidelight reads or fills a page, your browser shows a bar saying Sidelight started debugging it: that's "
+    "Sidelight at work in that tab (Cancel there stops it). It goes when Sidelight is done."
+)
 
 
 def _label(object_name: str = "", *, bold: bool = False) -> QLabel:
@@ -102,10 +132,17 @@ class _Card(QFrame):
     def is_open(self) -> bool:
         return self.state == "open"
 
-    def _add_buttons(self, *buttons: QPushButton) -> None:
+    def _add_buttons(self, *buttons: QPushButton, stacked: bool = False) -> None:
+        """The card's buttons, side by side (or one above the other, when they're long: the panel is narrow)."""
+        if stacked:
+            self.buttons.setDirection(QBoxLayout.Direction.TopToBottom)
         for button in buttons:
-            self.buttons.addWidget(button)
-        self.buttons.addStretch(1)
+            if stacked:
+                self.buttons.addWidget(button, 0, Qt.AlignmentFlag.AlignLeft)
+            else:
+                self.buttons.addWidget(button)
+        if not stacked:
+            self.buttons.addStretch(1)
 
     def _all_buttons(self) -> list[QPushButton]:
         return [self.buttons.itemAt(i).widget() for i in range(self.buttons.count()) if self.buttons.itemAt(i).widget()]
@@ -174,9 +211,10 @@ class ReviewCard(_Card):
         super().__init__("apply", "Fill in this application?", parent)
         self.review = review
         form = review.form
-        where = _label("Dim")
-        where.setText(" · ".join(part for part in (form.title.strip(), form.domain) if part) or form.url)
-        self.body.addWidget(where)
+        page = " · ".join(part for part in (form.title.strip(), form.domain) if part) or form.url
+        self.where = _label("Dim")
+        self.where.setText(f"{review.where[:1].upper()}{review.where[1:]}: {page}")
+        self.body.addWidget(self.where)
         self.rows: dict[str, _Row] = {}
         for proposal in review.proposals:
             tip = proposal.shown if proposal.fillable and len(proposal.shown) > SHOWN_CHARS else proposal.reason
@@ -185,7 +223,7 @@ class ReviewCard(_Card):
             self.body.addWidget(row)
         count = sum(1 for p in review.proposals if p.fillable)
         note = (
-            "Sidelight fills these in on the page in the application browser"
+            f"Sidelight fills these in on the page in {review.where}"
             + (" and attaches your CV" if any(p.source == FILE_SOURCE for p in review.proposals) else "")
             + ". It never submits: check the page, then submit it yourself."
         )
@@ -225,24 +263,94 @@ class ReviewCard(_Card):
 
 
 class BrowserCard(_Card):
-    """``open_clicked()``: start the application browser. ``cancelled()``: not now."""
+    """Autofill has no browser to work in. ``setup_clicked()``: set Autofill up in the user's own browser (Sidelight's
+    extension); ``open_clicked()``: start the application browser; ``cancelled()``: not now. ``set_up``: the extension
+    is set up on this computer, it just isn't connected."""
 
+    setup_clicked = Signal()
     open_clicked = Signal()
     cancelled = Signal()
 
-    def __init__(self, reason: str, parent: QWidget | None = None) -> None:
-        super().__init__("globe", "Open the application browser?", parent)
-        text = _label("Dim")
-        text.setText(
-            f"{reason} It keeps your everyday browser as it is. Sign in to job sites there once, open the job "
-            "application, then click Autofill again."
+    def __init__(self, reason: str = "", *, set_up: bool = False, parent: QWidget | None = None) -> None:
+        super().__init__("apply", "Where should Autofill fill in the application?", parent)
+        if set_up:
+            own = (
+                "Sidelight's extension isn't connected. Is your browser open, with Sidelight's extension turned on in "
+                "chrome://extensions? Then click Autofill again."
+            )
+        else:
+            own = (
+                "In your own browser: with Sidelight's extension, Autofill fills in the application in the tab you're "
+                "looking at, where you're signed in already. You set it up once."
+            )
+        self.text = _label("Dim")
+        self.text.setText(
+            (f"{reason} " if reason else "")
+            + own
+            + " Or in the application browser: a Chrome window of Sidelight's own, where you sign in to job sites once."
         )
-        self.body.addWidget(text)
-        self.open_button = _button("Open the application browser", default=True)
+        self.body.addWidget(self.text)
+        self.setup_button = _button("Set up Autofill in my browser", default=True)
+        self.setup_button.clicked.connect(lambda: self.is_open and self.setup_clicked.emit())
+        self.open_button = _button("Open the application browser")
         self.open_button.clicked.connect(lambda: self.is_open and self.open_clicked.emit())
         self.no_button = _button("Not now")
         self.no_button.clicked.connect(lambda: self.is_open and self.cancelled.emit())
-        self._add_buttons(self.open_button, self.no_button)
+        self._add_buttons(self.setup_button, self.open_button, self.no_button, stacked=True)
+
+
+class ExtensionCard(_Card):
+    """How to load Sidelight's extension (in ``folder``) in the user's browser, once Sidelight has set its side up
+    for ``browsers``. ``show_clicked()``: show the folder; ``closed_clicked()``: done. :meth:`connected` once the
+    extension is there."""
+
+    show_clicked = Signal()
+    closed_clicked = Signal()
+
+    def __init__(self, folder: str, browsers: list[str], parent: QWidget | None = None) -> None:
+        super().__init__("globe", "Set up Autofill in your browser", parent)
+        self.folder = folder
+        intro = _label("Dim")
+        if browsers:
+            intro.setText(f"Sidelight is ready for {', '.join(browsers)}. Now load its extension in your browser, once:")
+        else:
+            intro.setText(
+                "Sidelight didn't find Chrome, Edge, Brave, Chromium or Arc on this computer. Install one and open it "
+                "once, then set Autofill up again. Then load Sidelight's extension in it:"
+            )
+        self.body.addWidget(intro)
+        steps = _label()
+        steps.setText(EXTENSION_STEPS)
+        self.body.addWidget(steps)
+        self.path = _label()
+        self.path.setText(folder.replace("/", "/\u200b").replace("\\", "\\\u200b"))  # it may wrap after a separator
+        self.path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.body.addWidget(self.path)
+        after = _label("Faint")
+        after.setText(
+            f"{PASTE_PATH} Sidelight connects to the extension by itself. Then click Autofill on a job application, "
+            f"here or with Sidelight's button in the browser's toolbar. {DEBUGGING_BAR}"
+        )
+        self.body.addWidget(after)
+        self.copy_button = _button("Copy path", default=True)
+        self.copy_button.clicked.connect(self._copy)
+        self.show_button = _button(SHOW_FOLDER)
+        self.show_button.clicked.connect(lambda: self.is_open and self.show_clicked.emit())
+        self.close_button = _button("Close")
+        self.close_button.clicked.connect(lambda: self.is_open and self.closed_clicked.emit())
+        self._add_buttons(self.copy_button, self.show_button, self.close_button)
+        self.reopen("Waiting for the extension…")
+
+    def _copy(self) -> None:
+        if self.is_open:
+            QGuiApplication.clipboard().setText(self.folder)
+            self.reopen("Copied. Waiting for the extension…")
+
+    def connected(self, browser: str) -> None:
+        self.resolve(
+            f"Connected to {browser or 'your browser'}. Open a job application there, then click Autofill (here, or "
+            "Sidelight's button in the browser's toolbar)."
+        )
 
 
 class RememberCard(_Card):

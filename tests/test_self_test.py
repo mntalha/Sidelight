@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from sidelight.app import _parse_args
-from sidelight.self_test import _network, _qt, _rendering, run_self_test
+from sidelight.self_test import _browser_extension, _network, _qt, _rendering, run_self_test
 
 
 def test_the_report_has_a_line_per_part(tmp_path: Path) -> None:
@@ -43,7 +43,8 @@ def test_self_test_option() -> None:
 
 
 def test_checks_that_need_no_hardware_pass_here(qapp) -> None:
-    assert run_self_test(None, [("Qt", _qt), ("Rendering", _rendering), ("Network", _network)]) == 0
+    checks = [("Qt", _qt), ("Rendering", _rendering), ("Network", _network), ("Browser extension", _browser_extension)]
+    assert run_self_test(None, checks) == 0
 
 
 def test_a_permission_still_to_give_is_said_with_where_and_isnt_a_failure(tmp_path: Path) -> None:
