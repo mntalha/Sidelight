@@ -550,3 +550,18 @@ def test_the_extensions_id_comes_from_its_key_and_it_asks_for_no_more_than_it_ne
     for name in [manifest["background"]["service_worker"], *manifest["icons"].values()]:
         assert (BUNDLED / name).is_file()
     assert f'const HOST = "{wire.HOST_NAME}";' in (BUNDLED / "background.js").read_text(encoding="utf-8")
+
+
+def test_the_host_runs_the_python_the_environment_names_so_it_survives_homebrew_updates(monkeypatch, tmp_path):
+    from sidelight.apply import extension
+
+    if sys.platform == "win32":
+        pytest.skip("a Windows environment names a folder with python.exe in it, which is what it runs already")
+    named = tmp_path / "opt" / "python@3.12" / "bin" / f"python{sys.version_info.major}.{sys.version_info.minor}"
+    named.parent.mkdir(parents=True)
+    named.touch()
+    monkeypatch.setattr(sys, "_home", str(named.parent), raising=False)
+    monkeypatch.setattr(sys, "_base_executable", "/opt/homebrew/Cellar/python@3.12/3.12.16/bin/python3.12")
+    assert extension.base_python() == str(named)
+    named.unlink()  # not there: the file the environment was made from
+    assert extension.base_python() == "/opt/homebrew/Cellar/python@3.12/3.12.16/bin/python3.12"

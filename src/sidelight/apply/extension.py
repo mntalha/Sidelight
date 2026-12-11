@@ -88,7 +88,14 @@ def bundled_manifest() -> dict[str, Any]:
 
 def base_python() -> str:
     """The Python a virtual environment was made from (this one, outside one). It runs the host's copy, which needs
-    only the standard library. Never pythonw, which has no standard input and output."""
+    only the standard library. Never pythonw, which has no standard input and output. Where the environment says
+    that Python is comes first: Homebrew's path there (opt/python@3.12) stays the same as Homebrew updates it, while
+    the file it leads to moves."""
+    home = getattr(sys, "_home", None)
+    if home and sys.platform != "win32":
+        named = Path(home) / f"python{sys.version_info.major}.{sys.version_info.minor}"
+        if named.is_file():
+            return str(named)
     python = Path(getattr(sys, "_base_executable", "") or sys.executable)
     if python.name.lower() == "pythonw.exe" and python.with_name("python.exe").is_file():
         python = python.with_name("python.exe")
