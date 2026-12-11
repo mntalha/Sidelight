@@ -437,8 +437,8 @@ too.
 **Or the application browser.** Rather not add an extension? Autofill also works in a Chrome window of Sidelight's own
 (Microsoft Edge on Windows when there's no Chrome), with its own profile: **Open the application browser** (Settings →
 Apply, or the menu next to **Autofill**), sign in to the job sites there once, and click Autofill there. Sidelight
-uses it when the extension isn't connected, and never opens a window you didn't ask for: with neither, Autofill asks
-which you'd like.
+uses it when the extension isn't connected, and never opens a window you didn't ask for: with neither (or with the
+application browser open but no web page in it), Autofill asks which you'd like.
 
 **On each system.** On Windows, Sidelight registers the helper for Chrome, Edge, Brave and Chromium in the registry
 under HKEY_CURRENT_USER (no administrator rights); on a Mac and on Linux, in each browser's NativeMessagingHosts

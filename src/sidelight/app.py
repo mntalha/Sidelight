@@ -38,7 +38,7 @@ from sidelight.actions.snippets import request_body
 from sidelight.apply.answers import merge_saved_answers, new_answers
 from sidelight.apply.assistant import ApplyAssistant, Review
 from sidelight.apply.bridge import BridgeServer
-from sidelight.apply.browser import NOT_OPEN
+from sidelight.apply.browser import NO_PAGE, NOT_OPEN
 from sidelight.apply.extension import HostSetup, bundled_manifest
 from sidelight.apply.fill_page import ATTACHED, DRAFTED, FAILED, FILLED, NEEDED, UNCHANGED, FillReport
 from sidelight.apply.profile import SavedAnswer, load_profile, save_profile
@@ -2511,17 +2511,15 @@ class SidelightApp(QObject):
         if self._browser_card is not None and isValid(self._browser_card) and self._browser_card.state != "closed":
             self._browser_card.resolve("")
         set_up = self.bridge is not None and self.bridge.running
-        card = BrowserCard("" if reason == NOT_OPEN else reason, set_up=set_up)
+        reason = {NOT_OPEN: "", NO_PAGE: "Sidelight's own Chrome window is open, but no web page is open in it."}.get(
+            reason, reason
+        )
+        card = BrowserCard(reason, set_up=set_up)
         card.setup_clicked.connect(lambda c=card: self._setup_from(c))
         card.open_clicked.connect(lambda c=card: self._open_browser_from(c))
         card.cancelled.connect(lambda c=card: c.resolve("Not now."))
         self._browser_card = card
-        self._apply_message(
-            "Sidelight · autofill",
-            "Autofill fills in the job application in the tab you're looking at in your browser, through Sidelight's "
-            "extension, or in Sidelight's own application browser.",
-            card,
-        )
+        self._apply_message("Sidelight · autofill", "First, choose where Autofill works:", card)
         self.panel.show_status("Choose where Autofill works first.", timeout_ms=10000)
 
     def _open_browser_from(self, card: BrowserCard) -> None:

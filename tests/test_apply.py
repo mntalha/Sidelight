@@ -18,7 +18,7 @@ from sidelight.apply.answers import (
     normalize_question,
     similarity,
 )
-from sidelight.apply.browser import BrowserNotRunning
+from sidelight.apply.browser import NO_PAGE, BrowserNotRunning, NoApplicationPage
 from sidelight.apply.fill_page import DRAFTED, FILLED, NEEDED, FieldResult, FillReport
 from sidelight.apply.form import Form, FormField
 from sidelight.apply.mapping import (
@@ -390,6 +390,7 @@ class FakeBrowser:
 
     def __init__(self, form: Form, *, running: bool = True) -> None:
         self.form, self.running = form, running
+        self.empty = False  # open, with no web page in it
         self.filled: list = []
         self.values: dict = {}
         self.opened = 0
@@ -398,6 +399,8 @@ class FakeBrowser:
     def read_form(self, *, read_options=True, cancel=None, progress=None):
         if not self.running:
             raise BrowserNotRunning("The application browser isn't open.")
+        if self.empty:
+            raise NoApplicationPage(NO_PAGE)
         self.read += 1
         return copy.deepcopy(self.form)
 
@@ -605,6 +608,17 @@ def test_the_extensions_button_autofills_the_users_own_tab_and_never_the_applica
     browser = sidelight.apply.browser
     assert browser.read == 0 and not browser.filled and browser.opened == 0  # …never in the application browser
     assert "**Filled in 3 fields** in your Chrome tab" in sidelight.panel.chat.messages()[-1].text
+
+
+def test_an_empty_application_browser_still_lets_autofill_offer_the_users_own_browser(sidelight, qtbot):
+    from sidelight.ui.apply_card import BrowserCard
+
+    sidelight.apply.browser.empty = True  # left open, with no page in it; the application is in the user's Chrome
+    sidelight.autofill()
+    qtbot.waitUntil(lambda: card_of(sidelight, BrowserCard) is not None, timeout=10000)
+    text = card_of(sidelight, BrowserCard).text.text()
+    assert text.startswith("Sidelight's own Chrome window is open, but no web page is open in it.")
+    assert "In your own browser (best)" in text and sidelight.apply.browser.read == 0
 
 
 def test_with_nowhere_to_work_autofill_offers_to_set_itself_up_in_the_users_browser(sidelight, qtbot, host_setup):

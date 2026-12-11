@@ -273,21 +273,19 @@ class BrowserCard(_Card):
 
     def __init__(self, reason: str = "", *, set_up: bool = False, parent: QWidget | None = None) -> None:
         super().__init__("apply", "Where should Autofill fill in the application?", parent)
+        own = (
+            "In your own browser (best): Autofill fills in the application in the tab you're looking at in Chrome, "
+            "Edge or Brave, where you're signed in already. It needs Sidelight's extension, which you add to the "
+            "browser once: Set up shows how."
+        )
         if set_up:
-            own = (
-                "Sidelight's extension isn't connected. Is your browser open, with Sidelight's extension turned on in "
-                "chrome://extensions? Then click Autofill again."
-            )
-        else:
-            own = (
-                "In your own browser: with Sidelight's extension, Autofill fills in the application in the tab you're "
-                "looking at, where you're signed in already. You set it up once."
-            )
+            own += " Added it already? Then check that the browser is open and the extension is on in chrome://extensions."
         self.text = _label("Dim")
         self.text.setText(
-            (f"{reason} " if reason else "")
+            (f"{reason}\n\n" if reason else "")
             + own
-            + " Or in the application browser: a Chrome window of Sidelight's own, where you sign in to job sites once."
+            + "\n\nOr in Sidelight's own Chrome window (the application browser): a separate window where you sign in "
+            "to job sites once and open the application yourself."
         )
         self.body.addWidget(self.text)
         self.setup_button = _button("Set up Autofill in my browser", default=True)

@@ -24,6 +24,7 @@ from sidelight.apply.browser import (
     BrowserError,
     BrowserNotRunning,
     ExtensionBrowser,
+    NoApplicationPage,
     PageChanged,
 )
 from sidelight.apply.cdp import CDPError
@@ -75,7 +76,7 @@ class ApplyAssistant(QObject):
     proposed = Signal(object)  # Review
     filled = Signal(object)  # FillReport
     recalled = Signal(object)  # list[SavedAnswer]: what the user filled in themselves
-    failed = Signal(str, bool)  # what went wrong, and whether it's that there's no browser to work in
+    failed = Signal(str, bool)  # what went wrong, and whether there's no browser to work in (or an empty application browser)
     browser_opened = Signal(str)  # "" when it opened (or came forward), else what went wrong
     extension_changed = Signal()  # Sidelight's extension connected, or went away
     autofill_requested = Signal()  # the extension's button in the browser was clicked
@@ -152,7 +153,12 @@ class ApplyAssistant(QObject):
         if error is not None:
             if not isinstance(error, BrowserError):
                 log.warning("Apply failed: %s", error.__class__.__name__)
-            self.failed.emit(plain_error(error, where), isinstance(error, BrowserNotRunning))
+            # An application browser with no page in it (left open, say) is no place to work either: the user may
+            # well have the application open in their own browser, so Autofill asks where, as with no browser at all.
+            nowhere = isinstance(error, BrowserNotRunning) or (
+                isinstance(error, NoApplicationPage) and where == ApplicationBrowser.label
+            )
+            self.failed.emit(plain_error(error, where), nowhere)
             return
         emit(result)
 

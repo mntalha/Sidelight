@@ -49,7 +49,10 @@ EXTRACT_TIMEOUT_S = 120  # opening every picker to read its choices takes a mome
 PAGE_TEXT_CHARS = 20000
 FRAME_TEXT_CHARS = 20000
 WORLD = "sidelight-apply"
-NO_PAGE = "There's no web page open in the application browser. Open the job application there, then click Autofill."
+NO_PAGE = (
+    "There's no web page open in Sidelight's own Chrome window (the application browser). Open the job application in "
+    "that window, then click Autofill."
+)
 CLOSED = "The tab with the application was closed. Open it again, then click Autofill."
 NOT_OPEN = "The application browser isn't open."
 OFF_LIMITS = (
