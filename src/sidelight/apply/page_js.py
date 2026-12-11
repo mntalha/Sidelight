@@ -4,28 +4,38 @@ page's scripts can't change how it works): it reads the form's fields and fills 
 Each field it reads is tagged ``data-sidelight-field="f<n>"`` (radio buttons and checkboxes of a group also get
 ``data-sidelight-option="<index>"``), so filling it later, or reading back what the user typed there, finds the
 same element. Values are set the way React and similar frameworks notice (the native value setter, then input and
-change events); pickers that aren't native ``<select>`` boxes (ARIA comboboxes such as react-select) are opened,
-read and picked from like a person would.
+change events); pickers that aren't native ``<select>`` boxes are opened, read and picked from like a person would:
+ARIA comboboxes (react-select), buttons that open a list of choices (Workday's "Select One"), and search boxes that
+offer choices as you type, some only once Enter is pressed, showing what was picked as pills (Workday's prompts).
+A long list of choices, or one that only draws the choices in view, is scrolled through to find a choice.
 
 Filling never submits: while Sidelight fills, a guard cancels form submission and clicks on submit, apply, next and
-continue buttons (it switches itself off after a while, should Sidelight not get to switch it off).
+continue buttons (it switches itself off after a while, should Sidelight not get to switch it off). Dropdowns and
+their choices are never taken for such buttons.
 """
 
 from __future__ import annotations
 
 LIBRARY = r"""
 (() => {
-  const VERSION = 6;
+  const VERSION = 7;
   if (globalThis.__sidelightApply && globalThis.__sidelightApply.version === VERSION) return 'ready';
   const ATTR = 'data-sidelight-field';
   const OPTION = 'data-sidelight-option';
-  const CONTROLS = 'input, select, textarea, [role="combobox"]';
+  const CONTROLS = 'input, select, textarea, [role="combobox"], button[aria-haspopup="listbox"], [role="button"][aria-haspopup="listbox"]';
+  const OPTIONS = '[role="option"], [data-automation-id="promptOption"]';
+  const PICKER_BOX = '[data-automation-id="multiSelectContainer"]';  // Workday's search picker, with its pills
+  const PILLS = '[data-automation-id="selectedItem"]';  // what was picked in it
   const TEXT_TYPES = {'': 'text', text: 'text', search: 'text', email: 'email', tel: 'tel', url: 'url', number: 'number', date: 'date'};
   const SKIP_TYPES = /^(password|hidden|submit|button|reset|image|color|range|time|month|week|datetime-local)$/;
   const SKIP_ROLES = /^(listbox|option|log|status|alert|tooltip|menu|dialog)$/;
   const PLACEHOLDER = /^(select|choose|pick|please (select|choose)|start typing|type to search|search)\b.{0,40}$|^-+$|^—$/i;
   const GENERIC_FILE = /^(attach|upload|choose|browse|select|add|drop)\b.{0,30}$/i;
   const SUBMIT_WORDS = /\b(submit|apply|send|next|continue|finish|complete|review)\b/i;
+  const NEXT_WORDS = /^(next|continue|save (and|&) continue|next step|proceed)\b/i;
+  const COLORS = {working: 'rgba(26, 115, 232, 0.95)', filled: 'rgba(46, 160, 67, 0.85)',
+                  draft: 'rgba(130, 80, 223, 0.9)', needed: 'rgba(219, 140, 0, 0.95)'};
+  const SCROLL_MS = 60;  // a list that only draws the choices in view draws the next ones in this time
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const clean = (s) => String(s == null ? '' : s).replace(/[\s\u00a0\u200b]+/g, ' ').trim();
   const norm = (s) => clean(s).toLowerCase();
@@ -110,8 +120,19 @@ LIBRARY = r"""
     return '';
   }
   function labelOf(el) {
-    return byIds(el, 'aria-labelledby') || ownLabels(el) || clean(el.getAttribute('aria-label'))
+    return byIds(el, 'aria-labelledby') || ownLabels(el) || ariaLabel(el)
       || clean(el.getAttribute('placeholder')) || clean(el.getAttribute('title')) || precedingText(el);
+  }
+  function ariaLabel(el) {
+    // A dropdown button's aria-label may say its choice too ("Country Canada Required"): only the question counts.
+    let text = clean(el.getAttribute('aria-label'));
+    if (text && opensList(el)) {
+      const choice = textOf(el);
+      const at = choice ? text.toLowerCase().lastIndexOf(choice.toLowerCase()) : -1;
+      if (at > 0) text = clean(text.slice(0, at) + text.slice(at + choice.length));
+      text = clean(text.replace(/\brequired$/i, ''));
+    }
+    return text;
   }
   function optionLabel(input) {
     const named = byIds(input, 'aria-labelledby') || ownLabels(input) || clean(input.getAttribute('aria-label'));
@@ -132,14 +153,24 @@ LIBRARY = r"""
     return node || nodes[0];
   }
 
+  // A button that opens a list of choices: a dropdown (Workday's "Select One").
+  const opensList = (el) => el.getAttribute('aria-haspopup') === 'listbox'
+    && (el.localName === 'button' || el.getAttribute('role') === 'button');
+  // A text box that offers choices as you type (Workday's prompts only once Enter is pressed).
+  const searchPicker = (el) => el.getAttribute('aria-haspopup') === 'listbox' || el.getAttribute('aria-autocomplete') === 'list'
+    || el.getAttribute('data-automation-id') === 'searchBox' || !!el.closest(PICKER_BOX);
+  const typeable = (el) => (el.localName === 'input' || el.localName === 'textarea') && !el.readOnly
+    && el.getAttribute('aria-readonly') !== 'true';
+
   function kindOf(el) {
     const tag = el.localName;
     if (tag === 'select') return el.multiple ? '' : 'select';
-    if (el.getAttribute('role') === 'combobox') return 'combobox';
+    if (el.getAttribute('role') === 'combobox' || opensList(el)) return 'combobox';
     if (tag === 'textarea') return 'textarea';
     if (tag !== 'input') return '';
     const type = (el.getAttribute('type') || '').toLowerCase();
     if (type === 'radio' || type === 'checkbox' || type === 'file') return type;
+    if (/^(|text|search)$/.test(type) && searchPicker(el)) return 'combobox';
     return TEXT_TYPES[type] || '';
   }
   const placeholderOption = (option) => !option.value && (!clean(option.textContent) || PLACEHOLDER.test(clean(option.textContent)));
@@ -159,7 +190,17 @@ LIBRARY = r"""
     }
     return node;
   }
+  function pillsOf(el) {
+    const box = el.closest(PICKER_BOX) || el.closest('[data-automation-id^="formField"]');
+    return box ? [...box.querySelectorAll(PILLS)].map(textOf).filter(Boolean) : [];
+  }
   function comboDisplay(el) {
+    if (opensList(el)) {
+      const text = textOf(el);
+      return PLACEHOLDER.test(text) ? '' : text;
+    }
+    if (el.closest(PICKER_BOX)) return pillsOf(el).join('; ');  // what's typed there isn't a choice yet
+    if (el.getAttribute('data-automation-id') === 'searchBox' && pillsOf(el).length) return pillsOf(el).join('; ');
     const control = comboControl(el);
     let text = control !== el ? textOf(control) : '';
     if (!text) text = el.localName === 'input' || el.localName === 'textarea' ? clean(el.value) : textOf(el);
@@ -182,6 +223,7 @@ LIBRARY = r"""
     const init = {key: name, code: name, keyCode: codes[name] || 0, which: codes[name] || 0, bubbles: true,
                   cancelable: true, composed: true, view: window};
     el.dispatchEvent(new KeyboardEvent('keydown', init));
+    if (name === 'Enter') el.dispatchEvent(new KeyboardEvent('keypress', {...init, charCode: 13}));
     el.dispatchEvent(new KeyboardEvent('keyup', init));
   }
   function press(el) {
@@ -201,57 +243,108 @@ LIBRARY = r"""
     Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
   }
 
+  function choices(nodes) {
+    // The choices shown, each by its innermost element (a Workday choice can sit inside another), never a pill.
+    const found = nodes.filter((o) => shown(o) && !locked(o) && !o.closest(PILLS));
+    return found.filter((o) => !found.some((other) => other !== o && o.contains(other)));
+  }
   function documentOptions() {
-    return [...document.querySelectorAll('[role="option"]')].filter((o) => shown(o) && !locked(o));
+    return choices([...document.querySelectorAll(OPTIONS)]);
   }
   function comboOptions(el, before) {
     const refs = clean([el.getAttribute('aria-controls'), el.getAttribute('aria-owns')].join(' ')).split(' ').filter(Boolean);
     const boxes = refs.map((ref) => document.getElementById(ref)).filter(Boolean);
-    let options = boxes.flatMap((box) => box.getAttribute('role') === 'option' ? [box] : [...box.querySelectorAll('[role="option"]')]);
-    options = options.filter((o) => shown(o) && !locked(o));
+    let options = choices(boxes.flatMap((box) => box.matches(OPTIONS) ? [box] : [...box.querySelectorAll(OPTIONS)]));
     if (!options.length) options = documentOptions().filter((o) => !before || !before.has(o));
     return options;
+  }
+  function exactOption(options, wanted) {
+    const want = norm(wanted);
+    return want ? options.find((o) => norm(textOf(o)) === want) || null : null;
   }
   function bestOption(options, wanted) {
     const want = norm(wanted);
     if (!want) return null;
-    const texts = options.map((o) => norm(textOf(o)));
-    let index = texts.indexOf(want);
-    if (index < 0) {
-      const escaped = want.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const word = new RegExp('(^|\\W)' + escaped + '($|\\W)');
-      let best = -1;
-      texts.forEach((text, i) => { if (word.test(text) && (best < 0 || text.length < texts[best].length)) best = i; });
-      index = best;
+    const exact = exactOption(options, wanted);
+    if (exact) return exact;
+    const escaped = want.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const word = new RegExp('(^|\\W)' + escaped + '($|\\W)');
+    let best = null, bestLength = 0;
+    for (const option of options) {
+      const text = norm(textOf(option));
+      if (word.test(text) && (!best || text.length < bestLength)) { best = option; bestLength = text.length; }
     }
-    return index >= 0 ? options[index] : null;
+    return best;
   }
   const same = (shownText, chosen) => !!norm(chosen) && (norm(shownText) === norm(chosen) || norm(shownText).includes(norm(chosen)));
+  const optionTexts = (options) => [...new Set(options.map(textOf).filter(Boolean))];
+
+  function scroller(options) {
+    // The box a long list of choices scrolls in (one that only draws the choices in view too).
+    let node = options.length ? options[0].parentElement : null;
+    for (let depth = 0; node && depth < 8 && node !== document.body; depth++, node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (/(auto|scroll)/.test(style.overflowY) && node.scrollHeight > node.clientHeight + 4) return node;
+    }
+    return null;
+  }
+  const atEnd = (box) => box.scrollTop + box.clientHeight >= box.scrollHeight - 2;
+  const step = (box) => { box.scrollTop += Math.max(24, Math.floor(box.clientHeight * 0.8)); };
+
+  async function allOptions(el, before, options) {
+    // Every choice of a long list: scrolled through from the top (and back to where it was).
+    const texts = optionTexts(options);
+    const box = scroller(options);
+    if (!box) return texts;
+    const seen = new Set(texts);
+    const was = box.scrollTop;
+    box.scrollTop = 0;
+    await sleep(SCROLL_MS);
+    for (let i = 0; i < 120 && seen.size < 300; i++) {
+      for (const text of optionTexts(comboOptions(el, before))) if (!seen.has(text)) { seen.add(text); texts.push(text); }
+      if (atEnd(box)) break;
+      step(box);
+      await sleep(SCROLL_MS);
+    }
+    box.scrollTop = was;
+    return texts;
+  }
+
+  async function closeList(el) {
+    if (el.getAttribute('aria-expanded') !== 'true') return;
+    key(el, 'Escape');
+    await sleep(80);
+    if (opensList(el) && el.getAttribute('aria-expanded') === 'true') { press(el); await sleep(80); }
+  }
 
   async function readOptions(el) {
     const before = new Set(documentOptions());
     const wasOpen = el.getAttribute('aria-expanded') === 'true';
-    if (!wasOpen) key(el, 'ArrowDown');
+    let pressed = false;
+    if (!wasOpen) {
+      if (opensList(el)) { press(el); pressed = true; } else key(el, 'ArrowDown');
+    }
     await sleep(200);
     let options = comboOptions(el, before);
-    let pressed = false;
-    if (!options.length && !wasOpen) {
+    if (!options.length && !wasOpen && !pressed) {
       press(el);
       pressed = true;
       await sleep(250);
       options = comboOptions(el, before);
     }
-    const texts = [...new Set(options.map(textOf).filter(Boolean))].slice(0, 300);
+    if (!options.length && pressed) { await sleep(400); options = comboOptions(el, before); }  // a slow popup
+    const texts = (await allOptions(el, before, options)).slice(0, 300);
     if (!wasOpen) {
-      key(el, 'Escape');
-      await sleep(80);
-      if (pressed && document.activeElement === el) el.blur();
+      if (opensList(el) && el.getAttribute('aria-expanded') === 'true') await closeList(el);
+      else { key(el, 'Escape'); await sleep(80); }
+      if (document.activeElement === el) el.blur();
     }
     return texts;
   }
 
-  async function extract(start, maxText, readChoices) {
-    for (const old of document.querySelectorAll('[' + ATTR + ']')) { old.removeAttribute(ATTR); old.removeAttribute(OPTION); }
+  async function extract(start, maxText, readChoices, keep) {
+    // keep: the fields read before stay as they are (and aren't read again): only fields new on the page are read.
+    if (!keep) for (const old of document.querySelectorAll('[' + ATTR + ']')) { old.removeAttribute(ATTR); old.removeAttribute(OPTION); }
     let next = start;
     const fields = [];
     const seen = new Set();
@@ -259,13 +352,15 @@ LIBRARY = r"""
     for (const found of document.querySelectorAll(CONTROLS)) {
       if (seen.has(found)) continue;
       seen.add(found);
+      if (found.hasAttribute(ATTR) || found.closest('[role="listbox"], [role="option"], [role="menu"]')) continue;
       let el = found;
       const kind = kindOf(el);
       if (!kind) continue;
-      if (kind === 'combobox' && el.localName !== 'input' && el.localName !== 'textarea') {
+      if (kind === 'combobox' && el.localName !== 'input' && el.localName !== 'textarea' && !opensList(el)) {
         const inner = el.querySelector('input:not([type="hidden"]), textarea');
         if (inner) { seen.add(inner); el = inner; }
       }
+      if (el.hasAttribute(ATTR)) continue;
       const type = (el.getAttribute('type') || '').toLowerCase();
       if (el.localName === 'input' && SKIP_TYPES.test(type)) continue;
       if (locked(el) || el.getAttribute('aria-hidden') === 'true' && kind !== 'file') continue;
@@ -276,6 +371,7 @@ LIBRARY = r"""
           ? [...document.querySelectorAll('input[type="' + kind + '"]')].filter((p) => p.name === el.name && p.form === el.form && !locked(p))
           : [el];
         peers.forEach((p) => seen.add(p));
+        if (peers.some((p) => p.hasAttribute(ATTR))) continue;
         const visible = peers.filter((p) => shown(p) || shown(p.parentElement) || [...(p.labels || [])].some(shown));
         if (!visible.length) continue;
         const id = 'f' + next++;
@@ -307,13 +403,16 @@ LIBRARY = r"""
         if (kind === 'select') {
           field.options = [...el.options].filter((o) => !o.disabled && !placeholderOption(o)).map((o) => clean(o.textContent)).filter(Boolean);
         }
-        if (kind === 'combobox') comboboxes.push([el, field]);
+        // A search picker that shows its choices only for what's typed (Workday's prompts list categories when
+        // opened): its choices are found by typing.
+        const searches = el.closest(PICKER_BOX) || el.getAttribute('data-automation-id') === 'searchBox';
+        if (kind === 'combobox' && !searches) comboboxes.push([el, field]);
       }
       Object.assign(field, {
         name: el.getAttribute('name') || '', element_id: el.id || '',
         autocomplete: el.getAttribute('autocomplete') || '', placeholder: clean(el.getAttribute('placeholder')),
         max_length: el.maxLength > 0 ? el.maxLength : 0, accept: el.getAttribute('accept') || '',
-        typeable: (el.localName === 'input' || el.localName === 'textarea') && !el.readOnly && el.getAttribute('aria-readonly') !== 'true',
+        typeable: typeable(el),
       });
       fields.push(field);
     }
@@ -321,8 +420,14 @@ LIBRARY = r"""
       for (const [el, field] of comboboxes) field.options = await readOptions(el);
     }
     const body = document.body;
-    const text = body ? body.innerText.replace(/[ \t\u00a0]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim().slice(0, maxText) : '';
-    return {url: location.href, title: document.title, text, fields, next};
+    const text = body && maxText > 0
+      ? body.innerText.replace(/[ \t\u00a0]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim().slice(0, maxText) : '';
+    return {url: location.href, title: document.title, text, fields, next, paged: paged()};
+  }
+  function paged() {
+    // A form that goes on over more pages: a Next (or Continue) button.
+    return [...document.querySelectorAll('button, [role="button"], input[type="submit"], input[type="button"]')].some(
+      (b) => shown(b) && NEXT_WORDS.test(clean(textOf(b) || b.value || b.getAttribute('aria-label'))));
   }
 
   function values(kinds) {
@@ -389,19 +494,59 @@ LIBRARY = r"""
     if (!el) return {ok: false, why: 'gone'};
     el.scrollIntoView({block: 'center', inline: 'nearest'});
     el.focus();
-    const typeable = (el.localName === 'input' || el.localName === 'textarea') && !el.readOnly && el.getAttribute('aria-readonly') !== 'true';
-    if (typeable && el.value) { setNative(el, ''); fire(el, 'input'); }
-    if (!typeable) {
-      key(el, 'ArrowDown');
-      if (el.getAttribute('aria-expanded') !== 'true') press(el);
+    const canType = typeable(el);
+    if (canType && el.value) { setNative(el, ''); fire(el, 'input'); }
+    if (!canType && el.getAttribute('aria-expanded') !== 'true') {
+      if (opensList(el)) press(el);  // a dropdown button opens when clicked (ArrowDown first could toggle it shut)
+      else {
+        key(el, 'ArrowDown');
+        if (el.getAttribute('aria-expanded') !== 'true') press(el);
+      }
     }
-    return {ok: true, typeable, focused: document.activeElement === el};
+    return {ok: true, typeable: canType, focused: document.activeElement === el};
   }
   function comboFind(id, wanted) {
     const el = one(id);
-    if (!el) return {found: false, options: []};
+    if (!el) return {found: false, options: [], more: false};
     const options = comboOptions(el, null);
-    return {found: !!bestOption(options, wanted), options: options.map(textOf).filter(Boolean).slice(0, 12)};
+    return {found: !!bestOption(options, wanted), options: optionTexts(options).slice(0, 12), more: !!scroller(options)};
+  }
+  function comboSearch(id) {
+    // A search picker that looks choices up only once Enter is pressed (Workday's): a synthetic key, which starts the
+    // search and can't submit the form.
+    const el = one(id);
+    if (!el) return false;
+    if (document.activeElement !== el) el.focus();
+    key(el, 'Enter');
+    return true;
+  }
+  async function comboScan(id, wanted) {
+    // A long list (or one that only draws the choices in view): scrolled through from the top until the choice shows.
+    const el = one(id);
+    if (!el) return {found: false, options: []};
+    let options = comboOptions(el, null);
+    if (exactOption(options, wanted)) return {found: true, options: []};
+    const box = scroller(options);
+    if (!box) return {found: !!bestOption(options, wanted), options: optionTexts(options).slice(0, 12)};
+    let near = -1;  // where a choice that has the words (not exactly) was seen
+    box.scrollTop = 0;
+    await sleep(SCROLL_MS);
+    for (let i = 0; i < 400; i++) {
+      options = comboOptions(el, null);
+      const exact = exactOption(options, wanted);
+      if (exact) { exact.scrollIntoView({block: 'nearest'}); return {found: true, options: []}; }
+      if (near < 0 && bestOption(options, wanted)) near = box.scrollTop;
+      if (atEnd(box)) break;
+      step(box);
+      await sleep(SCROLL_MS);
+    }
+    if (near >= 0) {
+      box.scrollTop = near;
+      await sleep(SCROLL_MS);
+      const option = bestOption(comboOptions(el, null), wanted);
+      if (option) { option.scrollIntoView({block: 'nearest'}); return {found: true, options: []}; }
+    }
+    return {found: false, options: optionTexts(comboOptions(el, null)).slice(0, 12)};
   }
   async function comboPick(id, wanted) {
     const el = one(id);
@@ -419,13 +564,14 @@ LIBRARY = r"""
       await sleep(150);
       value = comboDisplay(el);
     }
+    if (!same(value, chosen)) { await sleep(350); value = comboDisplay(el); }  // a page that shows the choice late
     return {ok: same(value, chosen), value, chosen};
   }
   async function comboDone(id, clear) {
     const el = one(id);
     if (!el) return {ok: false};
-    if (clear && (el.localName === 'input' || el.localName === 'textarea') && el.value) { setNative(el, ''); fire(el, 'input'); }
-    if (el.getAttribute('aria-expanded') === 'true') { key(el, 'Escape'); await sleep(60); }
+    if (clear && typeable(el) && el.value) { setNative(el, ''); fire(el, 'input'); }
+    await closeList(el);
     if (document.activeElement === el) el.blur();
     return {ok: true, value: comboDisplay(el)};
   }
@@ -451,22 +597,56 @@ LIBRARY = r"""
   }
   function pageShows(text) { return !!document.body && document.body.innerText.includes(text); }
 
+  async function fetchText(url, json) {
+    // The job posting, fetched by the page itself: only from its own site.
+    let target;
+    try { target = new URL(url, location.href); } catch (e) { return {ok: false, why: 'not an address'}; }
+    if (target.origin !== location.origin) return {ok: false, why: 'another site'};
+    try {
+      const response = await fetch(target.href, {credentials: 'same-origin', headers: {Accept: json ? 'application/json' : 'text/html'}});
+      const body = (await response.text()).slice(0, 500000);
+      return {ok: response.ok, status: response.status, body};
+    } catch (e) {
+      return {ok: false, why: String((e && e.message) || e)};
+    }
+  }
+  function postingLinks() {
+    const canonical = document.querySelector('link[rel="canonical"]');
+    const og = document.querySelector('meta[property="og:url"]');
+    return [canonical ? canonical.href : '', og ? clean(og.getAttribute('content')) : ''].filter(Boolean);
+  }
+
   function outlineTarget(nodes) {
     let el = nodes.length > 1 ? commonAncestor(nodes) : nodes[0];
     if (el.getAttribute('role') === 'combobox') el = comboControl(el);
+    else if (el.closest(PICKER_BOX)) el = el.closest(PICKER_BOX);
     for (let i = 0; i < 5 && el && !shown(el); i++) el = el.parentElement;
     return el || nodes[0];
   }
   function paint(el, color) {
+    if (!color) {
+      el.style.removeProperty('outline');
+      el.style.removeProperty('outline-offset');
+      return;
+    }
     el.style.setProperty('outline', '2px solid ' + color, 'important');
     el.style.setProperty('outline-offset', '2px', 'important');
   }
   function mark(filled, needed, scrollTo) {
-    for (const id of filled) { const nodes = all(id); if (nodes.length) paint(outlineTarget(nodes), 'rgba(46, 160, 67, 0.85)'); }
-    for (const id of needed) { const nodes = all(id); if (nodes.length) paint(outlineTarget(nodes), 'rgba(219, 140, 0, 0.95)'); }
+    for (const id of filled) { const nodes = all(id); if (nodes.length) paint(outlineTarget(nodes), COLORS.filled); }
+    for (const id of needed) { const nodes = all(id); if (nodes.length) paint(outlineTarget(nodes), COLORS.needed); }
     const target = scrollTo ? all(scrollTo) : [];
     if (target.length) { outlineTarget(target).scrollIntoView({block: 'center', inline: 'nearest'}); return true; }
     return false;
+  }
+  function show(id, state, scroll) {
+    // One field as Sidelight works on it: working (blue), filled (green), draft (purple), needed (orange), or "".
+    const nodes = all(id);
+    if (!nodes.length) return false;
+    const target = outlineTarget(nodes);
+    paint(target, COLORS[state] || '');
+    if (scroll) target.scrollIntoView({block: 'center', inline: 'nearest'});
+    return true;
   }
 
   let guardUntil = 0;
@@ -477,6 +657,9 @@ LIBRARY = r"""
     const target = event.target && event.target.closest
       ? event.target.closest('button, input[type="submit"], input[type="image"], [role="button"], a[href]') : null;
     if (!target) return;
+    // A dropdown (and its choices) is never a submit button, whatever its choice says.
+    if (target.hasAttribute(ATTR) || target.getAttribute('aria-haspopup') === 'listbox'
+        || target.closest('[role="listbox"], [role="option"]')) return;
     const type = (target.getAttribute('type') || '').toLowerCase();
     const submits = target.localName === 'input' || (target.localName === 'button' && type !== 'button' && type !== 'reset' && !!target.form);
     const words = SUBMIT_WORDS.test([textOf(target), target.getAttribute('aria-label') || '', target.value || ''].join(' '));
@@ -494,7 +677,8 @@ LIBRARY = r"""
 
   globalThis.__sidelightApply = {
     version: VERSION, extract, values, has, setText, setSelect, setRadio, setChecks, comboStart, comboFind,
-    comboPick, comboDone, fileInfo, fileChunk, fileSet, pageShows, mark, guard, element: one,
+    comboSearch, comboScan, comboPick, comboDone, fileInfo, fileChunk, fileSet, pageShows, fetchText, postingLinks,
+    mark, show, guard, element: one,
   };
   return 'installed';
 })()

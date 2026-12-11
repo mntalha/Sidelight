@@ -27,6 +27,7 @@ dependencies = [
   "sounddevice>=0.5",
   "filelock>=4.2.1",  # pulled in by faster-whisper (huggingface_hub); 4.2.0 has known vulnerabilities
   "websocket-client>=1.8",  # Apply: talking to the application browser (Chrome DevTools Protocol)
+  "pypdf>=5",  # Apply: the text of a CV in PDF, for drafted answers
 ]
 
 [project.optional-dependencies]

@@ -173,7 +173,7 @@ class SettingsDialog(QDialog):
         tabs.addTab(self._build_agent_tab(), "Do it")
         self.environments = EnvironmentsEditor(self._settings.environments, self._settings.environment, secrets)
         tabs.addTab(self.environments, "Environments")
-        self.apply_editor = ProfileEditor(self._profile)
+        self.apply_editor = ProfileEditor(self._profile, live=self._settings.autofill.live)
         self.apply_editor.browser_requested.connect(self.apply_browser_requested)
         self.apply_editor.extension_setup_requested.connect(self.extension_setup_requested)
         self.apply_editor.extension_remove_requested.connect(self.extension_remove_requested)
@@ -950,6 +950,7 @@ class SettingsDialog(QDialog):
         s.agent.step_ms = int(self.step_combo.currentData())
         s.agent.max_steps = self.steps_spin.value()
         s.agent.model = self.agent_model_combo.currentData() or ""
+        s.autofill.live = self.apply_editor.live_check.isChecked()
         s.commands.enabled = self.run_check.isChecked()
         s.commands.timeout_s = self.run_timeout_spin.value()
         s.voice.model = self.voice_model_combo.currentData() or "small"

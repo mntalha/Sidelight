@@ -3,8 +3,9 @@ the same question gets the same answer next time.
 
 A question matches a saved one when they read the same once case, punctuation, asterisks and "(optional)" /
 "required" are left out; or, conservatively, when nearly all of their words that carry meaning are the same.
-Free text written for one company (why them, a cover letter, anything long) is kept for reference only: the model
-may draw on it for a draft, Sidelight never fills it in as it is.
+Answers to questions about the job itself (why this company or role, a cover letter: :func:`job_specific`) are
+never kept: they're written for that application. Other free text written for one company, or anything long, is kept
+for reference only: the model may draw on it for a draft, Sidelight never fills it in as it is.
 """
 
 from __future__ import annotations
@@ -23,13 +24,16 @@ STOPWORDS = frozenset(  # not "us": it's also the United States
     "your yours we our me my i this that these those it its please if any ever so".split()
 )
 _OPTIONAL = re.compile(r"\((?:optional|required)\)|\b(?:optional|required)\b")
-_COMPANY_SPECIFIC = re.compile(
+_JOB_SPECIFIC = re.compile(
     r"^why (us|here|this (company|team|role|position|job|opportunity))$"
-    r"|\bwhy (do|would) you (want|like|wish) to (work|join|be)\b"
-    r"|\bwhy are you (interested|applying|excited)\b"
-    r"|\bwhat (excites|interests|attracts|draws|motivates) you (about|to)\b"
-    r"|\bwhy do you want (this|the) (job|role|position)\b"
-    r"|\bcover letter\b|\bmotivation(al)? letter\b"
+    r"|\bwhy (do|would) you (want|like|wish) to (work|join|be|apply)\b"
+    r"|\bwhy (are you|you re|you are) (interested|applying|excited|passionate|drawn|a (good|great|strong) fit)\b"
+    r"|\bwhat (excites|interests|attracts|draws|motivates|appeals to) you\b"
+    r"|\bwhy do you want (this|the|our) (job|role|position)\b"
+    r"|\bwhy (this|our) (company|team|role|position|job|opportunity)\b"
+    r"|\binterest(ed)? in (this|the|our) (role|position|job|company|team|opportunity)\b"
+    r"|\bwhy should we (hire|choose|select)\b|\b(good|great|strong|right) fit (for|with)\b"
+    r"|\bcover letter\b|\bmotivation(al)?( letter| statement)?\b"
 )
 _ATS_HOSTS = ("greenhouse.io", "lever.co", "ashbyhq.com", "workable.com", "smartrecruiters.com", "recruitee.com")
 _NOT_A_COMPANY = frozenset(
@@ -132,12 +136,19 @@ def company_names(title: str, url: str) -> list[str]:
     return cleaned
 
 
-def company_specific(question: str, answer: str, companies: list[str]) -> bool:
-    """Whether an answer was written for one company: the question asks why them (or for a cover letter), or the
-    question or the answer (in its words, not in an email address or link) names the company."""
+def job_specific(question: str) -> bool:
+    """Whether a question asks about the job itself: why this company or role, what interests the user in it, why
+    they're a good fit, a cover letter or motivation. Its answer is written for that one application."""
     q = normalize_question(question)
-    if _COMPANY_SPECIFIC.search(q) or re.fullmatch(r"why \w+( \w+){0,2}", q):
+    return bool(_JOB_SPECIFIC.search(q) or re.fullmatch(r"why \w+( \w+){0,2}", q))
+
+
+def company_specific(question: str, answer: str, companies: list[str]) -> bool:
+    """Whether an answer was written for one company: the question is about the job (:func:`job_specific`), or the
+    question or the answer (in its words, not in an email address or link) names the company."""
+    if job_specific(question):
         return True
+    q = normalize_question(question)
     words = [word for word in answer.split() if "@" not in word and "://" not in word and not word.casefold().startswith("www.")]
     a = normalize_question(" ".join(words)) if len(words) >= 3 else ""
     for name in companies:

@@ -1,6 +1,6 @@
 """Apply in the app: reading the application, asking the model about what the profile doesn't settle, filling the
-page in and learning the user's own answers. Each step runs on a worker thread; its result comes back on the GUI
-thread as a signal.
+page in (all at once after a review, or live: one field at a time, asking the user as it goes) and learning the
+user's own answers. Each step runs on a worker thread; its result comes back on the GUI thread as a signal.
 
 Autofill works in the tab the user is looking at in their own browser when Sidelight's extension is connected
 (:class:`~sidelight.apply.browser.ExtensionBrowser`), else in the application browser; it never opens a window by
@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import logging
+import queue
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -28,9 +29,12 @@ from sidelight.apply.browser import (
     PageChanged,
 )
 from sidelight.apply.cdp import CDPError
+from sidelight.apply.documents import document_text
 from sidelight.apply.fill_page import FillReport
-from sidelight.apply.form import Form
+from sidelight.apply.form import Form, FormField
+from sidelight.apply.live import Answer
 from sidelight.apply.mapping import (
+    MAX_LETTER,
     Proposal,
     apply_messages,
     baseline_after,
@@ -40,6 +44,7 @@ from sidelight.apply.mapping import (
     parse_answer,
     propose,
     remembered,
+    suggest_messages,
 )
 from sidelight.apply.profile import Profile, SavedAnswer
 from sidelight.chat.streamer import describe_error
@@ -59,6 +64,11 @@ class Review:
     model_label: str = ""  # who wrote the drafts ("" when no model was asked)
     where: str = ApplicationBrowser.label  # where the application is: "your Chrome tab", "the application browser"
     browser: ApplicationBrowser | None = field(default=None, repr=False, compare=False)  # what read it, and fills it
+    resume: str = field(default="", repr=False)  # the text of the user's CV, as the model got it
+    # Writes another answer to a question about the job (the field, the earlier answer, a stop): (text, problem).
+    writer: Callable[[FormField, str, threading.Event], tuple[str, str]] | None = field(
+        default=None, repr=False, compare=False
+    )
 
 
 def plain_error(error: BaseException, where: str = ApplicationBrowser.label) -> str:
@@ -75,6 +85,8 @@ class ApplyAssistant(QObject):
     progress = Signal(str)
     proposed = Signal(object)  # Review
     filled = Signal(object)  # FillReport
+    asked = Signal(object)  # filling in live: a Question for the user (answer it with answer())
+    learned = Signal(object)  # filling in live: a SavedAnswer the user asked Sidelight to remember
     recalled = Signal(object)  # list[SavedAnswer]: what the user filled in themselves
     failed = Signal(str, bool)  # what went wrong, and whether there's no browser to work in (or an empty application browser)
     browser_opened = Signal(str)  # "" when it opened (or came forward), else what went wrong
@@ -82,6 +94,8 @@ class ApplyAssistant(QObject):
     autofill_requested = Signal()  # the extension's button in the browser was clicked
 
     _progress = Signal(int, str)
+    _asked = Signal(int, object)
+    _learned = Signal(object)
     _bridge_note = Signal(str)
 
     def __init__(
@@ -99,7 +113,10 @@ class ApplyAssistant(QObject):
         self._generation = 0
         self._busy = ""
         self._cancel = threading.Event()
+        self._answers: queue.Queue | None = None  # where the user's answers go while filling in live
         self._progress.connect(self._on_progress, Qt.ConnectionType.QueuedConnection)
+        self._asked.connect(self._on_asked, Qt.ConnectionType.QueuedConnection)
+        self._learned.connect(self.learned, Qt.ConnectionType.QueuedConnection)
         self._bridge_note.connect(self._on_bridge_note, Qt.ConnectionType.QueuedConnection)
         if bridge is not None:
             bridge.listener = self._bridge_note.emit  # called on the bridge's threads
@@ -125,6 +142,12 @@ class ApplyAssistant(QObject):
         self._cancel.set()
         self._generation += 1
         self._busy = ""
+        self._answers = None
+
+    def stop(self) -> None:
+        """Stop filling in before the next field (or the question waiting for the user); how far it got still comes
+        through :attr:`filled`."""
+        self._cancel.set()
 
     def _begin(self, what: str) -> tuple[int, threading.Event]:
         self._generation += 1
@@ -138,6 +161,10 @@ class ApplyAssistant(QObject):
     def _on_progress(self, generation: int, text: str) -> None:
         if generation == self._generation and self._busy:
             self.progress.emit(text)
+
+    def _on_asked(self, generation: int, question: object) -> None:
+        if generation == self._generation and self._busy:
+            self.asked.emit(question)
 
     def _done(
         self,
@@ -185,10 +212,13 @@ class ApplyAssistant(QObject):
             proposals = propose(form, profile)
             note, asked = model_problem, ""
             pending = model_fields(proposals)
+            resume = document_text(profile.documents.cv_path) if provider_factory is not None else ""
+            letter = document_text(profile.documents.cover_letter_path, MAX_LETTER) if provider_factory is not None else ""
             if pending and provider_factory is not None and not cancel.is_set():
                 report(f"Asking {model_label} about {len(pending)} question(s)…")
                 try:
-                    answers = self._ask(provider_factory, model, form, pending, profile, cancel)
+                    messages = apply_messages(form, pending, profile, resume=resume, letter=letter)
+                    answers = parse_answer(self._chat(provider_factory, model, messages, cancel), pending, profile)
                 except Exception as exc:  # noqa: BLE001 - the rules' proposals still stand
                     log.info("The model couldn't help with the application: %s", exc.__class__.__name__)
                     note = f"Couldn't ask {model_label} ({describe_error(exc)}), so only what your profile settles is filled in."
@@ -198,7 +228,10 @@ class ApplyAssistant(QObject):
                         note = f"{model_label}'s answer couldn't be read, so only what your profile settles is filled in."
                     else:
                         proposals = merge(proposals, answers)
-            return Review(form, proposals, note, asked, browser.label, browser)
+            writer = None
+            if provider_factory is not None:
+                writer = self._writer(provider_factory, model, model_label, form, profile, resume, letter)
+            return Review(form, proposals, note, asked, browser.label, browser, resume, writer)
 
         def done(result: object, error: BaseException | None) -> None:
             if generation == self._generation and isinstance(result, Review):
@@ -209,23 +242,43 @@ class ApplyAssistant(QObject):
         return True
 
     @staticmethod
-    def _ask(
-        provider_factory: Callable[[], ChatProvider],
-        model: str,
-        form: Form,
-        pending: list,
-        profile: Profile,
-        cancel: threading.Event,
-    ) -> dict[str, Proposal] | None:
+    def _chat(provider_factory: Callable[[], ChatProvider], model: str, messages: list, cancel: threading.Event) -> str:
         provider = provider_factory()
         if hasattr(provider, "channel"):
             provider.channel = "apply"  # keep the chat's Copilot session intact
         try:
-            text = "".join(provider.stream_chat(apply_messages(form, pending, profile), model, cancel))
+            return "".join(provider.stream_chat(messages, model, cancel))
         finally:
             with contextlib.suppress(Exception):
                 provider.close()
-        return parse_answer(text, pending, profile)
+
+    @classmethod
+    def _writer(
+        cls,
+        provider_factory: Callable[[], ChatProvider],
+        model: str,
+        model_label: str,
+        form: Form,
+        profile: Profile,
+        resume: str,
+        letter: str,
+    ) -> Callable[[FormField, str, threading.Event], tuple[str, str]]:
+        """Writes one new answer to a question about the job (on the worker that fills the page in), from the job
+        posting as ``form`` has it then (the user may have pasted it meanwhile), the CV and the profile."""
+
+        def write(f: FormField, previous: str, cancel: threading.Event) -> tuple[str, str]:
+            messages = suggest_messages(form, f, profile, resume=resume, letter=letter, previous=previous)
+            try:
+                found = parse_answer(cls._chat(provider_factory, model, messages, cancel), [f], profile)
+            except Exception as exc:  # noqa: BLE001 - the user still has the earlier answer, or writes their own
+                log.info("The model couldn't write another answer: %s", exc.__class__.__name__)
+                return "", f"Couldn't ask {model_label} ({describe_error(exc)})."
+            proposal = (found or {}).get(f.id)
+            if proposal is None or not proposal.fillable:
+                return "", f"{model_label} didn't write one this time."
+            return str(proposal.value), ""
+
+        return write
 
     # ---- fill it in ----------------------------------------------------------------------------------------------
 
@@ -245,6 +298,41 @@ class ApplyAssistant(QObject):
 
         run_async(lambda: browser.fill(review.form, chosen, cancel=cancel, progress=report), done, self)
         return True
+
+    def fill_live(self, review: Review, profile: Profile) -> bool:
+        """Fill in ``review``'s application live: one field at a time, in front of the user (see
+        :mod:`sidelight.apply.live`). Its questions come through :attr:`asked` (answer them with :meth:`answer`),
+        the answers to remember through :attr:`learned`, and how it went through :attr:`filled`."""
+        if self._busy:
+            return False
+        generation, cancel = self._begin("filling")
+        answers: queue.Queue = queue.Queue()
+        self._answers = answers
+        report = self._reporter(generation)
+        browser = review.browser or self.browser  # the page it was read from, wherever Autofill works now
+        profile = copy.deepcopy(profile)
+
+        def work() -> FillReport:
+            return browser.fill_live(
+                review.form, review.proposals, profile=profile, answers=answers, cancel=cancel, progress=report,
+                ask=lambda question: self._asked.emit(generation, question), learned=self._learned.emit,
+                write=review.writer, has_resume=bool(review.resume),
+            )
+
+        def done(result: object, error: BaseException | None) -> None:
+            if generation == self._generation:
+                self._answers = None
+                if isinstance(result, FillReport):
+                    self.review, self.report = review, result
+            self._done(generation, self.filled.emit, result, error, review.where)
+
+        run_async(work, done, self)
+        return True
+
+    def answer(self, answer: Answer) -> None:
+        """The user's answer to the question :attr:`asked` last."""
+        if self._answers is not None:
+            self._answers.put(answer)
 
     # ---- learn the user's own answers ----------------------------------------------------------------------------
 

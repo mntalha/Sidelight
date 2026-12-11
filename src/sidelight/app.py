@@ -40,7 +40,20 @@ from sidelight.apply.assistant import ApplyAssistant, Review
 from sidelight.apply.bridge import BridgeServer
 from sidelight.apply.browser import NO_PAGE, NOT_OPEN
 from sidelight.apply.extension import HostSetup, bundled_manifest
-from sidelight.apply.fill_page import ATTACHED, DRAFTED, FAILED, FILLED, NEEDED, UNCHANGED, FillReport
+from sidelight.apply.fill_page import (
+    ANSWERED,
+    ATTACHED,
+    DRAFTED,
+    FAILED,
+    FILLED,
+    NEEDED,
+    SKIPPED,
+    UNCHANGED,
+    FieldResult,
+    FillReport,
+)
+from sidelight.apply.live import Question
+from sidelight.apply.mapping import can_remember
 from sidelight.apply.profile import SavedAnswer, load_profile, save_profile
 from sidelight.capture.field_pick import FieldPicker, PickTarget
 from sidelight.capture.models import CommandOutput, ScreenCapture, WebPage, is_browser
@@ -83,7 +96,7 @@ from sidelight.single_instance import (
     wait_until_gone,
 )
 from sidelight.ui.agent_overlay import AgentOverlay, TaskBox
-from sidelight.ui.apply_card import BrowserCard, ExtensionCard, RememberCard, ReviewCard
+from sidelight.ui.apply_card import BrowserCard, ExtensionCard, LiveCard, RememberCard, ReviewCard
 from sidelight.ui.ask_card import AskCard
 from sidelight.ui.async_call import run_async
 from sidelight.ui.capture_shield import HIDE_DELAY_MS, shield
@@ -262,6 +275,7 @@ class SidelightApp(QObject):
         self.bridge = BridgeServer() if enable_bridge else None
         self.apply = ApplyAssistant(parent=self, bridge=self.bridge)
         self._review_card: ReviewCard | None = None  # what Autofill would fill in, until the user answers
+        self._live_card: LiveCard | None = None  # Autofill filling in live: what it's on, its questions, Stop
         self._remember_card: RememberCard | None = None  # remember the answers the user filled in themselves?
         self._browser_card: BrowserCard | None = None  # set Autofill up in the browser, or open the application browser?
         self._extension_card: ExtensionCard | None = None  # how to load the extension, until it connects
@@ -302,9 +316,11 @@ class SidelightApp(QObject):
         p.apply_browser_requested.connect(self.open_apply_browser)
         p.apply_extension_requested.connect(self.setup_extension)
         p.apply_profile_requested.connect(lambda: self.open_settings(tab="Apply"))
-        self.apply.progress.connect(lambda text: self.panel.show_status(text, timeout_ms=60000))
+        self.apply.progress.connect(self._on_apply_progress)
         self.apply.proposed.connect(self._on_apply_proposed)
         self.apply.filled.connect(self._on_apply_filled)
+        self.apply.asked.connect(self._on_apply_asked)
+        self.apply.learned.connect(self._on_apply_learned)
         self.apply.recalled.connect(self._on_answers_recalled)
         self.apply.failed.connect(self._on_apply_failed)
         self.apply.browser_opened.connect(self._on_apply_browser_opened)
@@ -2307,10 +2323,15 @@ class SidelightApp(QObject):
 
     def autofill(self) -> None:
         """Autofill: read the job application in the tab the user is looking at (through Sidelight's extension) or in
-        the application browser, propose a value for each field and show them in the chat. Nothing is filled in until
-        the user clicks Fill there."""
+        the application browser and propose a value for each field; then fill it in live, one field at a time, asking
+        the user in the chat as it goes (or, with live filling off in Settings → Apply, show every value in the chat
+        first: nothing is filled in until the user clicks Fill there)."""
         if self.apply.busy:
-            self.panel.show_status("Sidelight is still busy with the application. One moment…")
+            live = self._live_card is not None and isValid(self._live_card) and self._live_card.state != "closed"
+            self.panel.show_status(
+                "Sidelight is filling in the application: answer its question in the chat, or click Stop."
+                if live else "Sidelight is still busy with the application. One moment…"
+            )
             return
         if self.profile.is_empty():
             self.panel.show_status("Set up your applicant profile first: Settings → Apply.", error=True, timeout_ms=10000)
@@ -2335,10 +2356,11 @@ class SidelightApp(QObject):
         self.panel.handle.set_busy(True)
         self.panel.show_status(f"Reading the application in {where}…", timeout_ms=60000)
 
-    def _apply_message(self, author: str, text: str, card: QWidget) -> MessageWidget:
+    def _apply_message(self, author: str, text: str, card: QWidget | None = None) -> MessageWidget:
         message = MessageWidget("assistant", author)
         message.set_markdown(text, done=True)  # Sidelight's own words: what's from the page is in the card, as plain text
-        message.add_card(card)
+        if card is not None:
+            message.add_card(card)
         self.panel.chat.add_message(message)
         self.panel.notify_reply_ready()
         return message
@@ -2348,7 +2370,10 @@ class SidelightApp(QObject):
         for card in (self._review_card, self._remember_card, self._browser_card):
             if card is not None and isValid(card) and card.state != "closed":
                 card.resolve("")
-        self._review_card = self._remember_card = self._browser_card = None
+        live = self._live_card
+        if live is not None and isValid(live) and live.state != "closed":
+            live.finish("Stopped filling in the application", "")
+        self._review_card = self._remember_card = self._browser_card = self._live_card = None
         if self.apply.busy:
             self.apply.cancel()
             self.panel.handle.set_busy(self.streamer.busy)
@@ -2362,6 +2387,9 @@ class SidelightApp(QObject):
                 error=True,
                 timeout_ms=12000,
             )
+            return
+        if self.settings.autofill.live:
+            self._fill_live(review)
             return
         count = sum(1 for p in review.proposals if p.fillable)
         card = ReviewCard(review)
@@ -2390,8 +2418,118 @@ class SidelightApp(QObject):
         if card is self._review_card:
             self._review_card = None
 
+    # ---- filling in live, one field at a time ------------------------------------------------------------------
+
+    def _fill_live(self, review: Review) -> None:
+        if not self.apply.fill_live(review, self.profile):
+            self.panel.show_status("Sidelight is still busy with the application. One moment…", error=True)
+            return
+        form = review.form
+        page = " · ".join(part for part in (form.title.strip(), form.domain) if part) or form.url
+        card = LiveCard(review.where, page, review.note)
+        card.stop_clicked.connect(lambda c=card: self._stop_live(c))
+        self._live_card = card
+        self._apply_message(
+            "Sidelight · autofill",
+            f"Filling in this application in {review.where}, one field at a time: watch the page. When I don't know "
+            "an answer, I'll ask you here.",
+            card,
+        )
+        self.panel.handle.set_busy(True)
+
+    def _stop_live(self, card: LiveCard) -> None:
+        if card is self._live_card and self.apply.busy:
+            self.apply.stop()
+            card.busy("Stopping…")
+
+    def _on_apply_progress(self, text: str) -> None:
+        self.panel.show_status(text, timeout_ms=60000)
+        card = self._live_card
+        if card is not None and isValid(card) and card.state == "open":
+            card.set_progress(text)
+
+    def _on_apply_asked(self, question: Question) -> None:
+        """Sidelight stopped at a field while filling in live: the question goes under the live card, and the panel
+        comes out for it (leaving the browser in front)."""
+        card = self._live_card
+        if card is None or not isValid(card) or card.state == "closed":
+            return
+        asking = card.ask(question)
+        asking.answered.connect(self.apply.answer)
+        if self.panel.is_collapsed:
+            self.panel.expand(activate=False, focus_input=False)
+        self.panel.notify_reply_ready()
+        QTimer.singleShot(0, self.panel.chat.scroll_to_bottom)
+
+    def _on_apply_learned(self, answer: SavedAnswer) -> None:
+        """An answer the user gave while Sidelight filled in live, to remember: kept in the profile right away."""
+        added, updated = merge_saved_answers(self.profile, [answer])
+        if not (added or updated):
+            return
+        self._save_profile()
+        if self._settings_dialog is not None and isValid(self._settings_dialog):
+            self._settings_dialog.apply_editor.add_saved_answers([answer])
+
+    def _on_live_filled(self, report: FillReport) -> None:
+        card, self._live_card = self._live_card, None
+        review = self.apply.review
+        where = review.where if review is not None else "the application browser"
+        filled, drafts, attached = report.having(FILLED), report.having(DRAFTED), report.having(ATTACHED)
+        answered, skipped = report.having(ANSWERED), report.having(SKIPPED)
+        remembered = [r for r in answered if r.remembered]
+        private = [r for r in report.results if r.private]
+        left = [r for r in report.having(NEEDED, FAILED, SKIPPED) if not r.private]
+        done = len(filled) + len(drafts) + len(attached) + len(answered)
+        if report.problem:
+            head = f"**Sidelight stopped:** {report.problem}"
+        elif report.stopped:
+            head = f"**You stopped Sidelight** in {where}. Until then:"
+        else:
+            head = f"**Filled in the application** in {where}:"
+        lines = []
+        writer = review.model_label if review is not None and review.model_label else "the model"
+        if filled:
+            lines.append(f"- {_count(filled, 'field')} from your profile and saved answers")
+        if drafts:
+            them = "them" if len(drafts) > 1 else "it"
+            lines.append(f"- {_count(drafts, 'draft')} written by {writer}: read {them} before you submit")
+        if attached:
+            lines.append(f"- your CV{' and cover letter' if len(attached) > 1 else ''}, attached")
+        if answered:
+            kept = f" ({len(remembered)} remembered for next time)" if remembered else ""
+            lines.append(f"- {_count(answered, 'field')} with your answers{kept}")
+        if skipped:
+            lines.append(f"- {_count(skipped, 'field')} skipped")
+        body = head + ("\n\n" + "\n".join(lines) if lines else "\n\nNothing was filled in.")
+        if private:  # labels from the page: shown as plain text
+            body += "\n\nFill these in yourself (Sidelight never fills them in):\n\n" + code_block(
+                "\n".join(f"- {r.label}" for r in private)
+            )
+        if left:
+            ordered = sorted(left, key=lambda r: not r.required)
+            body += "\n\nLeft for you:\n\n" + code_block("\n".join(_left_line(r) for r in ordered))
+        body += "\n\nSidelight didn't submit anything: check the page, then submit it yourself."
+        if report.paged:
+            body += " When this page is done, go to the next page yourself and click **Autofill** again."
+        if report.navigated and not report.problem:
+            body += "\n\nThe page went somewhere else meanwhile: check that everything is still there."
+        filled_in = f"{done} field{'s' if done != 1 else ''} filled in"
+        if card is not None and isValid(card):
+            if report.stopped or report.problem:
+                card.finish("Stopped filling in the application", f"Stopped: {filled_in}.")
+            else:
+                card.finish("Filled in the application", f"Done: {filled_in}. Check the page, then submit it yourself.")
+        form = review.form if review is not None else None
+        learnable = form is not None and any((f := form.find(r.field_id)) is not None and can_remember(f) for r in left)
+        self._apply_message("Sidelight · filled in the application", body, self._remember_card_for() if learnable else None)
+        self.panel.show_status(f"{filled_in[:1].upper()}{filled_in[1:]}. Check the page, then submit it yourself.",
+                               timeout_ms=10000)
+
     def _on_apply_filled(self, report: FillReport) -> None:
         self.panel.handle.set_busy(self.streamer.busy)
+        if report.live:
+            self._on_live_filled(report)
+            return
         done = report.having(FILLED, DRAFTED, ATTACHED, UNCHANGED)
         drafts, failed, needed = report.having(DRAFTED), report.having(FAILED), report.having(NEEDED)
         count = f"{len(done)} field{'s' if len(done) != 1 else ''}"
@@ -2494,10 +2632,13 @@ class SidelightApp(QObject):
 
     def _on_apply_failed(self, message: str, browser_closed: bool) -> None:
         self.panel.handle.set_busy(self.streamer.busy)
-        review, remember = self._review_card, self._remember_card
+        review, remember, live = self._review_card, self._remember_card, self._live_card
         if review is not None and isValid(review) and review.state == "busy":
             review.resolve(f"Couldn't fill it in: {message}")
             self._review_card = None
+        if live is not None and isValid(live) and live.state != "closed":
+            live.finish("Couldn't fill in the application", message)
+            self._live_card = None
         if remember is not None and isValid(remember) and remember.state == "busy":
             remember.nothing(message)
         if browser_closed:
@@ -2725,6 +2866,15 @@ class SidelightApp(QObject):
             if self.settings.provider == COPILOT:
                 self.load_copilot_models()
         self._start_hotkeys()
+
+
+def _count(results: list[FieldResult], noun: str) -> str:
+    return f"{len(results)} {noun}{'s' if len(results) != 1 else ''}"
+
+
+def _left_line(result: FieldResult) -> str:
+    line = f"- {result.label}" + (" (required)" if result.required else "")
+    return line + (f": {result.detail}" if result.status == FAILED and result.detail else "")
 
 
 def leave_event_loop() -> None:

@@ -35,7 +35,7 @@ VS Code. When you go back to work, the panel slides away into a slim handle on t
 | Find the button a step names | **Show where** after "Click …" | points at that button until you click it |
 | Fill in a text box | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd> over it, or **Fill** | writes what belongs there (on a web page, you check it first) |
 | Have it done for you | type the task and click **Do it**, or <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>A</kbd> in the app | clicks and types in that window, showing each step; asks before risky ones; <kbd>Esc</kbd> stops it |
-| Apply for a job | **Autofill** next to **Do it** (or Sidelight's button in your browser), on the application in your browser's tab | proposes a value for every field from your profile, fills the page in and attaches your CV when you click **Fill**; never submits; learns the answers you give |
+| Apply for a job | **Autofill** next to **Do it** (or Sidelight's button in your browser), on the application in your browser's tab | fills the page in one field at a time while you watch, attaches your CV, asks you in the panel when it doesn't know an answer and remembers it; suggests answers to "why this job?" from the posting and your CV; never submits |
 | Run a command from a reply | **Run** on a PowerShell or cmd block | shows the whole command and what's risky about it; runs it only when you click **Run**, then sends the output when you say so |
 | Keep the values you work with | an environment (Dev, Prod…): the layers button in the input | its values go with your messages, Fill, Do it and commands; secret ones stay on your PC |
 | Pick up where you left off | the clock under the Sidelight logo on the panel's edge, or <kbd>Ctrl</kbd>+<kbd>H</kbd> | opens your chat history in the panel, kept on your PC with secrets hidden; click a conversation to carry on with it |
@@ -386,10 +386,11 @@ screenshot), and a newer message retires an unanswered one.
 Keep your details and your CV in Sidelight once, and fill in job applications in the browser you already use, with a
 click:
 
-1. **Set up your profile** in **Settings → Apply**: your name and contact details, links (LinkedIn, GitHub, website,
-   Google Scholar), where you may work and whether you'd need visa sponsorship there, education and experience, the
-   voluntary self-identification answers (they start as "Decline to self-identify"), a few lines about yourself for
-   drafted answers, and **Choose CV…** (and a cover letter, if you like).
+1. **Set up your profile** in **Settings → Apply**: your name and contact details, your street address (**Address
+   line 1** and **Address line 2**, for the apartment or suite), links (LinkedIn, GitHub, website, Google Scholar),
+   where you may work and whether you'd need visa sponsorship there, education and experience, the voluntary
+   self-identification answers (they start as "Decline to self-identify"), a few lines about yourself for drafted
+   answers, and **Choose CV…** (and a cover letter, if you like).
 2. **Let Autofill into your browser, once:** **Settings → Apply → Use Autofill in my own browser** (or **Set up
    Autofill in my browser…** in the menu next to **Autofill**). Sidelight puts its extension in a folder and tells
    your browsers (Chrome, Edge, Brave, Chromium, Arc) how to reach Sidelight. Then load the extension; Sidelight
@@ -407,18 +408,43 @@ click:
    (set it up again in Sidelight). Settings → Apply says whether it's connected.
 3. **Click Autofill** on the application, in the tab you're looking at: the briefcase next to **Do it** (on a Mac,
    **Autofill**), or Sidelight's button in the browser's toolbar. With several browser windows, it's the tab in front
-   of the one you used last. Sidelight reads every field, in forms embedded from Greenhouse or Lever too, and pickers
-   that only show their choices once opened.
-   It fills in what your profile settles itself: names, contact details, links, location, education, work
+   of the one you used last. Sidelight reads every field, in forms embedded from Greenhouse or Lever too, pickers
+   that only show their choices once opened, dropdowns that are buttons (Workday's "Select One"), and search boxes
+   that show their choices only once you press Enter.
+   It knows what your profile settles itself: names, contact details, your address, links, location, education, work
    authorization for a country the question names, the self-identification questions (with the choice that declines,
    unless you saved another answer), your CV and cover letter, and your saved answers. It asks your model about the
-   rest in one request: the model drafts answers such as "Why do you want to work here?" from your profile and the job
-   description, and skips what your profile doesn't say rather than make it up.
-4. **Check and Fill.** The chat says where the application is ("Your Chrome tab: …") and lists every field and what
-   would go in: drafts are marked **draft – check it**, saved answers **from your saved answers**, and the fields left
-   for you **You fill this**. Untick anything you'd rather fill in yourself, then click **Fill**. Sidelight fills in
-   the page, attaches your CV, outlines what it filled, scrolls to the first required field left for you, and lists
-   what's left.
+   rest in one request: the model drafts answers such as "Why do you want to work here?" from your profile, the text
+   of your CV and the job posting, and skips what it doesn't know rather than make it up.
+4. **Watch it fill in.** Sidelight goes through the page one field at a time, in order: it scrolls to each field,
+   outlines it in blue while it works on it, fills it in and outlines it in green (a draft in purple: read it before
+   you submit). The panel says where it is ("Filling 5 of 31: Country"); **Stop** stops it before the next field.
+   It picks from long lists too, scrolling through them to find the choice.
+5. **Answer its questions.** When Sidelight doesn't know an answer, it stops at that field and asks you in the
+   panel: the page's own choices as buttons (or a list, when there are many), or a box to type in. Click **Fill** and
+   it fills your answer in right away, or **Skip**. With **Remember for next time** ticked (it is, at first), Sidelight
+   keeps your answer and fills it in itself the next time a form asks the same. When a field doesn't take a value,
+   Sidelight says what it tried and asks you to set it on the page yourself; click **Continue** and it reads what you
+   set (and remembers it, if you like).
+6. **Questions about the job** ("Why do you want to work at …?", what interests you, why you're a good fit, a cover
+   letter) get an answer suggested from the job posting and your CV, in a box you can edit. Click **Fill** to put in
+   what the box says, **Another version** for a new one, or **Skip**. The card says what the answer was written from;
+   when Sidelight couldn't find the job description, paste it there and it writes the answer again from it. These
+   answers are for one job, so they're never saved.
+7. **Check the page, then submit it yourself.** At the end, the chat says what was filled in, what you answered and
+   what's left for you (outlined in orange on the page). For applications that go over several pages (Workday, say),
+   go to the next page yourself when this one is done, and click Autofill again.
+
+**The job posting.** Workday shows the posting on another page than the application, so Sidelight asks Workday for
+it (the posting data Workday shows the public, from the same site); on other sites it uses the application page
+when the posting is on it, else the posting's own page (the application's address without its /apply part). It's
+fetched by the page itself, only from its own site, once per application.
+
+**Rather check everything first?** Untick **Fill live, one field at a time, and ask me when Sidelight doesn't know**
+in Settings → Apply. Then the chat lists every field and what would go in first: drafts are marked **draft – check
+it**, saved answers **from your saved answers**, and the fields left for you **You fill this**. Untick anything you'd
+rather fill in yourself, then click **Fill**: Sidelight fills them all in at once, outlines what it filled, scrolls to
+the first required field left for you, and lists what's left.
 
 **The bar at the top of your browser.** While Sidelight reads or fills a page, your browser shows "Sidelight started
 debugging this browser": that's how an extension works in a tab (Chrome's DevTools Protocol, which the application
@@ -446,21 +472,25 @@ folder. Run from source on a Mac, the helper runs from a copy in Sidelight's set
 virtual environment was made from, so macOS doesn't ask whether it may read your Desktop or Documents.
 
 **It never submits.** Sidelight never clicks Submit, Apply, Next or Continue, never presses Enter in a form (other
-than to pick an option in a picker) and never leaves the page: you check the page and submit it yourself. It never
-fills in passwords, social security or insurance numbers, dates of birth, bank or payment details, and never ticks a
-box that asks you to agree, consent, certify or acknowledge.
+than to pick an option in a picker or start a picker's search) and never leaves the page: you check the page and
+submit it yourself. While it fills in, the page can't be submitted, not even by a click on Next. It never fills in
+passwords, social security or insurance numbers, dates of birth, bank or payment details, and never asks you for
+them: they're listed at the end for you to fill in. It ticks a box that asks you to agree, consent, certify or
+acknowledge only when you click **Tick it**, asks again each time, and never remembers it.
 
-**Sidelight learns the answers you give.** After a fill, fill in what's left yourself, then click **Remember my
-answers** under the report (or in the menu next to **Autofill**). Sidelight shows what you filled in yourself and
-keeps what you leave ticked. The next time a form asks the same question, even worded or formatted a little
-differently, it fills your answer in (into a picker or list only when your answer is one of its choices). Free text
-written for one company (why them, anything as long as a cover letter) is kept for reference only: the model may draw
-on it for drafts, but Sidelight never pastes it in as it is. It never remembers files, passwords, identity or bank
-numbers, dates of birth, consent boxes, the self-identification questions or anything that looks like a secret. See,
-change or delete your saved answers in **Settings → Apply**.
+**Sidelight learns the answers you give.** The answers you give in the panel are kept as you go (with **Remember for
+next time** ticked). Filled in something yourself on the page? Click **Remember my answers** under the report (or in
+the menu next to **Autofill**): Sidelight shows what you filled in yourself and keeps what you leave ticked. The next
+time a form asks the same question, even worded or formatted a little differently, it fills your answer in (into a
+picker or list only when your answer is one of its choices). Answers to questions about the job itself (why this
+company or role, a cover letter) are never kept: they're for that job. Other free text that names the company, or
+is as long as a cover letter, is kept for reference only: the model may draw on it for drafts, but Sidelight never
+pastes it in as it is. It never remembers files, passwords, identity or bank numbers, dates of birth, consent boxes,
+the self-identification questions or anything that looks like a secret. See, change or delete your saved answers in
+**Settings → Apply**.
 
-With the offline demo model, Autofill fills in only what your profile settles. For applications that go over several
-pages (Workday, say), click Autofill on each page.
+With the offline demo model, Autofill fills in only what your profile settles (filling in live, it asks you the
+rest). For applications that go over several pages (Workday, say), click Autofill on each page.
 
 ### Run a command from a reply
 
@@ -597,7 +627,7 @@ Open **Settings** with the gear in the panel header (or <kbd>Ctrl</kbd>+<kbd>,</
 | **Voice** | The speech model (*Tiny*, about 75 MB, to *Large v3 Turbo*, about 1.6 GB; *Small* by default), the language, the microphone (with **Test**), stopping when you pause (after 1.6 s), sending right after dictating |
 | **Do it** | **Ask me first** (before risky steps, or before every step that changes something); the **Model** for tasks; **Show each step for** (0.5 to 5 s; 1 s by default); **Stop after** (30 steps). **Commands:** offering **Run** on commands in replies (on); **Stop a command after** (300 s) |
 | **Environments** | Named sets of values for your work (Dev, Prod…): add, rename, delete, **Import a .env file…**, mark values **Secret** (kept in Windows Credential Manager), and **Use this environment now**. See [Keep the values you work with](#keep-the-values-you-work-with-environments) |
-| **Apply** | Your applicant profile for Autofill: details, links, work authorization, education, experience, self-identification answers, **Choose CV…**, what drafted answers are built from, and your saved answers (edit or delete them); **Use Autofill in my own browser** (whether Sidelight's extension is connected, its folder and the steps to load it; **Remove**); **Open application browser**. See [Apply to jobs](#apply-to-jobs-autofill) |
+| **Apply** | **Fill live, one field at a time, and ask me when Sidelight doesn't know** (on; off: review every value first, then **Fill**); your applicant profile for Autofill: details, street address, links, work authorization, education, experience, self-identification answers, **Choose CV…**, what drafted answers are built from, and your saved answers (edit or delete them); **Use Autofill in my own browser** (whether Sidelight's extension is connected, its folder and the steps to load it; **Remove**); **Open application browser**. See [Apply to jobs](#apply-to-jobs-autofill) |
 | **Hotkeys** | Every global hotkey |
 | **Instructions** | What the model is told with every conversation (**Reset to default** brings back the original) |
 | **Privacy** | What Sidelight keeps on this PC and how much is there now; **Open the folder**; **Delete my history…**; **Chat history**: keeping conversations (on), **Delete one not used for** (30 days; or never), **Keep their screenshots too** (off); **Hide passwords, keys, tokens and card numbers in text read from the screen** (on); **Save a support report…**. See [Your data](#your-data) |
@@ -681,12 +711,15 @@ sends only what it lists.
   only that window and sends it like a screenshot you took; **Do it in …** starts the task shown, exactly as
   **Do it** would.
 - **Autofill:** one request when you click Autofill, and only when Sidelight's own rules leave fields open: those
-  fields' labels and choices, the job page's title, address and text (up to 20,000 characters), all marked untrusted
-  with secrets hidden, and your profile as facts (name, contact details, links, location, work authorization,
-  education, experience, what you wrote about yourself, your saved answers). Never your self-identification answers,
-  your CV or where it is, or passwords. With the offline demo model, nothing is sent. Filling the page in and
-  attaching your CV happen on your PC, in your browser's tab (through Sidelight's extension, which talks only to
-  Sidelight on this PC) or in the application browser.
+  fields' labels and choices, the job page's title, address and text (up to 20,000 characters), the job posting when
+  Sidelight found it apart from the page (up to 12,000 characters), all marked untrusted with secrets hidden; the
+  text of your CV (up to 12,000 characters) and of your cover letter, if you chose one (up to 4,000), with secrets
+  hidden; and your profile as facts (name, contact details, street address, links, location, work authorization, education,
+  experience, what you wrote about yourself, your saved answers). One more request each time you click **Another
+  version** on a suggested answer (or paste the job description), with the same. Never your self-identification
+  answers, where your CV is on your PC, or passwords. With the offline demo model, nothing is sent. Filling the page
+  in and attaching your CV happen on your PC, in your browser's tab (through Sidelight's extension, which talks only
+  to Sidelight on this PC) or in the application browser.
 - **Run:** nothing, until you send the output. Then the command, its shell, folder and exit code, and what it printed
   (a long output: its first 3,000 and last 9,000 characters), marked as untrusted.
 - **The environment in use** goes with messages, Fill and Do it: each value's name and value, and of a secret only its
@@ -723,9 +756,9 @@ wait for your **Allow** (see [Let Sidelight do it](#let-sidelight-do-it)), and <
 front, and never replace a whole document. On a web page, you see a suggestion in full before it goes in.
 
 **Autofill never submits.** It works only in the tab you're looking at when you click it (through Sidelight's
-extension) or in the application browser, fills in only the fields you leave ticked after you've seen every value,
-and while it fills, the page can't be submitted (Sidelight cancels submitting, and clicks on submit, apply, next and
-continue buttons, for that moment). The model's answers are checked first: a choice that isn't one of a field's
+extension) or in the application browser, in front of you one field at a time (or, with live filling off, only the
+fields you leave ticked after you've seen every value), and while it fills, the page can't be submitted (Sidelight
+cancels submitting, and clicks on submit, apply, next and continue buttons, until it's done). The model's answers are checked first: a choice that isn't one of a field's
 options, or a value with a hidden secret in it, is left out. The extension relays only the few commands Sidelight
 uses, only for Sidelight (its helper and Sidelight each prove they know a token only you can read), and lets go of the
 tab when Sidelight is done. The application browser's DevTools port listens on this PC only, but while that browser is
@@ -977,7 +1010,7 @@ hotkey ─► HotkeyManager (RegisterHotKey thread) ─► SidelightApp
                                                   ├─ ChatStreamer ─► provider.stream_chat() on a worker thread
                                                   │                    → a reply that asks to look or to do a task → AskCard → (your OK) screenshot / ComputerAgent
                                                   ├─ CommandRunner ► Run on a command → RunCard (your OK) → PowerShell / cmd in a job object → output → (you send it) model
-                                                  ├─ ApplyAssistant ► Autofill: your tab (extension ⇄ native host ⇄ 127.0.0.1) or the application browser (DevTools Protocol) → fields of every frame → rules + model
+                                                  ├─ ApplyAssistant ► Autofill: your tab (extension ⇄ native host ⇄ 127.0.0.1) or the application browser (DevTools Protocol) → fields of every frame → rules + model (CV, posting) → live fill, asking you
                                                   │                    → ReviewCard (your Fill) → fill in, attach the CV → RememberCard (your OK) → saved answers
                                                   └─ CaptureShield ► Sidelight's windows: in screen shares, hidden only while it takes its own screenshots
 SidelightPanel (translucent, always on top) ◄── streamed Markdown, captures, status
@@ -993,7 +1026,7 @@ SidelightPanel (translucent, always on top) ◄── streamed Markdown, capture
 | `sidelight/actions/locate.py`, `steps.py`, `sidelight/ui/guide.py` | Show where this goes: places in the chosen window, numbered screenshots, the model's pick; steps that say to click something and the controls they name; the click-through line and highlight, the action bar |
 | `sidelight/actions/agent.py`, `sidelight/ui/agent_overlay.py` | Do it (computer use): the model's protocol (an action by number or by a point in the screenshot, plus sure follow-ups), what needs your OK and what's never done, where a task may act, the step loop, its pace and waiting for the window to settle; the bar, highlight and Allow/Skip/Stop card on the app's window, and the task box |
 | `sidelight/chat/asks.py`, `sidelight/ui/ask_card.py` | The chat model asking to look at your screen or offering to do a task: the marker it ends its reply with, and the card under the reply that waits for your OK |
-| `sidelight/apply/`, `sidelight/ui/apply_card.py`, `profile_editor.py` | Apply (Autofill): the applicant profile; where it works: the user's tab through Sidelight's Chrome extension (`chrome_extension/`, a `chrome.debugger` relay), its native messaging host (`bridge_host.py`), the local connection and token (`wire.py`, `bridge.py`) and setting them up per browser (`extension.py`), or the application browser (a Chrome of its own); both driven over the DevTools Protocol with flattened sessions, so embedded forms are reached too; the script that reads and fills each frame, which value goes where (rules, then the model, checked), learning the answers the user gives; the review, browser, setup and remember cards; Settings → Apply |
+| `sidelight/apply/`, `sidelight/ui/apply_card.py`, `profile_editor.py` | Apply (Autofill): the applicant profile; where it works: the user's tab through Sidelight's Chrome extension (`chrome_extension/`, a `chrome.debugger` relay), its native messaging host (`bridge_host.py`), the local connection and token (`wire.py`, `bridge.py`) and setting them up per browser (`extension.py`), or the application browser (a Chrome of its own); both driven over the DevTools Protocol with flattened sessions, so embedded forms are reached too; the script that reads and fills each frame, which value goes where (rules, then the model, checked), filling in live one field at a time and asking the user as it goes (`live.py`), the text of the CV (`documents.py`) and the job posting (`posting.py`) for drafts, learning the answers the user gives; the live, question, review, browser, setup and remember cards; Settings → Apply |
 | `sidelight/actions/commands.py`, `sidelight/ui/run_card.py` | Run: which code blocks are commands, what makes them risky or not offered at all, running one in PowerShell or cmd (in a job object, with a time limit) with its output as it comes; the card under the reply that waits for your Run |
 | `sidelight/redact.py` | Hiding secrets (tokens, keys, passwords, card numbers, your environments' secret values) in text read from the screen and in the log |
 | `sidelight/environments.py`, `sidelight/ui/environments_editor.py` | Environments: secret keys in Credential Manager, `.env` import, what the model is told, what commands get; Settings → Environments |

@@ -1,5 +1,8 @@
 """Under a Sidelight message in the chat: Apply's questions to the user, each answered with its buttons.
 
+- :class:`LiveCard`: Autofill filling in the application live, one field at a time: what it's on, Stop, and the
+  question it asks (a :class:`QuestionCard`) when it doesn't know an answer, a field didn't take a value, a box asks
+  the user to agree, or a question about the job gets a suggested answer.
 - :class:`ReviewCard`: what Sidelight would put into each field of an application. Nothing is filled until the
   user clicks Fill (and a field they untick is left as it is).
 - :class:`BrowserCard`: Autofill has no browser to work in: set it up in the user's own browser, or open the
@@ -15,19 +18,36 @@ Labels, options and values come from the web page: they're always shown as plain
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QFont, QGuiApplication
+from PySide6.QtGui import QFont, QFontMetrics, QGuiApplication
 from PySide6.QtWidgets import (
     QBoxLayout,
     QCheckBox,
+    QComboBox,
+    QCompleter,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
 from sidelight.apply.assistant import Review
+from sidelight.apply.live import (
+    ANOTHER,
+    ASK,
+    CONSENT,
+    CONTINUE,
+    FILL,
+    FIX,
+    LEAVE,
+    POSTING,
+    SUGGEST,
+    Answer,
+    Question,
+)
 from sidelight.apply.mapping import DRAFT, FILE_SOURCE, KEEP, SAVED, Proposal
 from sidelight.apply.profile import SavedAnswer
 from sidelight.platform import BACKEND
@@ -51,6 +71,16 @@ EXTENSION_STEPS = (
 DEBUGGING_BAR = (
     "While Sidelight reads or fills a page, your browser shows a bar saying Sidelight started debugging it: that's "
     "Sidelight at work in that tab (Cancel there stops it). It goes when Sidelight is done."
+)
+OPTION_BUTTONS = 6  # up to this many short choices are buttons; more are a list to pick from
+OPTION_BUTTON_CHARS = 40
+HINTS = {  # what a text box asks for, by the kind of field on the page
+    "email": "an email address", "tel": "a phone number", "url": "a link (https://…)", "number": "a number",
+    "date": "a date, as 2026-12-31",
+}
+LEGEND = (
+    "On the page, blue is the field Sidelight is on, green is filled in, purple is a draft to read, orange is left for "
+    "you."
 )
 
 
@@ -170,6 +200,303 @@ class _Card(QFrame):
             button.hide()
         self.status.setText(text)
         self.status.setVisible(bool(text))
+
+
+class QuestionCard(_Card):
+    """Sidelight asks about one field while it fills the application in (a :class:`sidelight.apply.live.Question`).
+    ``answered(answer)``: the user's :class:`~sidelight.apply.live.Answer`. How it asks depends on the question:
+
+    - Sidelight has no value: the page's own choices as buttons (a list to pick from when there are many), boxes to
+      tick, or a text box; Fill and Skip; "Remember for next time".
+    - The field didn't take a value: set it on the page, then Continue (or Skip).
+    - A box that asks the user to agree: Tick it or Leave it, never remembered.
+    - A question about the job: a suggested answer to edit; Fill, Another version, Skip; never remembered.
+    """
+
+    answered = Signal(object)
+
+    def __init__(self, question: Question, parent: QWidget | None = None) -> None:
+        super().__init__("person", question.label, parent)
+        self.setObjectName("QuestionCard")
+        self.question = question
+        self.option_buttons: list[QPushButton] = []
+        self.option_checks: list[QCheckBox] = []
+        self.choice_box: QComboBox | None = None
+        self.text_edit: QLineEdit | QPlainTextEdit | None = None
+        self.posting_edit: QPlainTextEdit | None = None
+        self.posting_button: QPushButton | None = None
+        self.fill_button: QPushButton | None = None
+        self.another_button: QPushButton | None = None
+        self.note = _label("Dim")
+        self.body.addWidget(self.note)
+        self.problem = _label("ErrorText")
+        self.problem.setVisible(False)
+        self.body.addWidget(self.problem)
+        self.remember_check = QCheckBox("Remember for next time")
+        self.remember_check.setChecked(True)
+        self.remember_check.setToolTip(plain_tooltip("Sidelight fills this answer in when a form asks the same again."))
+        mode = question.mode
+        if mode == SUGGEST:
+            self._build_suggestion()
+        elif mode == FIX:
+            self._build_fix()
+        elif mode == CONSENT and question.kind == "checkbox":  # neither answer is the default: it's the user's call
+            self.note.setText(
+                "Only you can agree to this. Sidelight ticks it only if you say so, and asks again next time."
+            )
+            self._tick_buttons(default=False)
+        else:
+            self._build_ask()
+        if question.remember and mode in (ASK, FIX):
+            self.body.addWidget(self.remember_check)
+        else:
+            self.remember_check.hide()
+
+    # ---- the ways of asking ------------------------------------------------------------------------------------
+
+    def _build_ask(self) -> None:
+        q = self.question
+        if q.mode == CONSENT:
+            note = "Only you can agree to this: choose an answer only if you agree. Sidelight asks again next time."
+        else:
+            note = "Sidelight doesn't know this one. What should it put in?"
+            if not q.required:
+                note += " (You can skip it.)"
+        self.note.setText(note)
+        self._show_problem(q.why)
+        if q.kind == "checkbox":
+            self._tick_buttons(default=True)
+            return
+        if q.kind == "checkboxes" and q.options:
+            for option in q.options:
+                check = QCheckBox(_short(option))
+                check.setToolTip(plain_tooltip(option) if len(option) > SHOWN_CHARS else "")
+                self.option_checks.append(check)
+                self.body.addWidget(check)
+            self._buttons(("Fill", self._fill_checks, True), ("Skip", lambda: self._answer(LEAVE), False))
+            return
+        if q.options:
+            if len(q.options) <= OPTION_BUTTONS and all(len(option) <= OPTION_BUTTON_CHARS for option in q.options):
+                self._option_buttons(q.options)
+                self._buttons(("Skip", lambda: self._answer(LEAVE), False))
+                return
+            box = QComboBox()
+            box.setEditable(True)  # type to find a choice in a long list
+            box.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+            box.addItems(q.options)
+            box.setCurrentIndex(-1)
+            box.lineEdit().setPlaceholderText("Choose or type…")
+            completer = QCompleter(q.options, box)
+            completer.setFilterMode(Qt.MatchFlag.MatchContains)
+            completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+            box.setCompleter(completer)
+            box.setAccessibleName(f"Your answer: {q.label}")
+            box.lineEdit().returnPressed.connect(self._fill_text)
+            self.choice_box = box
+            self.body.addWidget(box)
+            self._buttons(("Fill", self._fill_text, True), ("Skip", lambda: self._answer(LEAVE), False))
+            return
+        self._text_box(multiline=q.kind == "textarea")
+        if q.kind == "combobox":
+            self.text_edit.setPlaceholderText("Type it as the page lists it")
+        elif q.kind in HINTS:
+            self.text_edit.setPlaceholderText(f"Type {HINTS[q.kind]}")
+        self._buttons(("Fill", self._fill_text, True), ("Skip", lambda: self._answer(LEAVE), False))
+
+    def _build_fix(self) -> None:
+        q = self.question
+        why = f" ({q.why})" if q.why else ""
+        if q.kind == "file":
+            self.note.setText(f"Sidelight can't attach a file here{why}. Attach one on the page yourself, then click "
+                              "Continue.")
+        elif q.tried:
+            self.note.setText(f"Sidelight couldn't put “{_short(q.tried)}” in here{why}. Set it on the page yourself, "
+                              "then click Continue.")
+        else:
+            self.note.setText(f"Sidelight couldn't fill this in{why}. Set it on the page yourself, then click Continue.")
+        self._buttons(("Continue", lambda: self._answer(CONTINUE), True), ("Skip", lambda: self._answer(LEAVE), False))
+
+    def _build_suggestion(self) -> None:
+        q = self.question
+        self.note.setText(q.basis if q.suggestion else "")
+        self.note.setVisible(bool(q.suggestion))
+        self._show_problem(q.why)
+        self._text_box(multiline=True, lines=8)
+        self.text_edit.setPlainText(q.suggestion)
+        self.text_edit.setPlaceholderText("Write your answer here")
+        if q.wants_posting and q.can_rewrite:
+            self.posting_edit = QPlainTextEdit()
+            self.posting_edit.setPlaceholderText(
+                "Paste the job description here, and Sidelight writes the answer from it"
+            )
+            self.posting_edit.setAccessibleName("Paste the job description")
+            self.posting_edit.setFixedHeight(QFontMetrics(self.posting_edit.font()).lineSpacing() * 3 + 14)
+            self.body.addWidget(self.posting_edit)
+            self.posting_button = _button("Write it from this")
+            self.posting_button.clicked.connect(self._use_posting)
+            row = QHBoxLayout()
+            row.addWidget(self.posting_button)
+            row.addStretch(1)
+            self.body.addLayout(row)
+        saved = _label("Faint")
+        saved.setText("Not saved: this answer is for this job.")
+        self.body.addWidget(saved)
+        buttons = [("Fill", self._fill_text, True)]
+        if q.can_rewrite:
+            buttons.append(("Another version", lambda: self._answer(ANOTHER, self._text()), False))
+        buttons.append(("Skip", lambda: self._answer(LEAVE), False))
+        self._buttons(*buttons)
+        self.another_button = next((b for b in self._all_buttons() if b.text() == "Another version"), None)
+
+    # ---- parts -------------------------------------------------------------------------------------------------
+
+    def _show_problem(self, text: str) -> None:
+        self.problem.setText(text)
+        self.problem.setVisible(bool(text))
+
+    def _text_box(self, *, multiline: bool, lines: int = 4) -> None:
+        if multiline:
+            edit = QPlainTextEdit()
+            edit.setFixedHeight(QFontMetrics(edit.font()).lineSpacing() * lines + 14)
+        else:
+            edit = QLineEdit()
+            edit.returnPressed.connect(self._fill_text)
+        edit.setAccessibleName(f"Your answer: {self.question.label}")
+        self.text_edit = edit
+        self.body.addWidget(edit)
+
+    def _option_buttons(self, options: list[str]) -> None:
+        row = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        row.setSpacing(6)
+        stacked = len(options) > 3 or any(len(option) > 14 for option in options)
+        if stacked:
+            row.setDirection(QBoxLayout.Direction.TopToBottom)
+        for option in options:
+            button = _button(option.replace("&", "&&"))  # the page's words: no keyboard mnemonics
+            button.clicked.connect(lambda _checked=False, value=option: self._answer(FILL, value))
+            self.option_buttons.append(button)
+            if stacked:
+                row.addWidget(button, 0, Qt.AlignmentFlag.AlignLeft)
+            else:
+                row.addWidget(button)
+        if not stacked:
+            row.addStretch(1)
+        self.body.addLayout(row)
+
+    def _buttons(self, *specs: tuple[str, object, bool]) -> None:
+        buttons = []
+        for text, slot, default in specs:
+            button = _button(text, default=default)
+            button.clicked.connect(slot)
+            buttons.append(button)
+            if text in ("Fill", "Continue", "Tick it"):
+                self.fill_button = button
+        self._add_buttons(*buttons)
+
+    def _text(self) -> str:
+        if isinstance(self.text_edit, QPlainTextEdit):
+            return self.text_edit.toPlainText()
+        if self.text_edit is not None:
+            return self.text_edit.text()
+        return self.choice_box.currentText() if self.choice_box is not None else ""
+
+    def _fill_text(self) -> None:
+        self._answer(FILL, self._text())
+
+    def _fill_checks(self) -> None:
+        pairs = zip(self.question.options, self.option_checks, strict=True)
+        self._answer(FILL, [option for option, check in pairs if check.isChecked()])
+
+    def _tick_buttons(self, *, default: bool) -> None:
+        self._buttons(("Tick it", lambda: self._answer(FILL, "Yes"), default), ("Leave it", lambda: self._answer(LEAVE), False))
+
+    def _use_posting(self) -> None:
+        if self.posting_edit is not None and self.posting_edit.toPlainText().strip():
+            self._answer(POSTING, self.posting_edit.toPlainText())
+
+    def _answer(self, action: str, value: str | list[str] = "") -> None:
+        if not self.is_open:
+            return
+        remember = self.remember_check.isChecked() and self.question.remember
+        busy = {
+            FILL: "Filling it in…", LEAVE: "Leaving it as it is…", CONTINUE: "Reading what you set…",
+            ANOTHER: "Writing another version…", POSTING: "Writing it from the job description…",
+        }
+        self.busy(busy.get(action, "One moment…"))
+        self.answered.emit(Answer(self.question.number, action, value, remember))
+
+    def _inputs(self) -> list[QWidget]:
+        widgets: list[QWidget | None] = [self.choice_box, self.text_edit, self.posting_edit, self.posting_button,
+                                         self.remember_check, *self.option_buttons, *self.option_checks]
+        return [widget for widget in widgets if widget is not None]
+
+    def busy(self, text: str) -> None:
+        super().busy(text)
+        for widget in self._inputs():
+            widget.setEnabled(False)
+
+    def resolve(self, text: str) -> None:
+        super().resolve(text)
+        for widget in self._inputs():
+            widget.setEnabled(False)
+
+
+class LiveCard(_Card):
+    """Autofill filling in an application live, in ``where`` (on ``page``): which field it's on, the question it asks
+    meanwhile (:meth:`ask`), and ``stop_clicked()``."""
+
+    stop_clicked = Signal()
+
+    def __init__(self, where: str, page: str, note: str = "", parent: QWidget | None = None) -> None:
+        super().__init__("apply", "Filling in the application", parent)
+        self.where = _label("Dim")
+        self.where.setText(f"{where[:1].upper()}{where[1:]}: {page}")
+        self.body.addWidget(self.where)
+        self.progress = _label()
+        self.progress.setText("Starting…")
+        self.body.addWidget(self.progress)
+        self.legend = _label("Faint")
+        self.legend.setText(LEGEND + (f" {note}" if note else ""))
+        self.body.addWidget(self.legend)
+        self.question: QuestionCard | None = None
+        self.stop_button = _button("Stop")
+        self.stop_button.setToolTip(plain_tooltip("Stop before the next field. What's filled in stays."))
+        self.stop_button.clicked.connect(lambda: self.state != "closed" and self.stop_clicked.emit())
+        self._add_buttons(self.stop_button)
+
+    def set_progress(self, text: str) -> None:
+        """What Sidelight is on now (a question that's been answered goes)."""
+        self.progress.setText(text)
+        if self.question is not None and self.question.state != "open":
+            self._drop_question()
+
+    def ask(self, question: Question) -> QuestionCard:
+        """Show ``question`` (in place of the one before)."""
+        self._drop_question()
+        card = QuestionCard(question)
+        self.question = card
+        self.body.addWidget(card)
+        if self.state == "busy":
+            card.busy(self.status.text())
+        return card
+
+    def _drop_question(self) -> None:
+        if self.question is not None:
+            self.question.setParent(None)
+            self.question.deleteLater()
+            self.question = None
+
+    def busy(self, text: str) -> None:
+        super().busy(text)
+        if self.question is not None and self.question.state == "open":
+            self.question.busy(text)
+
+    def finish(self, title: str, text: str) -> None:
+        """Done (or stopped): ``title`` says so, ``text`` how it went."""
+        self._drop_question()
+        self.title.setText(title)
+        self.progress.hide()
+        self.resolve(text)
 
 
 class _Row(QWidget):

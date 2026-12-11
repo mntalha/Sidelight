@@ -162,6 +162,172 @@ STATE = """JSON.stringify({
   submitted: window.submitted, submitClicks: window.submitClicks, url: location.href})"""
 DRAFT_TEXT = "I want to build reliable AI systems, and Example Labs ships research code."
 
+# A page of an application shaped like Workday's: dropdowns that are buttons opening a list appended to the page (the
+# country's has 200 choices and draws only those in view), a search box that looks choices up only once Enter is
+# pressed and shows the choice as a pill, a field that appears once a country is chosen, a question about the job, an
+# SSN box, a box to agree to, and Save and Continue. Its posting is served apart, as Workday's posting data.
+WORKDAY = r"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Research Engineer - Acme Careers</title>
+<style>
+ body { font-family: sans-serif; max-width: 720px; margin: 20px auto; }
+ .field { margin: 14px 0; } label { display: block; font-weight: 600; margin-bottom: 4px; }
+ input[type=text], textarea { width: 100%; padding: 6px; box-sizing: border-box; }
+ button.dropdown { display: block; width: 100%; text-align: left; padding: 6px; background: #fff; border: 1px solid #999; }
+ .popup { position: absolute; background: #fff; border: 1px solid #999; max-height: 240px; overflow-y: auto; z-index: 10; }
+ .popup ul { margin: 0; padding: 0; list-style: none; position: relative; }
+ .popup li { position: absolute; left: 0; right: 0; height: 30px; line-height: 30px; padding: 0 6px; }
+ .prompt { position: absolute; background: #fff; border: 1px solid #999; z-index: 10; }
+ .prompt div { padding: 6px; }
+ [data-automation-id=multiSelectContainer] { border: 1px solid #999; padding: 4px; }
+ [data-automation-id=selectedItem] { display: inline-block; background: #e8eefc; padding: 2px 6px; margin: 2px; }
+</style></head><body>
+<h2>My Information</h2>
+<div data-automation-id="formField-source" class="field">
+ <label for="source">How Did You Hear About Us?<abbr title="required">*</abbr></label>
+ <div data-automation-id="multiSelectContainer"><div data-automation-id="selectedItemList"></div>
+  <input type="text" id="source" data-automation-id="searchBox" placeholder="Search" autocomplete="off"></div></div>
+<div data-automation-id="formField-countryDropdown" class="field">
+ <label for="country">Country<abbr title="required">*</abbr></label>
+ <button type="button" class="dropdown" id="country" aria-haspopup="listbox" aria-expanded="false"
+  aria-label="Country Select One Required">Select One</button></div>
+<div id="region-slot"></div>
+<div data-automation-id="formField-firstName" class="field">
+ <label for="first">Given Name(s)<abbr title="required">*</abbr></label><input type="text" id="first" aria-required="true"></div>
+<div data-automation-id="formField-lastName" class="field">
+ <label for="last">Family Name(s)<abbr title="required">*</abbr></label><input type="text" id="last" aria-required="true"></div>
+<div data-automation-id="formField-addressLine1" class="field">
+ <label for="address1">Address Line 1<abbr title="required">*</abbr></label><input type="text" id="address1"></div>
+<div data-automation-id="formField-addressLine2" class="field">
+ <label for="address2">Address Line 2</label><input type="text" id="address2"></div>
+<div data-automation-id="formField-city" class="field">
+ <label for="city">City<abbr title="required">*</abbr></label><input type="text" id="city"></div>
+<div data-automation-id="formField-email" class="field">
+ <label for="email">Email Address<abbr title="required">*</abbr></label><input type="text" id="email"></div>
+<div data-automation-id="formField-phoneType" class="field">
+ <label for="phone-type">Phone Device Type<abbr title="required">*</abbr></label>
+ <button type="button" class="dropdown" id="phone-type" aria-haspopup="listbox" aria-expanded="false"
+  aria-label="Phone Device Type Select One Required">Select One</button></div>
+<div class="field"><label for="start">When can you start?</label><input type="text" id="start"></div>
+<div class="field"><label for="why">Why do you want to work at Acme?<abbr title="required">*</abbr></label>
+ <textarea id="why" rows="4"></textarea></div>
+<div class="field"><label for="ssn">Social Security Number</label><input type="text" id="ssn"></div>
+<div class="field"><label><input type="checkbox" id="terms"> I agree to the terms and conditions</label></div>
+<div data-automation-id="pageFooter"><button type="button" id="next"
+ data-automation-id="bottom-navigation-next-button">Save and Continue</button></div>
+<script>
+(function () {
+  window.nextClicks = 0;
+  document.getElementById('next').addEventListener('click', function () { window.nextClicks += 1; });
+  const COUNTRIES = [];
+  for (let i = 0; i < 200; i++) COUNTRIES.push('Testland ' + String(i).padStart(3, '0'));
+  COUNTRIES[20] = 'Canada Goose Island';  // has the words, isn't the choice
+  COUNTRIES[150] = 'Canada';
+  let open = null;
+  function close() {
+    if (!open) return;
+    open.popup.remove(); open.button.setAttribute('aria-expanded', 'false'); open = null;
+  }
+  document.addEventListener('mousedown', function (e) {
+    if (open && !open.popup.contains(e.target) && e.target !== open.button) close();
+  }, true);
+  function below(element, popup) {
+    const rect = element.getBoundingClientRect();
+    popup.style.left = (rect.left + window.scrollX) + 'px';
+    popup.style.top = (rect.bottom + window.scrollY) + 'px';
+    popup.style.width = rect.width + 'px';
+  }
+  function dropdown(button, options, chosen, onlyInView) {
+    button.addEventListener('click', function () {
+      if (open && open.button === button) { close(); return; }
+      close();
+      const popup = document.createElement('div');
+      popup.className = 'popup';
+      popup.setAttribute('data-automation-id', 'activeListContainer');
+      const list = document.createElement('ul');
+      list.setAttribute('role', 'listbox');
+      list.style.height = (options.length * 30) + 'px';
+      popup.appendChild(list);
+      function draw() {  // a list that draws only the choices in view, as long lists do
+        const first = onlyInView ? Math.max(0, Math.floor(popup.scrollTop / 30) - 2) : 0;
+        const last = onlyInView ? Math.min(options.length, first + 12) : options.length;
+        list.innerHTML = '';
+        for (let i = first; i < last; i++) {
+          const item = document.createElement('li');
+          item.setAttribute('role', 'option');
+          item.textContent = options[i];
+          item.style.top = (i * 30) + 'px';
+          item.addEventListener('click', function () { button.textContent = options[i]; close(); chosen(options[i]); });
+          list.appendChild(item);
+        }
+      }
+      popup.addEventListener('scroll', draw);
+      below(button, popup);
+      document.body.appendChild(popup);
+      draw();
+      button.setAttribute('aria-expanded', 'true');
+      open = {popup, button};
+    });
+    button.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
+  }
+  dropdown(document.getElementById('country'), COUNTRIES, function (country) {
+    const slot = document.getElementById('region-slot');
+    slot.innerHTML = '';
+    if (country !== 'Canada') return;
+    slot.innerHTML = '<div data-automation-id="formField-region" class="field"><label for="region">State/Province' +
+      '<abbr title="required">*</abbr></label><button type="button" class="dropdown" id="region" aria-haspopup="listbox"' +
+      ' aria-expanded="false" aria-label="State/Province Select One Required">Select One</button></div>';
+    dropdown(document.getElementById('region'), ['Alberta', 'British Columbia', 'Ontario', 'Quebec'], function () {}, false);
+  }, true);
+  dropdown(document.getElementById('phone-type'), ['Mobile', 'Landline', 'Work'], function () {}, false);
+
+  const source = document.getElementById('source');
+  const pills = document.querySelector('[data-automation-id=selectedItemList]');
+  let prompt = null;
+  source.addEventListener('keydown', function (e) {  // it looks choices up only once Enter is pressed
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const typed = source.value.trim().toLowerCase();
+    setTimeout(function () {
+      if (prompt) prompt.remove();
+      prompt = document.createElement('div');
+      prompt.className = 'prompt';
+      for (const text of ['LinkedIn', 'LinkedIn Learning', 'Indeed', 'Company Website', 'Employee Referral']) {
+        if (!text.toLowerCase().includes(typed)) continue;
+        const option = document.createElement('div');
+        option.setAttribute('data-automation-id', 'promptOption');
+        option.textContent = text;
+        option.addEventListener('click', function () {
+          pills.innerHTML = '<div data-automation-id="selectedItem"><p>' + text + '</p><button type="button"' +
+            ' data-automation-id="DELETE_charm" aria-label="Remove ' + text + '"></button></div>';
+          source.value = '';
+          prompt.remove();
+          prompt = null;
+        });
+        prompt.appendChild(option);
+      }
+      below(source, prompt);
+      document.body.appendChild(prompt);
+    }, 300);
+  });
+})();
+</script></body></html>
+"""
+WORKDAY_PATH = "/External/job/Remote/Research-Engineer_R1/apply/applyManually/"
+POSTING_DATA = {
+    "jobPostingInfo": {
+        "title": "Research Engineer", "location": "Remote",
+        "jobDescription": "<p>About the role</p><p>You will build research tools that scientists rely on.</p>"
+                          "<ul><li>Responsibilities: design experiments, ship code</li><li>Qualifications: Python</li></ul>",
+    },
+    "hiringOrganization": {"name": "Acme"},
+}
+WORKDAY_STATE = """JSON.stringify({
+  source: [...document.querySelectorAll('[data-automation-id=selectedItem]')].map((p) => p.textContent.trim()),
+  country: country.textContent, region: document.getElementById('region') ? region.textContent : '',
+  first: first.value, last: last.value, address1: address1.value, address2: address2.value, city: city.value,
+  email: email.value, phone: document.getElementById('phone-type').textContent, start: start.value, why: why.value,
+  ssn: ssn.value, terms: terms.checked, nextClicks: window.nextClicks, url: location.href})"""
+
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *_args):
@@ -189,6 +355,12 @@ def site(tmp_path_factory):
     folder = tmp_path_factory.mktemp("site")
     (folder / "apply.html").write_text(FORM, encoding="utf-8")
     (folder / "second.html").write_text(SECOND, encoding="utf-8")
+    page = folder / WORKDAY_PATH.strip("/")
+    page.mkdir(parents=True)
+    (page / "index.html").write_text(WORKDAY, encoding="utf-8")
+    data = folder / "wday" / "cxs" / "acme" / "External" / "job" / "Remote"
+    data.mkdir(parents=True)
+    (data / "Research-Engineer_R1").write_text(json.dumps(POSTING_DATA), encoding="utf-8")
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(folder)))
     port = server.server_address[1]
     # A company's career page on another site (localhost) with the form embedded from 127.0.0.1: Chrome runs that
@@ -367,6 +539,92 @@ def test_a_form_embedded_from_another_site_is_read_and_filled_in(qtbot, chrome, 
     assert (state["first"], state["resume"], state["gender"], state["submitted"]) == ("Ada", "ada-cv.pdf", "Decline to self-identify", 0)
 
 
+def workday_applicant(tmp_path, make_pdf) -> Profile:
+    applicant = profile(tmp_path)
+    cv = tmp_path / "ada-cv.pdf"
+    cv.write_bytes(make_pdf("Ada Lovelace - wrote the first published program, for the Analytical Engine"))
+    applicant.documents.cv_path = str(cv)
+    applicant.address_line1, applicant.address_line2 = "12 St James's Square", "Flat 3"
+    applicant.city, applicant.region, applicant.country = "Toronto", "Ontario", "Canada"
+    return applicant
+
+
+def fill_workday(qtbot, assistant: ApplyAssistant, tab: Tab, applicant: Profile, model: ChatProvider):
+    """Autofill the Workday-shaped page live, answering Sidelight's questions as the user would (and clicking Save and
+    Continue while it waits, which the page mustn't take)."""
+    from sidelight.apply.live import FILL, Answer
+
+    with qtbot.waitSignal(assistant.proposed, timeout=120000) as proposed:
+        assert assistant.start(applicant, provider_factory=lambda: model, model="fake", model_label="Fake")
+    review = proposed.args[0]
+    replies = {
+        "How Did You Hear About Us?": "LinkedIn", "Phone Device Type": "Mobile", "When can you start?": "In two weeks",
+        "I agree to the terms and conditions": "Yes",
+    }
+    asked, learned = [], []
+
+    def answer(question):
+        asked.append(question)
+        if len(asked) == 1:
+            tab.run("document.getElementById('next').click()")
+        value = question.suggestion if question.mode == "suggest" else replies[question.label]
+        assistant.answer(Answer(question.number, FILL, value, True))
+
+    assistant.asked.connect(answer)
+    assistant.learned.connect(learned.append)
+    try:
+        with qtbot.waitSignal(assistant.filled, timeout=180000) as filled:
+            assert assistant.fill_live(review, applicant)
+    finally:
+        assistant.asked.disconnect(answer)
+        assistant.learned.disconnect(learned.append)
+    return review, filled.args[0], asked, learned
+
+
+def check_workday(review, report, asked, learned, model, state, url):
+    kinds = {f.label: (f.kind, f.typeable, len(f.options)) for f in review.form.fields}
+    assert kinds["Country"] == ("combobox", False, 200)  # all 200 choices, though the list draws only those in view
+    assert kinds["Phone Device Type"] == ("combobox", False, 3) and kinds["How Did You Hear About Us?"] == ("combobox", True, 0)
+    assert review.form.paged and review.form.posting_from == "the Workday posting"
+    request = model.requests[0][-1].text
+    assert "You will build research tools that scientists rely on." in request  # the posting, from Workday's data
+    assert "wrote the first published program" in request  # and the CV
+    assert [(q.label, q.mode) for q in asked] == [
+        ("How Did You Hear About Us?", "ask"), ("Phone Device Type", "ask"), ("When can you start?", "ask"),
+        ("Why do you want to work at Acme?", "suggest"), ("I agree to the terms and conditions", "consent"),
+    ]  # never the SSN
+    assert asked[1].options == ["Mobile", "Landline", "Work"] and asked[3].suggestion == DRAFT_TEXT
+    assert asked[3].basis == "From the Workday posting and your CV."
+    assert state == {
+        "source": ["LinkedIn"], "country": "Canada", "region": "Ontario", "first": "Ada", "last": "Lovelace",
+        "address1": "12 St James's Square", "address2": "Flat 3", "city": "Toronto", "email": "ada@example.com",
+        "phone": "Mobile", "start": "In two weeks", "why": DRAFT_TEXT, "ssn": "", "terms": True, "nextClicks": 0,
+        "url": url,
+    }
+    assert [(a.question, a.answer, a.kind) for a in learned] == [
+        ("How Did You Hear About Us?", "LinkedIn", "combobox"), ("Phone Device Type", "Mobile", "combobox"),
+        ("When can you start?", "In two weeks", "text"),
+    ]  # never the answer about the job, nor the box to agree to
+    assert not report.having("failed") and [r.label for r in report.results if r.private] == ["Social Security Number"]
+    assert "State/Province" in {r.label for r in report.having("filled")}  # it appeared once the country was chosen
+
+
+def test_live_autofill_fills_a_workday_style_application_one_field_at_a_time(
+    qtbot, chrome, assistant, site, tmp_path, monkeypatch, make_pdf
+):
+    from sidelight.apply import posting
+
+    monkeypatch.setattr("sidelight.apply.live.PACE_S", 0)
+    monkeypatch.setattr(posting, "_cache", {})
+    url = site.replace("127.0.0.1", "acme.wd5.myworkdayjobs.localhost") + WORKDAY_PATH
+    tab = Tab(chrome)
+    tab.go(url)
+    model = DraftsWhy()
+    review, report, asked, learned = fill_workday(qtbot, assistant, tab, workday_applicant(tmp_path, make_pdf), model)
+    check_workday(review, report, asked, learned, model, json.loads(tab.run(WORKDAY_STATE)), url)
+    assert tab.run("document.querySelectorAll('[style*=outline]').length") >= 10  # what Sidelight filled is outlined
+
+
 def test_a_cv_the_browser_wont_take_from_disk_goes_in_as_its_bytes(qtbot, chrome, assistant, site, tmp_path, monkeypatch):
     from sidelight.apply import fill_page
 
@@ -538,6 +796,23 @@ def test_a_form_embedded_from_another_site_is_filled_in_through_the_extension(
         session = cdp.send("Target.attachToTarget", {"targetId": frame["targetId"], "flatten": True})["sessionId"]
         state = json.loads(cdp.send("Runtime.evaluate", {"expression": STATE, "returnByValue": True}, session=session)["result"]["value"])
     assert (state["first"], state["resume"], state["gender"], state["submitted"]) == ("Ada", "ada-cv.pdf", "Decline to self-identify", 0)
+
+
+def test_live_autofill_fills_a_workday_style_application_through_the_extension(
+    qtbot, own_browser, own_assistant, site, tmp_path, monkeypatch, make_pdf
+):
+    from sidelight.apply import posting
+
+    monkeypatch.setattr("sidelight.apply.live.PACE_S", 0)
+    monkeypatch.setattr(posting, "_cache", {})
+    url = site.replace("127.0.0.1", "acme.wd5.myworkdayjobs.localhost") + WORKDAY_PATH
+    tab = Tab(own_browser)
+    tab.go(url)
+    model = DraftsWhy()
+    review, report, asked, learned = fill_workday(qtbot, own_assistant, tab, workday_applicant(tmp_path, make_pdf), model)
+    assert review.where == f"your {own_browser.bridge.best().browser} tab"
+    check_workday(review, report, asked, learned, model, json.loads(tab.run(WORKDAY_STATE)), url)
+    assert let_go(own_browser)
 
 
 def in_extension(browser: OwnBrowser, expression: str):

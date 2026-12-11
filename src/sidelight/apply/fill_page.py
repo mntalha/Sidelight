@@ -1,13 +1,16 @@
 """Filling an application page with the proposals the user approved, in the user's tab (through Sidelight's
-extension) or the application browser.
+extension) or the application browser (:func:`fill_form`, all at once; :mod:`sidelight.apply.live` fills one field
+at a time with the same :class:`_Filler`).
 
 Text boxes get their value through the native setter with input and change events (what React-style pages
 notice), native selects the option, radio buttons and checkboxes a click when their state must change, pickers
-(ARIA comboboxes) the option's text typed in and the matching option picked, and file inputs the CV
-(``DOM.setFileInputFiles``; when the browser won't hand the page a file from disk, as it may through Sidelight's
-extension, its bytes go in through a ``DataTransfer``). Every field is read back to check it took; what Sidelight filled is outlined on the
-page, and it scrolls to the first required field left for the user. It never submits, never clicks a button and
-never navigates: while it fills, a guard on the page cancels submitting and clicks on submit-like buttons.
+(ARIA comboboxes, dropdown buttons, search boxes) the option's text typed in (and Enter, for a search box that looks
+choices up only then) and the matching option picked (a long list is scrolled through to it), and file inputs the
+CV (``DOM.setFileInputFiles``; when the browser won't hand the page a file from disk, as it may through Sidelight's
+extension, its bytes go in through a ``DataTransfer``). Every field is read back to check it took; what Sidelight
+filled is outlined on the page, and it scrolls to the first required field left for the user. It never submits,
+never clicks a button other than a dropdown's and never navigates: while it fills, a guard on the page cancels
+submitting and clicks on submit-like buttons.
 """
 
 from __future__ import annotations
@@ -32,21 +35,27 @@ log = logging.getLogger(__name__)
 GUARD_MS = 45000  # the guard switches itself off after this long, should Sidelight not get to it
 OPTION_WAIT_S = 4.0  # how long a picker may take to show the option typed into it
 OPTION_POLL_S = 0.15
+SEARCH_AFTER_S = 1.0  # a picker that shows no choices this long after typing gets an Enter (Workday's search)
+SCAN_AFTER_S = 0.4  # a long list of choices is scrolled through once they've had this long to come
+SCAN_TIMEOUT_S = 40.0
 FILE_SETTLE_S = 0.4
 FILE_CHUNK = 384 * 1024  # bytes per call when a file goes in as its bytes: well under the 1 MB a browser takes at once
 MAX_FILE_BYTES = 20 * 1024 * 1024
 FILLED, DRAFTED, ATTACHED, UNCHANGED, FAILED, NEEDED = "filled", "drafted", "attached", "unchanged", "failed", "needed"
-DONE = frozenset({FILLED, DRAFTED, ATTACHED, UNCHANGED})
+ANSWERED, SKIPPED = "answered", "skipped"  # filling in live: the user's own answer went in; the user left it
+DONE = frozenset({FILLED, DRAFTED, ATTACHED, UNCHANGED, ANSWERED})
 
 
 @dataclass
 class FieldResult:
     field_id: str
     label: str
-    status: str  # filled | drafted | attached | unchanged | failed | needed (left for the user)
+    status: str  # filled | drafted | attached | unchanged | answered | failed | skipped | needed (left for the user)
     value: str | list[str] = ""  # what Sidelight put in
     detail: str = ""
     required: bool = False
+    private: bool = False  # Sidelight never fills it in (a password, an identity or bank number, …): the user does
+    remembered: bool = False  # the user's answer is kept for next time
 
 
 @dataclass
@@ -55,6 +64,10 @@ class FillReport:
     title: str
     results: list[FieldResult] = field(default_factory=list)
     navigated: bool = False  # the page went somewhere else meanwhile (Sidelight never navigates)
+    live: bool = False  # filled in one field at a time, asking the user as it went
+    stopped: bool = False  # the user stopped it
+    paged: bool = False  # the form goes on over more pages
+    problem: str = ""  # why it ended early (the page was closed, the browser let go of it)
 
     def having(self, *statuses: str) -> list[FieldResult]:
         return [r for r in self.results if r.status in statuses]
@@ -102,14 +115,27 @@ class _Filler:
         start = self.page.call(frame, "comboStart", f.id) or {}
         if not start.get("ok"):
             return False, start.get("why", "it isn't on the page anymore")
-        if start.get("typeable"):
+        typeable = bool(start.get("typeable"))
+        if typeable:
             self.page.insert_text(value)  # as typed: the picker shows the options that match
-        deadline = time.monotonic() + OPTION_WAIT_S
+        begun = time.monotonic()
+        deadline = begun + OPTION_WAIT_S
+        searched = scanned = False
         found: dict = {}
         while time.monotonic() < deadline and not (self.cancel is not None and self.cancel.is_set()):
             found = self.page.call(frame, "comboFind", f.id, value) or {}
             if found.get("found"):
                 break
+            waited = time.monotonic() - begun
+            if typeable and not searched and not found.get("options") and waited >= SEARCH_AFTER_S:
+                searched = True  # a picker that looks choices up only once Enter is pressed
+                self.page.call(frame, "comboSearch", f.id)
+                deadline = time.monotonic() + OPTION_WAIT_S
+            elif found.get("more") and not scanned and waited >= SCAN_AFTER_S:
+                scanned = True  # a long list: the choice may be further down it
+                found = self.page.call(frame, "comboScan", f.id, value, timeout=SCAN_TIMEOUT_S) or {}
+                if found.get("found"):
+                    break
             time.sleep(OPTION_POLL_S)
         if not found.get("found"):
             self.page.call(frame, "comboDone", f.id, True)

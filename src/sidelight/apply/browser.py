@@ -36,6 +36,7 @@ from sidelight.apply.bridge import ExtensionCDP, ExtensionLink
 from sidelight.apply.cdp import CDP, CDPError
 from sidelight.apply.form import Form, FormField
 from sidelight.apply.page_js import LIBRARY
+from sidelight.apply.posting import FETCH_TIMEOUT_S, find_posting
 from sidelight.config import app_home
 from sidelight.redact import redact
 
@@ -456,7 +457,8 @@ class ApplicationBrowser:
     def read_form(
         self, *, read_options: bool = True, cancel: threading.Event | None = None, progress: Progress | None = None
     ) -> Form:
-        """The fields of the application in the tab the user is looking at, with the page's text (secrets hidden)."""
+        """The fields of the application in the tab the user is looking at, with the page's text (secrets hidden);
+        ``read_options``: the choices of every picker too, and the job posting the application is for."""
         cdp, recent = self._session()
         with cdp:
             tab = choose_tab(cdp, recent, self.no_page)
@@ -467,6 +469,7 @@ class ApplicationBrowser:
             texts: list[str] = []
             url, title = str(tab.get("url", "")), str(tab.get("title", ""))
             next_id = 1
+            paged = False
             for index, frame in enumerate(page.frames):
                 if cancel is not None and cancel.is_set():
                     raise Cancelled("Stopped.")
@@ -480,14 +483,38 @@ class ApplicationBrowser:
                 next_id = data.get("next", next_id) if isinstance(data.get("next"), int) else next_id
                 found = [f for f in (FormField.from_page(item) for item in data.get("fields") or []) if f is not None]
                 fields += found
+                paged = paged or (data.get("paged") is True and (index == 0 or bool(found)))
                 if index == 0:
                     url, title = str(data.get("url") or url), str(data.get("title") or title)
                 text = str(data.get("text") or "")
                 if text and (index == 0 or found):
                     texts.append(text)
-        page_text = redact("\n\n".join(texts))[:PAGE_TEXT_CHARS]
+            page_text = redact("\n\n".join(texts))[:PAGE_TEXT_CHARS]
+            posting = source = ""
+            if read_options and fields and not (cancel is not None and cancel.is_set()):
+                if progress is not None:
+                    progress("Looking for the job description…")
+                posting, source = self._posting(page, url, page_text)
         log.info("Read an application form: %d field(s) on %s", len(fields), urlparse(url).netloc or "a page")
-        return Form(url, title[:300], page_text, fields, tab["targetId"])
+        return Form(url, title[:300], page_text, fields, tab["targetId"], paged, posting, source)
+
+    @staticmethod
+    def _posting(page: PageSession, url: str, page_text: str) -> tuple[str, str]:
+        """The job posting the application is for, fetched by the page itself (see :mod:`sidelight.apply.posting`)."""
+        top = page.frames[0]
+
+        def fetch(address: str, as_json: bool) -> str:
+            try:
+                result = page.call(top, "fetchText", address, as_json, timeout=FETCH_TIMEOUT_S) or {}
+            except CDPError:
+                return ""
+            return str(result.get("body") or "") if result.get("ok") else ""
+
+        try:
+            links = [str(link) for link in page.call(top, "postingLinks") or []]
+        except CDPError:
+            links = []
+        return find_posting(fetch, url, page_text, links)
 
     def open_page(self, form: Form, cdp: CDP) -> PageSession:
         """The tab ``form`` was read from, as long as it still shows that page."""
@@ -521,6 +548,15 @@ class ApplicationBrowser:
         with self.connect() as cdp:
             page = self.open_page(form, cdp)
             return fill_form(page, form, proposals, cancel=cancel, progress=progress)
+
+    def fill_live(self, form: Form, proposals: list, **options: Any):
+        """Fill ``proposals`` into the page ``form`` was read from one field at a time, in front of the user, asking
+        them as it goes (``options``: see :class:`sidelight.apply.live.LiveFill`), all through one connection."""
+        from sidelight.apply.live import LiveFill
+
+        with self.connect() as cdp:
+            page = self.open_page(form, cdp)
+            return LiveFill(page, form, proposals, **options).run()
 
 
 class ExtensionBrowser(ApplicationBrowser):

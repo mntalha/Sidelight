@@ -92,6 +92,9 @@ class Form:
     text: str  # the page's text (secrets hidden), for drafting answers
     fields: list[FormField] = field(default_factory=list)
     target_id: str = ""  # the browser tab it's in
+    paged: bool = False  # it goes on over more pages (it has a Next or Continue button)
+    posting: str = ""  # the job posting it's for (secrets hidden), when Sidelight found it
+    posting_from: str = ""  # where: "the job page", "the Workday posting", … (see sidelight.apply.posting)
 
     @property
     def domain(self) -> str:

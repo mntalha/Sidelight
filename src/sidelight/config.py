@@ -272,6 +272,15 @@ class CommandSettings:
     timeout_s: int = 300  # a command still running after this long is stopped
 
 
+@dataclass
+class AutofillSettings:
+    """Applying for jobs (Autofill)."""
+
+    # Fill in one field at a time in front of the user, asking them when Sidelight doesn't know an answer; off:
+    # show every value first, and fill them all in at once when the user clicks Fill.
+    live: bool = True
+
+
 MAX_KEEP_DAYS = 3650
 
 
@@ -348,6 +357,7 @@ class Settings:
     agent: AgentSettings = field(default_factory=AgentSettings)
     commands: CommandSettings = field(default_factory=CommandSettings)
     history: HistorySettings = field(default_factory=HistorySettings)
+    autofill: AutofillSettings = field(default_factory=AutofillSettings)
     environments: list[Environment] = field(default_factory=list)
     environment: str = ""  # the environment in use for the chat, Fill, Do it and commands ("" = none)
     permissions_asked: bool = False  # a Mac: Settings opened at Permissions by itself once (a start that lacked some)

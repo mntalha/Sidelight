@@ -114,6 +114,8 @@ class Profile:
     preferred_name: str = ""
     email: str = ""
     phone: str = ""
+    address_line1: str = ""  # street and number
+    address_line2: str = ""  # apartment, suite, unit
     city: str = ""
     region: str = ""  # state or province
     country: str = ""
@@ -245,6 +247,7 @@ def facts(profile: Profile) -> str:
     add("Name", name)
     add("Email", p.email)
     add("Phone", p.phone)
+    add("Address", ", ".join(part.strip() for part in (p.address_line1, p.address_line2) if part.strip()))
     add("City", p.city)
     add("State / province", p.region)
     add("Country", p.country)

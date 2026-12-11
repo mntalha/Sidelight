@@ -16,6 +16,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractButton,
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
     QFileDialog,
     QFormLayout,
@@ -189,13 +190,14 @@ class _Table(QWidget):
 
 class ProfileEditor(QWidget):
     """``browser_requested()``: Open application browser was clicked. ``extension_setup_requested()``: Use Autofill
-    in my own browser (or Set it up again); ``extension_remove_requested()``: Remove it."""
+    in my own browser (or Set it up again); ``extension_remove_requested()``: Remove it. ``live_check``: Autofill
+    fills in one field at a time (``live``), or shows every value first."""
 
     browser_requested = Signal()
     extension_setup_requested = Signal()
     extension_remove_requested = Signal()
 
-    def __init__(self, profile: Profile, parent: QWidget | None = None) -> None:
+    def __init__(self, profile: Profile, parent: QWidget | None = None, *, live: bool = True) -> None:
         super().__init__(parent)
         self._profile = copy.deepcopy(profile)
         p = self._profile
@@ -212,13 +214,20 @@ class ProfileEditor(QWidget):
 
         intro = QLabel(
             "Autofill fills job applications in from what you save here: on an application in your browser (see "
-            "Autofill in your browser, below) or in the application browser, click Autofill (next to Do it), check "
-            "what Sidelight proposes, then click Fill. It attaches your CV and never submits. Kept on this computer "
-            "only, in " + str(profile_path()) + "."
+            "Autofill in your browser, below) or in the application browser, click Autofill (next to Do it). It "
+            "attaches your CV and never submits. Kept on this computer only, in " + str(profile_path()) + "."
         )
         intro.setWordWrap(True)
         intro.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(intro)
+        self.live_check = QCheckBox("Fill live, one field at a time, and ask me when Sidelight doesn't know")
+        self.live_check.setChecked(live)
+        layout.addWidget(self.live_check)
+        layout.addWidget(_note(
+            "You watch Sidelight fill in the page field by field, and answer its questions in the panel; it can "
+            "remember your answers for next time. Off: Sidelight shows every value first, and fills them all in when "
+            "you click Fill."
+        ))
 
         def form(title: str) -> QFormLayout:
             layout.addWidget(_title(title))
@@ -241,6 +250,8 @@ class ProfileEditor(QWidget):
         line(about, "preferred_name", "Preferred name", "if you go by another name")
         line(about, "email", "Email")
         line(about, "phone", "Phone", "+1 415 555 0100")
+        line(about, "address_line1", "Address line 1", "street and number")
+        line(about, "address_line2", "Address line 2", "apartment, suite or unit (optional)")
         line(about, "city", "City")
         line(about, "region", "State / province")
         line(about, "country", "Country", "United States")
@@ -320,7 +331,7 @@ class ProfileEditor(QWidget):
         layout.addWidget(_title("About you, for drafted answers"))
         layout.addWidget(_note(
             "A few lines about yourself: highlights, what you're looking for. The model drafts answers such as "
-            "“Why do you want to work here?” from them, and you check every draft before it goes in."
+            "“Why do you want to work here?” from them, your CV and the job posting, and you check every draft."
         ))
         self.summary_edit = QPlainTextEdit(p.summary)
         self.summary_edit.setAccessibleName("About you, for drafted answers")
