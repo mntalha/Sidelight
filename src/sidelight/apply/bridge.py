@@ -45,6 +45,7 @@ STOPPED = (
     "Click Autofill to start again."
 )
 GONE = "Sidelight's extension went away: is the browser still open?"
+_order = itertools.count(1)  # when links connected and came to the front, in order (a Windows clock can tie)
 
 
 class ExtensionLink:
@@ -55,8 +56,8 @@ class ExtensionLink:
         self.version = ""  # the extension's
         self.ready = False  # the extension said hello
         self.closed = False
-        self.connected_at = time.monotonic()
-        self.focused_at = 0.0  # when one of its windows last came to the front
+        self.connected = next(_order)
+        self.focused = 0  # when one of its windows last came to the front (0: not yet)
         self._sock = sock
         self._send_lock = threading.Lock()
         self._lock = threading.Lock()
@@ -200,7 +201,7 @@ class BridgeServer:
     def best(self) -> ExtensionLink | None:
         """The extension of the browser the user was in last (the one connected last, when none said)."""
         links = self.links()
-        return max(links, key=lambda link: (link.focused_at, link.connected_at)) if links else None
+        return max(links, key=lambda link: (link.focused, link.connected)) if links else None
 
     def _notify(self, what: str) -> None:
         listener = self.listener
@@ -260,14 +261,14 @@ class BridgeServer:
             link.browser = str(message.get("browser") or "")[:40]
             link.version = str(message.get("version") or "")[:20]
             if message.get("focused"):
-                link.focused_at = time.monotonic()
+                link.focused = next(_order)
             link.ready = True
             log.info("Sidelight's extension %s connected from %s", link.version or "?", link.browser or "a browser")
             self._notify(CHANGED)
         elif kind == "focus":
-            link.focused_at = time.monotonic()
+            link.focused = next(_order)
         elif kind == "autofill" and link.ready:
-            link.focused_at = time.monotonic()
+            link.focused = next(_order)
             self._notify(AUTOFILL)
 
 
