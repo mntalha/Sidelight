@@ -17,6 +17,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from shiboken6 import isValid
 
 from sidelight import __version__
 from sidelight.platform import win32
@@ -155,10 +156,13 @@ class SingleInstance(QObject):
             answered: list[bool] = []
 
             def answer(connection=connection, answered=answered) -> None:
-                if answered:
+                if answered or not isValid(connection):  # gone with the server, as Sidelight closes
                     return
                 answered.append(True)
-                said = bytes(connection.readAll().data()).decode("ascii", "replace").strip().lower()
+                try:
+                    said = bytes(connection.readAll().data()).decode("ascii", "replace").strip().lower()
+                except RuntimeError:  # deleted meanwhile (Sidelight closing): nothing to answer
+                    return
                 message, reply = self._decide(said)
                 if reply and connection.state() == QLocalSocket.LocalSocketState.ConnectedState:
                     connection.write(f"{reply}\n".encode("ascii"))
