@@ -89,7 +89,7 @@ The repository is private: you need access to it, and git signs in to GitHub the
 Manager opens a sign-in window, or run `gh auth login` and then `gh auth setup-git`).
 
 ```powershell
-git clone https://github.com/mntalhakilic_microsoft/Sidelight.git
+git clone https://github.com/mntalha/Sidelight.git
 cd Sidelight
 python -m venv .venv                       # "Python was not found"? See the note below
 .venv\Scripts\python -m pip install -e .   # a few minutes: about 600 MB (Qt, the speech model's runtime)
@@ -179,7 +179,7 @@ back its permissions.
 (`brew install gh`, `gh auth login`):
 
 ```bash
-git clone https://github.com/mntalhakilic_microsoft/Sidelight.git
+git clone https://github.com/mntalha/Sidelight.git
 cd Sidelight
 python3 -m venv .venv
 .venv/bin/python -m pip install -e .   # a few minutes: Qt, the speech model's runtime, pyobjc
