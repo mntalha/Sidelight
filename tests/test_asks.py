@@ -106,7 +106,7 @@ def desktop(monkeypatch):
         WindowInfo(HWND, WINDOW, "Untitled - Notepad", "Notepad", PID),
         WindowInfo(OTHER, WINDOW, "Inbox - Mail", "Mail", PID + 1),
     ]
-    w = "sidelight.app.win32"
+    w = "sidelight.app.desktop"
     monkeypatch.setattr(f"{w}.top_level_windows", lambda exclude_pid=None, include_minimized=False: list(windows))
     monkeypatch.setattr(f"{w}.process_name", lambda pid: {PID: "notepad.exe", PID + 1: "outlook.exe"}.get(pid, ""))
     monkeypatch.setattr(f"{w}.window_pid", lambda hwnd: {HWND: PID, OTHER: PID + 1}.get(hwnd, os.getpid()))
@@ -201,6 +201,7 @@ def test_not_now_takes_nothing_and_a_new_message_retires_the_question(sidelight,
     assert not desktop["grabs"]
 
 
+@pytest.mark.accessibility
 def test_asked_to_do_a_task_sidelight_starts_it_once_the_user_allows_it(sidelight, qtbot, monkeypatch, desktop):
     chat(sidelight, qtbot, monkeypatch, "I'll do that for you.\n[[sidelight:do: Write hello in Notepad and save it]]")
     starts = []
@@ -218,6 +219,7 @@ def test_asked_to_do_a_task_sidelight_starts_it_once_the_user_allows_it(sideligh
     assert sidelight.panel.composer.agent_button.text() == "Stop task"
 
 
+@pytest.mark.accessibility
 def test_the_user_can_pick_another_window_for_the_task(sidelight, qtbot, monkeypatch, desktop):
     chat(sidelight, qtbot, monkeypatch, "On it. [[sidelight:do: Archive the newest email]]")
     starts = []
@@ -236,6 +238,7 @@ def test_the_user_can_pick_another_window_for_the_task(sidelight, qtbot, monkeyp
     assert starts == [("Archive the newest email", OTHER)] and not card.is_open
 
 
+@pytest.mark.accessibility
 def test_do_it_with_nothing_typed_offers_the_last_message_as_the_task(sidelight, qtbot, monkeypatch, desktop):
     chat(sidelight, qtbot, monkeypatch, "Here are the steps…")
     starts = []
@@ -249,6 +252,7 @@ def test_do_it_with_nothing_typed_offers_the_last_message_as_the_task(sidelight,
     assert starts == [("Fill in the expense form: lunch, $45, Oct 3", HWND)]
 
 
+@pytest.mark.accessibility
 def test_do_it_with_a_screenshot_puts_its_window_first(sidelight, make_capture):
     sidelight.panel.add_capture(make_capture("window", app="outlook.exe", window_title="Inbox - Mail", hwnd=OTHER))
     sidelight.panel.composer.input.setPlainText("Archive the newest email")
@@ -258,6 +262,7 @@ def test_do_it_with_a_screenshot_puts_its_window_first(sidelight, make_capture):
     assert "Task:" not in picker.footer.text()  # typed just now: no need to repeat it
 
 
+@pytest.mark.accessibility
 def test_a_typed_task_gets_the_chat_only_when_it_mentions_it(sidelight, qtbot, monkeypatch, desktop):
     chat(sidelight, qtbot, monkeypatch, "Noted.")
     with qtbot.waitSignal(sidelight.streamer.finished, timeout=10000):

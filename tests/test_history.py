@@ -15,6 +15,7 @@ from sidelight.capture.models import CommandOutput, KeptAttachment, ScreenCaptur
 from sidelight.chat.history import ChatHistory, ChatSummary, group_for, new_chat_id, title_for, when_text
 from sidelight.chat.session import ChatSession, Turn
 from sidelight.config import MemorySecretStore, Settings
+from sidelight.platform.hotkeys import shortcut_label
 from sidelight.redact import redactor
 from sidelight.ui.chat_view import EmptyState, KeptBadge
 from sidelight.ui.history_view import HistoryView, RecentRow
@@ -519,7 +520,7 @@ def test_the_clock_under_the_sidelight_logo_opens_the_chat_history(app_with_hist
     app = app_with_history()
     strip, header = app.panel.handle, app.panel.header
     button = strip.history
-    assert not button.isHidden() and button.accessibleName() == "Chat history" and "Ctrl+H" in button.toolTip()
+    assert not button.isHidden() and button.accessibleName() == "Chat history" and shortcut_label("Ctrl+H") in button.toolTip()
     assert 14 + 16 <= button.y() and button.y() + button.height() < strip.STATUS_Y - 3  # under the logo, above the dot
     app.panel.collapse()
     button.click()  # tucked away: it brings the panel out, on the chat history
@@ -527,7 +528,7 @@ def test_the_clock_under_the_sidelight_logo_opens_the_chat_history(app_with_hist
     app.panel.back_to_chat()
     buttons = [header.layout().itemAt(i).widget() for i in range(header.layout().count())]
     assert buttons.index(header.history) == buttons.index(header.new_chat) - 1
-    assert header.history.accessibleName() == "Chat history" and "Ctrl+H" in header.history.toolTip()
+    assert header.history.accessibleName() == "Chat history" and shortcut_label("Ctrl+H") in header.history.toolTip()
     header.history.click()
     assert app.panel.history_open
     strip.setFixedWidth(10)  # Settings → Panel can make the strip narrower than the button

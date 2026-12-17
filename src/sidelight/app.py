@@ -8,12 +8,13 @@ import getpass
 import logging
 import os
 import re
+import subprocess
 import sys
 from collections.abc import Callable
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QMimeData, QObject, QPoint, QRect, Qt, QTimer
+from PySide6.QtCore import QObject, QPoint, QRect, Qt, QThread, QTimer
 from PySide6.QtGui import QActionGroup, QCursor, QGuiApplication
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QSystemTrayIcon, QWidget
 from shiboken6 import isValid
@@ -21,18 +22,39 @@ from shiboken6 import isValid
 from sidelight import __version__, crash, privacy
 from sidelight.actions.agent import AgentRun, ComputerAgent, grab_area
 from sidelight.actions.commands import (
-    RUN_PROMPT,
     CommandResult,
     CommandRunner,
     CommandSpec,
     command_problem,
+    default_shell,
     risks,
+    run_prompt,
     shell_for,
     shell_name,
 )
 from sidelight.actions.fill import FieldFiller, FillResult, FillReview
 from sidelight.actions.locate import LocateResult, Locator
 from sidelight.actions.snippets import request_body
+from sidelight.apply.assistant import ApplyAssistant, Review
+from sidelight.apply.bridge import BridgeServer
+from sidelight.apply.browser import NO_PAGE, NOT_OPEN
+from sidelight.apply.extension import HostSetup, bundled_manifest
+from sidelight.apply.fill_page import (
+    ANSWERED,
+    ATTACHED,
+    DRAFTED,
+    FAILED,
+    FILLED,
+    NEEDED,
+    SKIPPED,
+    UNCHANGED,
+    FieldResult,
+    FillReport,
+)
+from sidelight.apply.learning import Learned, apply_learned, would_change
+from sidelight.apply.live import Question
+from sidelight.apply.mapping import can_remember
+from sidelight.apply.profile import load_profile, save_profile
 from sidelight.capture.field_pick import FieldPicker, PickTarget
 from sidelight.capture.models import CommandOutput, ScreenCapture, WebPage, is_browser
 from sidelight.capture.overlay import RegionSelector
@@ -43,7 +65,7 @@ from sidelight.chat.history import ChatHistory, ChatSummary, new_chat_id
 from sidelight.chat.session import ChatSession, Turn
 from sidelight.chat.streamer import ChatStreamer
 from sidelight.config import ProviderSettings, SecretStore, Settings, app_home, migrate_legacy_home
-from sidelight.environments import ENVIRONMENT_PROMPT, facts, secret_values, values
+from sidelight.environments import environment_prompt, facts, secret_values, values
 from sidelight.geometry import Rect
 from sidelight.llm.copilot import (
     CopilotModel,
@@ -55,21 +77,33 @@ from sidelight.llm.copilot import (
 )
 from sidelight.llm.registry import create_provider, is_ready
 from sidelight.llm.types import ProviderError
-from sidelight.platform import win32
+from sidelight.platform import BACKEND, DEFAULT_MIC, TASK_MANAGER, TRAY, capabilities, desktop
+from sidelight.platform.accessibility import TAB_SWITCH_WAIT_S, BrowserTab, PlaceTarget, create_service
 from sidelight.platform.apps import app_label
-from sidelight.platform.hotkeys import HotkeyManager
-from sidelight.platform.input import NO_HISTORY_DATA, NO_HISTORY_FORMAT, click_at
-from sidelight.platform.uia import TAB_SWITCH_WAIT_S, BrowserTab, PlaceTarget, UIAutomationService
+from sidelight.platform.hotkeys import HotkeyManager, shortcut_label
+from sidelight.platform.input import click_at, copy_text
 from sidelight.redact import HIDDEN_PROMPT, LogFilter, redact, redactor
-from sidelight.single_instance import BUSY, HANDING_OVER, HANDOVER, OTHER, QUIT, SingleInstance, send
+from sidelight.single_instance import (
+    BUSY,
+    HANDING_OVER,
+    HANDOVER,
+    OTHER,
+    PERMISSIONS,
+    QUIT,
+    SHOW,
+    SingleInstance,
+    send,
+    wait_until_gone,
+)
 from sidelight.ui.agent_overlay import AgentOverlay, TaskBox
+from sidelight.ui.apply_card import BrowserCard, ExtensionCard, LiveCard, RememberCard, ReviewCard
 from sidelight.ui.ask_card import AskCard
 from sidelight.ui.async_call import run_async
 from sidelight.ui.capture_shield import HIDE_DELAY_MS, shield
 from sidelight.ui.chat_view import RECENT_CHATS, MessageWidget
-from sidelight.ui.dialogs import attach_to, place_beside
+from sidelight.ui.dialogs import attach_to, open_beside, place_beside
 from sidelight.ui.guide import Guide, GuideSource, ProgressNote
-from sidelight.ui.icons import app_icon, write_glyph_file
+from sidelight.ui.icons import app_icon, tray_icon, write_glyph_file
 from sidelight.ui.panel import SidelightPanel
 from sidelight.ui.pickers import (
     ALL_WINDOWS,
@@ -108,6 +142,7 @@ FRONT_WATCH_MS = 700  # how often Sidelight notes which app window the user is i
 TASK_CONTEXT_CHARS = 3000  # the chat a task gets, for facts it may need
 SECRET_CLIPBOARD_MS = 30000  # a secret copied from the environment menu is taken off the clipboard after this long
 COPILOT = "copilot"
+NEEDS_ACCESSIBILITY = {"do_it", "fill", "put", "show_where", "page_reading"}  # the accessibility service does these
 GROUP_TITLES = {"copilot": "GitHub Copilot", "demo": "Offline"}
 
 
@@ -170,6 +205,7 @@ class SidelightApp(QObject):
         enable_tray: bool = True,
         persist: bool = True,
         discover_copilot: bool = False,
+        enable_bridge: bool = False,
     ) -> None:
         super().__init__()
         self.settings = settings
@@ -186,7 +222,8 @@ class SidelightApp(QObject):
         self._recent_generation = 0
         self.streamer = ChatStreamer(self)
         self.panel = SidelightPanel(settings.panel)
-        self.uia = UIAutomationService() if win32.IS_WINDOWS else None  # shared by pointing, page reading, filling
+        # UI Automation on Windows, the Accessibility API on a Mac: shared by pointing, page reading, filling
+        self.uia = create_service()
         self.region = RegionSelector(lambda: self.settings.capture, self)
         self.pointer = PointCapturer(lambda: self.settings.capture, self, uia=self.uia)
         self.filler = FieldFiller(self.uia, lambda: self.settings.capture, parent=self)
@@ -211,7 +248,7 @@ class SidelightApp(QObject):
         self._place_timer.setInterval(PLACE_TRACK_MS)
         self._place_timer.timeout.connect(self._track_place)
         self._locate_pending = False  # a Show where waits for a window to come to the front or settle beside Sidelight
-        self._room: win32.SavedWindow | None = None  # the window made smaller beside the panel, until "Done"
+        self._room: desktop.SavedWindow | None = None  # the window made smaller beside the panel, until "Done"
         self._room_app = ""
         self._room_watch = QTimer(self)
         self._room_watch.setInterval(ROOM_WATCH_MS)
@@ -233,11 +270,22 @@ class SidelightApp(QObject):
         self._look_picker: LookWindowPicker | None = None
         self.commands = CommandRunner(self)  # Run on a command in a reply, once the user allows it
         self._run_card: RunCard | None = None  # the command waiting for the user's Run, or running
+        self.profile = load_profile()  # the applicant profile Autofill fills job applications from
+        # Where Sidelight's browser extension connects (Autofill in the user's own tab), while it's set up.
+        self.bridge = BridgeServer() if enable_bridge else None
+        self.apply = ApplyAssistant(parent=self, bridge=self.bridge)
+        self._review_card: ReviewCard | None = None  # what Autofill would fill in, until the user answers
+        self._live_card: LiveCard | None = None  # Autofill filling in live: what it's on, its questions, Stop
+        self._kept_since_settings: list[Learned] = []  # kept while Settings is open: kept in what it saves too
+        self._remember_card: RememberCard | None = None  # remember the answers the user filled in themselves?
+        self._browser_card: BrowserCard | None = None  # set Autofill up in the browser, or open the application browser?
+        self._extension_card: ExtensionCard | None = None  # how to load the extension, until it connects
         self._last_app_window = 0  # the app window the user was in last (not Sidelight's)
+        self._tidied = False  # tidy_up() has run
         self._front_watch = QTimer(self)
         self._front_watch.setInterval(FRONT_WATCH_MS)
         self._front_watch.timeout.connect(self._note_front_window)
-        self.tray = Tray(app_icon(), self) if enable_tray and QSystemTrayIcon.isSystemTrayAvailable() else None
+        self.tray = Tray(tray_icon(), self) if enable_tray and QSystemTrayIcon.isSystemTrayAvailable() else None
         self._settings_dialog: SettingsDialog | None = None
         self._assistant: MessageWidget | None = None
         self._assistant_text = ""
@@ -264,6 +312,21 @@ class SidelightApp(QObject):
         p.page_requested.connect(self.choose_page)
         p.fill_requested.connect(self.start_fill_pick)
         p.agent_requested.connect(self.do_it)
+        p.apply_requested.connect(self.autofill)
+        p.remember_requested.connect(self.remember_answers)
+        p.apply_browser_requested.connect(self.open_apply_browser)
+        p.apply_extension_requested.connect(self.setup_extension)
+        p.apply_profile_requested.connect(lambda: self.open_settings(tab="Apply"))
+        self.apply.progress.connect(self._on_apply_progress)
+        self.apply.proposed.connect(self._on_apply_proposed)
+        self.apply.filled.connect(self._on_apply_filled)
+        self.apply.asked.connect(self._on_apply_asked)
+        self.apply.learned.connect(self._on_apply_learned)
+        self.apply.recalled.connect(self._on_answers_recalled)
+        self.apply.failed.connect(self._on_apply_failed)
+        self.apply.browser_opened.connect(self._on_apply_browser_opened)
+        self.apply.extension_changed.connect(self._on_extension_changed)
+        self.apply.autofill_requested.connect(self._autofill_from_browser)
         self.stop_key.hotkeys.activated.connect(
             lambda _action: self.agent.stop("You pressed Esc"), Qt.ConnectionType.QueuedConnection
         )
@@ -329,16 +392,51 @@ class SidelightApp(QObject):
         self._start_hotkeys()
         if self.tray is not None:
             self.tray.show()
-        if win32.IS_WINDOWS:
+        if capabilities.current().supports("windows"):
             self._front_watch.start()
+        self._tell_missing_permissions()
         self._tidy_history()
+        if self.bridge is not None:
+            run_async(lambda: HostSetup().refresh(), self._on_extension_refreshed, self)
         copilot = self.settings.providers.get(COPILOT)
         if copilot is not None and (self.settings.provider == COPILOT or not copilot.models):
             self.load_copilot_models()  # first run: detect Copilot; otherwise warm up the runtime in the background
 
     def quit(self) -> None:
+        self.tidy_up()
+        leave_event_loop()
+
+    def restart(self) -> None:
+        """Close and start again the way Sidelight was started (Settings → Permissions: a Mac gives an app Screen
+        Recording when it starts)."""
+        from sidelight.platform.macos import permissions
+
+        command = permissions.relaunch_command(os.getpid())
+        try:
+            subprocess.Popen(  # noqa: S603 - our own command: waits for this Sidelight to close, then starts it
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            log.warning("Couldn't start Sidelight again: %s", exc)
+            self.panel.show_status(f"Sidelight couldn't restart itself ({exc}): quit it and start it again.", error=True)
+            return
+        log.info("Restarting Sidelight")
+        self.quit()
+
+    def tidy_up(self) -> None:
+        """What quitting does first, once: also when a Mac quits Sidelight itself (⌘Q, logging out)."""
+        if self._tidied:
+            return
+        self._tidied = True
         self.agent.stop("Sidelight closed")  # first: nothing more is clicked or typed
         self.commands.stop()  # a command still running ends, with everything it started
+        self.apply.cancel()  # a fill stops before its next field
+        if self.bridge is not None:
+            self.bridge.stop()  # the extension lets go of every tab
         self.stop_key.stop()
         self._front_watch.stop()
         self.agent_overlay.close()
@@ -360,7 +458,6 @@ class SidelightApp(QObject):
         if self.tray is not None:
             self.tray.hide()
         CopilotService.shutdown_current()
-        QApplication.quit()
 
     def can_hand_over(self) -> bool:
         """Whether this Sidelight may close for another build that was just started (an update, or another copy):
@@ -371,6 +468,7 @@ class SidelightApp(QObject):
             self.streamer.busy
             or self.agent.busy
             or self.commands.busy
+            or self.apply.busy
             or self._settings_dialog is not None
             or composer.input.toPlainText().strip()
             or composer.captures()
@@ -385,6 +483,8 @@ class SidelightApp(QObject):
             self.quit()
         else:
             self.panel.expand(screen=self._target_screen())
+            if message == PERMISSIONS:
+                self.show_permissions()
             if message == OTHER:
                 self.panel.show_status(
                     "Another version of Sidelight was started. When you're done here, quit this one (✕) and start "
@@ -416,7 +516,7 @@ class SidelightApp(QObject):
         self.panel.composer.set_environment(self.settings.environment)
         redactor.enabled = self.settings.capture.hide_secrets
         redactor.set_known(secret_values(self.settings.environments, self.secrets))
-        win32.set_capture_excluded(int(self.panel.winId()), self.settings.capture.exclude_panel_from_capture)
+        desktop.set_capture_excluded(desktop.native_id(self.panel), self.settings.capture.exclude_panel_from_capture)
         shield.set_always_hidden(self.settings.capture.exclude_panel_from_capture)
         self.refresh_models()
         hotkeys = self.settings.hotkeys.bindings()
@@ -434,6 +534,44 @@ class SidelightApp(QObject):
         if self.settings.panel.theme == "system" and resolve_theme("system") != PALETTE.name:
             self._apply_theme()
             self.refresh_models()
+
+    def _unavailable(self, feature: str) -> bool:
+        """Whether ``feature`` can't start here (this system can't do it, or it needs a permission the user hasn't
+        given yet): then the panel says why, and how to turn it on."""
+        problem = capabilities.ask_for(feature)
+        if not problem and feature in NEEDS_ACCESSIBILITY and self.uia is None:
+            problem = f"{capabilities.FEATURES[feature]} isn't available on this system."
+        if not problem:
+            return False
+        self.panel.expand(activate=False, screen=self._target_screen())
+        self.panel.show_status(problem, error=True, timeout_ms=20000)
+        return True
+
+    def _tell_missing_permissions(self) -> None:
+        """On a Mac, say at the start which permissions the features still need. The first time, Settings opens at
+        Permissions too, where a click turns each one on."""
+        caps = capabilities.current()
+        if caps.os != "macos" or not caps.accessibility_api:
+            return
+        needed = [name for key, name in capabilities.PERMISSION_NAMES.items() if not caps.permissions.get(key)]
+        if not needed:
+            return
+        log.info("macOS permissions not given yet: %s", ", ".join(needed))
+        self.panel.show_status(
+            f"To point, fill, show where things go and do tasks, give {caps.holder} the "
+            f"{' and '.join(needed)} permission: Settings → Permissions.",
+            timeout_ms=20000,
+        )
+        if self._persist and not self.settings.permissions_asked:
+            self.settings.permissions_asked = True
+            self._save()
+            self.show_permissions()
+
+    def show_permissions(self) -> None:
+        """Settings → Permissions, on a Mac (Windows and Linux ask for none)."""
+        if BACKEND == "macos":
+            log.info("Opening Settings → Permissions")
+            self.open_settings("Permissions")
 
     # ---- panel ---------------------------------------------------------------------------------------------------
 
@@ -486,14 +624,16 @@ class SidelightApp(QObject):
         if self.region.active:
             self.region.cancel()
             return
+        if self._unavailable("screenshots"):
+            return
         self.panel.begin_capture()
         self._without_sidelight_in_capture(self.region.start)
 
     def capture_point(self, at: tuple[int, int] | None = None) -> None:
         """Capture the UI element under the mouse (or under the physical point ``at``)."""
-        if self.pointer.busy:
+        if self.pointer.busy or self._unavailable("point"):
             return
-        x, y = at if at is not None else win32.cursor_pos()
+        x, y = at if at is not None else desktop.cursor_pos()
         self.panel.begin_capture()
         self._without_sidelight_in_capture(lambda: self.pointer.capture(x, y))
 
@@ -505,12 +645,14 @@ class SidelightApp(QObject):
         restore_drawings, drawings_showing = shield.hide()
         restores = [restore_drawings]
         wait = drawings_showing
-        if panel.isVisible() and not self.settings.capture.exclude_panel_from_capture:
+        always = self.settings.capture.exclude_panel_from_capture
+        if panel.isVisible() and (not always or not desktop.CAPTURE_EXCLUSION_RELIABLE):
             wait = True
-            hwnd = int(panel.winId())
-            if win32.set_capture_excluded(hwnd, True):
-                restores.append(lambda: win32.set_capture_excluded(hwnd, False))
-            else:  # older Windows: fade out instead
+            hwnd = desktop.native_id(panel)
+            excluded = desktop.set_capture_excluded(hwnd, True)
+            if excluded:
+                restores.append(lambda: desktop.set_capture_excluded(hwnd, always))
+            if not excluded or not desktop.CAPTURE_EXCLUSION_RELIABLE:  # older Windows, and a Mac: fade out too
                 opacity = panel.windowOpacity()
                 panel.setWindowOpacity(0.0)
                 restores.append(lambda: panel.setWindowOpacity(opacity))
@@ -575,6 +717,7 @@ class SidelightApp(QObject):
     def _should_read_page(self, capture: ScreenCapture) -> bool:
         return bool(
             self.uia is not None
+            and capabilities.current().available("page_reading")  # quietly: the screenshot is there anyway
             and self.settings.capture.read_web_pages
             and capture.hwnd
             and capture.kind != "screen"
@@ -599,15 +742,14 @@ class SidelightApp(QObject):
 
         ``then(attached)`` runs afterwards, whether or not the page could be read.
         """
-        if self.uia is None:
-            self.panel.show_status("Reading web pages needs Windows UI Automation.", error=True)
+        if self._unavailable("page_reading"):
             return
         if not hwnd:
             window = self._frontmost_browser()
             if window is None:
                 self.panel.show_status("No browser window found. Open the page in Edge, Chrome or Firefox first.", error=True)
                 return
-            hwnd, app = window.hwnd, win32.process_name(window.pid)
+            hwnd, app = window.hwnd, desktop.process_name(window.pid)
         if not quiet:
             self.panel.show_status("Reading the web page…", timeout_ms=PAGE_READ_TIMEOUT_S * 1000)
         uia, limit = self.uia, self.settings.capture.max_page_chars
@@ -637,23 +779,22 @@ class SidelightApp(QObject):
         self.panel.show_status(f"Added the full text of “{page.title or page.domain}” ({size}).")
 
     @staticmethod
-    def _frontmost_browser() -> win32.WindowInfo | None:
+    def _frontmost_browser() -> desktop.WindowInfo | None:
         """The browser window in front; when every browser window is minimized, the most recently used one."""
-        windows = win32.top_level_windows(exclude_pid=os.getpid(), include_minimized=True)
-        browsers = [w for w in windows if w.title and is_browser(win32.process_name(w.pid))]
+        windows = desktop.top_level_windows(exclude_pid=os.getpid(), include_minimized=True)
+        browsers = [w for w in windows if w.title and is_browser(desktop.process_name(w.pid))]
         return next((w for w in browsers if not w.minimized), browsers[0] if browsers else None)
 
     @staticmethod
-    def _browser_windows() -> list[win32.WindowInfo]:
+    def _browser_windows() -> list[desktop.WindowInfo]:
         """Browser windows, front first; minimized ones last."""
-        windows = win32.top_level_windows(exclude_pid=os.getpid(), include_minimized=True)
-        browsers = [w for w in windows if w.title and is_browser(win32.process_name(w.pid))]
+        windows = desktop.top_level_windows(exclude_pid=os.getpid(), include_minimized=True)
+        browsers = [w for w in windows if w.title and is_browser(desktop.process_name(w.pid))]
         return [w for w in browsers if not w.minimized] + [w for w in browsers if w.minimized]
 
     def choose_page(self) -> None:
         """The globe button: ask which open page to read (when there's more than one), then read just that one."""
-        if self.uia is None:
-            self.panel.show_status("Reading web pages needs Windows UI Automation.", error=True)
+        if self._unavailable("page_reading"):
             return
         windows = self._browser_windows()
         if not windows:
@@ -663,7 +804,7 @@ class SidelightApp(QObject):
         picker.chosen.connect(self._read_chosen_tab)
         self._page_picker = picker
         picker.show_at(self.panel.composer.page_button)
-        future = self.uia.list_tabs([(w.hwnd, win32.process_name(w.pid), w.minimized) for w in windows])
+        future = self.uia.list_tabs([(w.hwnd, desktop.process_name(w.pid), w.minimized) for w in windows])
 
         def done(tabs: list[BrowserTab] | None, error: BaseException | None) -> None:
             if not isValid(picker) or picker.is_closed:
@@ -724,7 +865,7 @@ class SidelightApp(QObject):
         """A microphone picked next to the mic button; while listening, switch to it right away."""
         self.settings.voice.device = name
         self._save()
-        mic = f"“{name}”" if name else "the Windows default microphone"
+        mic = f"“{name}”" if name else f"the {DEFAULT_MIC} microphone"
         if self.dictation.state == "listening":
             self.dictation.cancel()  # what was heard so far is dropped: usually silence from the wrong microphone
             self.dictation.start()
@@ -742,8 +883,7 @@ class SidelightApp(QObject):
         if self.filler.busy:
             self.panel.show_status("Still filling the previous field…")
             return
-        if self.uia is None:
-            self.panel.show_status("Filling fields needs Windows UI Automation.", error=True)
+        if self._unavailable("fill"):
             return
         pid, provider_settings = self.settings.active_provider()
         if provider_settings.kind == "demo":
@@ -758,7 +898,7 @@ class SidelightApp(QObject):
         except ProviderError as exc:
             self.panel.show_status(str(exc), error=True)
             return
-        x, y = at if at is not None else win32.cursor_pos()
+        x, y = at if at is not None else desktop.cursor_pos()
         instructions = self.panel.composer.input.toPlainText().strip()
         history = self.session.history_text()
         known = facts(self.settings.active_environment())
@@ -795,8 +935,7 @@ class SidelightApp(QObject):
         )
 
     def _begin_field_pick(self, text: str | None, hint: str) -> None:
-        if self.uia is None:
-            self.panel.show_status("Filling fields needs Windows UI Automation.", error=True)
+        if self._unavailable("put" if text is not None else "fill"):
             return
         if self.agent.busy:
             self.panel.show_status("Sidelight is doing a task. Press Esc to stop it first.", error=True)
@@ -838,11 +977,11 @@ class SidelightApp(QObject):
 
     def _put_at(self, x: int, y: int, text: str, *, replace: bool) -> None:
         """Put ``text`` into the text box at physical (x, y): into a multi-line box at the click, or in its place."""
-        hwnd = win32.root_window_at(x, y)
-        if hwnd and win32.window_pid(hwnd) == os.getpid():
+        hwnd = desktop.root_window_at(x, y)
+        if hwnd and desktop.window_pid(hwnd) == os.getpid():
             self.panel.show_status("Click a text box in another app, not in Sidelight.", error=True)
             return
-        app, title = win32.describe_window(hwnd)
+        app, title = desktop.describe_window(hwnd)
         if is_browser(app):
             text = request_body(text) or text  # a web page's box takes the body, never a request's headers
         future = self.uia.inspect_field(x, y)
@@ -897,7 +1036,7 @@ class SidelightApp(QObject):
         message = MessageWidget("assistant", "Sidelight · put it there" if put else "Sidelight · filled a field")
         message.set_markdown(body, done=True)
         self.panel.chat.add_message(message)
-        undo = " Press Ctrl+Z in the field to undo." if result.method == "paste" else ""
+        undo = f" Press {shortcut_label('Ctrl+Z')} in the field to undo." if result.method == "paste" else ""
         status = "Put it into" if put else "Filled"
         self.panel.show_status(f"{status} “{result.target.label()}”.{undo}", timeout_ms=8000)
         self.panel.notify_reply_ready()
@@ -911,7 +1050,7 @@ class SidelightApp(QObject):
     def _review_fill(self, review: FillReview) -> None:
         """A suggestion for a box on a web page: the page can read whatever goes in, so the user checks it first."""
         self._fill_review = review
-        area = review.target.rect or win32.window_rect(review.hwnd)
+        area = review.target.rect or desktop.window_rect(review.hwnd)
         if area is None:  # nowhere to show it: it goes to the chat, for the user to copy
             self._fill_review = None
             self.filler.cancel()
@@ -964,8 +1103,9 @@ class SidelightApp(QObject):
 
     def _agent_unavailable(self) -> str | None:
         """Why Sidelight can't start a task right now; None when it can."""
-        if self.uia is None:
-            return "Doing tasks needs Windows UI Automation."
+        problem = capabilities.ask_for("do_it")
+        if problem or self.uia is None:
+            return problem or "Doing tasks isn't available on this system."
         _pid, provider_settings = self.settings.active_provider()
         if provider_settings.kind == "demo":
             return "Doing tasks needs a real model. Pick one in the model menu (e.g. GitHub Copilot)."
@@ -991,11 +1131,11 @@ class SidelightApp(QObject):
             return
         _pid, provider_settings = self.settings.active_provider()
         model = self._agent_model(provider_settings)
-        candidates = [w for w in win32.top_level_windows(exclude_pid=os.getpid()) if w.title][:MAX_WINDOW_CHOICES]
+        candidates = [w for w in desktop.top_level_windows(exclude_pid=os.getpid()) if w.title][:MAX_WINDOW_CHOICES]
         shown = next((c.hwnd for c in reversed(self.panel.composer.captures()) if getattr(c, "hwnd", 0)), 0)
         picker = TaskWindowPicker(
             candidates,
-            win32.process_name,
+            desktop.process_name,
             self.model_label(provider_settings, model),
             self.panel,
             task="" if typed else task,
@@ -1017,9 +1157,9 @@ class SidelightApp(QObject):
         if self.agent.busy:
             self.agent.stop("You pressed the hotkey again")
             return
-        hwnd = win32.root_of(win32.foreground_window())
+        hwnd = desktop.root_of(desktop.foreground_window())
         problem = self._agent_unavailable()
-        if problem is None and (not hwnd or win32.window_pid(hwnd) == os.getpid()):
+        if problem is None and (not hwnd or desktop.window_pid(hwnd) == os.getpid()):
             problem = "Click the app Sidelight should work in, then press the hotkey (or type the task here and click Do it)."
         if problem:
             self.panel.expand(activate=False, screen=self._target_screen())
@@ -1027,7 +1167,7 @@ class SidelightApp(QObject):
             return
         self._task_window = hwnd
         names = [environment.name for environment in self.settings.environments]
-        self.task_box.open_for_task(win32.window_rect(hwnd), self._app_name(hwnd), names, self.settings.environment)
+        self.task_box.open_for_task(desktop.window_rect(hwnd), self._app_name(hwnd), names, self.settings.environment)
 
     def _on_task_typed(self, task: str) -> None:
         hwnd, self._task_window = self._task_window, 0
@@ -1039,7 +1179,7 @@ class SidelightApp(QObject):
     def _on_task_box_cancelled(self) -> None:
         hwnd, self._task_window = self._task_window, 0
         if hwnd:
-            win32.bring_to_front(hwnd)  # back to where the user was
+            desktop.bring_to_front(hwnd)  # back to where the user was
 
     def _agent_model(self, provider_settings: ProviderSettings) -> str:
         """The model that does tasks: the one chosen in Settings → Do it when this provider has it, else the chat's."""
@@ -1080,7 +1220,7 @@ class SidelightApp(QObject):
         if typed_in_panel:
             self.panel.composer.input.clear()
         self.panel.composer.set_task_running(True)
-        win32.set_capture_excluded(int(self.panel.winId()), True)  # the panel never shows in the task's screenshots
+        desktop.set_capture_excluded(desktop.native_id(self.panel), True)  # the panel never shows in the task's screenshots
         self.panel.collapse(restore_focus=False)
         # Off the screen during the task: its handle at the screen's edge would take clicks meant for the app below it
         # (the model can't see it: it's hidden from the task's screenshots). The bar on the app's window shows the task
@@ -1093,7 +1233,7 @@ class SidelightApp(QObject):
     def _on_agent_finished(self, run: AgentRun) -> None:
         self.stop_key.stop()
         self.panel.composer.set_task_running(False)
-        win32.set_capture_excluded(int(self.panel.winId()), self.settings.capture.exclude_panel_from_capture)
+        desktop.set_capture_excluded(desktop.native_id(self.panel), self.settings.capture.exclude_panel_from_capture)
         if not self.panel.isVisible():
             self.panel.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)  # the app keeps the focus
             self.panel.show()
@@ -1112,15 +1252,15 @@ class SidelightApp(QObject):
     # ---- the model asks to look at the screen, or to do a task (with the user's OK) -----------------------------------
 
     def _note_front_window(self) -> None:
-        hwnd = win32.root_of(win32.foreground_window())
-        if hwnd and win32.window_pid(hwnd) != os.getpid():
+        hwnd = desktop.root_of(desktop.foreground_window())
+        if hwnd and desktop.window_pid(hwnd) != os.getpid():
             self._last_app_window = hwnd
 
     def _working_window(self) -> int:
         """The app window the user was working in: the one they used last before Sidelight (else the front-most other
         window); 0 when there's none."""
         self._note_front_window()
-        windows = [w for w in win32.top_level_windows(exclude_pid=os.getpid()) if w.title]
+        windows = [w for w in desktop.top_level_windows(exclude_pid=os.getpid()) if w.title]
         if any(w.hwnd == self._last_app_window for w in windows):
             return self._last_app_window
         return windows[0].hwnd if windows else 0
@@ -1128,7 +1268,7 @@ class SidelightApp(QObject):
     def _window_name(self, hwnd: int) -> str:
         """'Notepad (“Untitled - Notepad”)', as the user knows the window."""
         app = self._app_name(hwnd)
-        title = " ".join(win32.window_title(hwnd).split())
+        title = " ".join(desktop.window_title(hwnd).split())
         if not title or title.lower() == app.lower():
             return app
         return f"{app} (“{title[:57] + '…' if len(title) > 58 else title}”)"
@@ -1136,8 +1276,8 @@ class SidelightApp(QObject):
     def _offer(self, ask: Ask, reply: MessageWidget) -> None:
         """Show what the model asks for under its reply; it happens only once the user allows it."""
         self._close_ask()
-        if self.uia is None:
-            return
+        if not capabilities.current().supports("do_it" if ask.kind == DO else "windows"):
+            return  # this system can't look at one window, or do a task in it, for the user
         hwnd = self._working_window()
         _pid, provider_settings = self.settings.active_provider()
         model = self._agent_model(provider_settings) if ask.kind == DO else self._assistant_model
@@ -1165,17 +1305,17 @@ class SidelightApp(QObject):
 
     def _pick_for_ask(self, card: AskCard) -> None:
         """The user picks the window for the screenshot or the task; picking one is their OK."""
-        candidates = [w for w in win32.top_level_windows(exclude_pid=os.getpid()) if w.title][:MAX_WINDOW_CHOICES]
+        candidates = [w for w in desktop.top_level_windows(exclude_pid=os.getpid()) if w.title][:MAX_WINDOW_CHOICES]
         _pid, provider_settings = self.settings.active_provider()
         if card.ask.kind == DO:
             model = self._agent_model(provider_settings)
-            picker = TaskWindowPicker(candidates, win32.process_name, self.model_label(provider_settings, model),
+            picker = TaskWindowPicker(candidates, desktop.process_name, self.model_label(provider_settings, model),
                                       self.panel, task=card.ask.task, first=card.window,
                                       environment=self._environment_label())
             self._task_picker = picker
         else:
             label = self.model_label(provider_settings, self._assistant_model or self.settings.model)
-            picker = LookWindowPicker(candidates, win32.process_name, label, self.panel)
+            picker = LookWindowPicker(candidates, desktop.process_name, label, self.panel)
             self._look_picker = picker
         picker.chosen.connect(lambda hwnd, c=card: self._on_ask_allowed(c, hwnd))
         # Closed without a pick (it closes before it says what was picked): the card can be answered again.
@@ -1192,7 +1332,7 @@ class SidelightApp(QObject):
     def _on_ask_allowed(self, card: AskCard, hwnd: int) -> None:
         if not card.is_open or not hwnd:
             return
-        name = self._window_name(hwnd) if win32.is_window(hwnd) else "that window"
+        name = self._window_name(hwnd) if desktop.is_window(hwnd) else "that window"
         self._ask_card = None
         if card.ask.kind == DO:
             problem = self._start_task(card.ask.task, hwnd, from_chat=True)
@@ -1208,16 +1348,19 @@ class SidelightApp(QObject):
             return "Sidelight is doing a task. Press Esc to stop it first."
         if self.region.active or self.pointer.busy or self.locator.busy or self._locate_pending or self.filler.busy:
             return "Sidelight is still busy with the last thing you asked. Try again in a moment."
-        if not win32.is_window(hwnd) or win32.window_pid(hwnd) == os.getpid():
+        if not desktop.is_window(hwnd) or desktop.window_pid(hwnd) == os.getpid():
             return "That window is gone."
+        problem = capabilities.ask_for("screenshots")
+        if problem:
+            return problem
         self.panel.begin_capture()  # stays open while the window comes to the front
-        win32.bring_to_front(hwnd)
+        desktop.bring_to_front(hwnd)
         QTimer.singleShot(FRONT_SETTLE_MS, lambda: self._without_sidelight_in_capture(lambda: self._grab_window(hwnd)))
         return None
 
     def _grab_window(self, hwnd: int) -> None:
         geoms = screen_geoms()
-        rect = win32.window_rect(hwnd) if win32.is_window(hwnd) else None
+        rect = desktop.window_rect(hwnd) if desktop.is_window(hwnd) else None
         if rect is not None and geoms:  # a maximized window's edges hang off the screen
             screens = [geom.physical for geom in geoms]
             rect = rect.intersected(Rect.from_ltrb(min(s.x for s in screens), min(s.y for s in screens),
@@ -1228,7 +1371,7 @@ class SidelightApp(QObject):
             self.panel.show_status("That window isn't on the screen anymore, so there was nothing to capture.", error=True)
             return
         png, width, height = encode_png(grab_area(rect, geoms), self.settings.capture.max_image_side)
-        app, title = win32.describe_window(hwnd)
+        app, title = desktop.describe_window(hwnd)
         self._deliver_capture(ScreenCapture(png, width, height, "window", rect, app, title, hwnd=hwnd), True)
 
     # ---- showing where something goes ---------------------------------------------------------------------------
@@ -1251,8 +1394,7 @@ class SidelightApp(QObject):
         if self.filler.busy:
             self.panel.show_status("Still filling the last field…")
             return
-        if self.uia is None:
-            self.panel.show_status("Showing where things go needs Windows UI Automation.", error=True)
+        if self._unavailable("show_where"):
             return
         pid, provider_settings = self.settings.active_provider()
         if provider_settings.kind == "demo":
@@ -1265,8 +1407,8 @@ class SidelightApp(QObject):
         clicked = source.mapFromGlobal(QCursor.pos()) if source is not None else QPoint()
         if windows is None:
             # Which window? Picking one is the go-ahead, and only that window is captured.
-            candidates = [w for w in win32.top_level_windows(exclude_pid=os.getpid()) if w.title][:MAX_WINDOW_CHOICES]
-            picker = WindowPicker(candidates, win32.process_name, self.model_label(provider_settings, model), self.panel)
+            candidates = [w for w in desktop.top_level_windows(exclude_pid=os.getpid()) if w.title][:MAX_WINDOW_CHOICES]
+            picker = WindowPicker(candidates, desktop.process_name, self.model_label(provider_settings, model), self.panel)
             picker.chosen.connect(lambda hwnd: self._locate_in(hwnd, text, exact, source, clicked))
             self._window_picker = picker
             point = QCursor.pos()
@@ -1283,12 +1425,12 @@ class SidelightApp(QObject):
         if hwnd == ALL_WINDOWS:
             self._start_locating(text, exact, source, clicked, None)
             return
-        win32.bring_to_front(hwnd)
+        desktop.bring_to_front(hwnd)
         self._locate_pending = True
         QTimer.singleShot(FRONT_SETTLE_MS, self.panel, lambda: self._ask_room(hwnd, text, exact, source, clicked))
 
     def _app_name(self, hwnd: int) -> str:
-        return app_label(win32.process_name(win32.window_pid(hwnd))) or "the window"
+        return app_label(desktop.process_name(desktop.window_pid(hwnd))) or "the window"
 
     def _ask_room(self, hwnd: int, text: str, exact: bool, source: QWidget | None, clicked: QPoint) -> None:
         """When Sidelight's panel covers part of the window (a maximized browser, say), what's under it can't be
@@ -1298,7 +1440,7 @@ class SidelightApp(QObject):
         def start(room: Rect | None = None) -> None:
             self._start_locating(text, exact, source, clicked, [hwnd], room=room)
 
-        if self._room is not None and self._room.hwnd == hwnd and win32.still_moved(self._room):
+        if self._room is not None and self._room.hwnd == hwnd and desktop.still_moved(self._room):
             start()  # already smaller beside Sidelight, from earlier in this task
             return
         area = self._room_for(hwnd)
@@ -1339,11 +1481,11 @@ class SidelightApp(QObject):
 
     def _room_for(self, hwnd: int) -> Rect | None:
         """Where window ``hwnd`` can go so the panel doesn't cover it, or None when it isn't covered."""
-        window, panel = win32.window_rect(hwnd), self._panel_rect_physical()
+        window, panel = desktop.window_rect(hwnd), self._panel_rect_physical()
         if window is None or panel is None:
             return None
         rect, dpr = panel
-        monitor = next((m for m in win32.monitors() if m.rect.contains(*rect.center)), None)
+        monitor = next((m for m in desktop.monitors() if m.rect.contains(*rect.center)), None)
         if monitor is None:
             return None
         return room_beside(rect, window, monitor.work, self.panel.side, round(ROOM_GAP * dpr))
@@ -1353,7 +1495,7 @@ class SidelightApp(QObject):
         self._room_watch.stop()
         self.panel.hide_room_banner()
         room, self._room = self._room, None
-        if room is not None and win32.restore_window(room):
+        if room is not None and desktop.restore_window(room):
             log.info("Put the window back the way it was")
 
     def _room_done(self) -> None:
@@ -1365,7 +1507,7 @@ class SidelightApp(QObject):
 
     def _watch_room(self) -> None:
         """The user resized, maximized or closed the window Sidelight made smaller: nothing to put back any more."""
-        if self._room is not None and not win32.still_moved(self._room):
+        if self._room is not None and not desktop.still_moved(self._room):
             self._room = None
             self._room_watch.stop()
             self.panel.hide_room_banner()
@@ -1394,7 +1536,7 @@ class SidelightApp(QObject):
         if self._room is not None and windows and self._room.hwnd not in windows:
             self._restore_room()  # another window's task: it goes back first, and must not cover this one
             if len(windows) == 1:
-                win32.bring_to_front(windows[0])
+                desktop.bring_to_front(windows[0])
         source = source if source is not None and isValid(source) else None
         self._place_source = (source, clicked) if source is not None else None
         context = source.text if isinstance(source, MessageWidget) else ""
@@ -1404,8 +1546,8 @@ class SidelightApp(QObject):
         app = self._app_name(single) if single else "your screens"
         moved = False
         if room is not None and single:
-            self.note.show_on(win32.window_rect(single), f"Making {app} smaller…")
-            saved = win32.make_room(single, room)
+            self.note.show_on(desktop.window_rect(single), f"Making {app} smaller…")
+            saved = desktop.make_room(single, room)
             if saved is None:
                 self.panel.show_status(f"{app} keeps its own size, so Sidelight looks at it as it is.", timeout_ms=8000)
             else:
@@ -1432,7 +1574,7 @@ class SidelightApp(QObject):
 
         def look() -> None:
             # The note shows before the screenshot is taken: it's hidden from capture while it's taken.
-            self.note.show_on(win32.window_rect(single) if single else None, f"Looking at {app}…")
+            self.note.show_on(desktop.window_rect(single) if single else None, f"Looking at {app}…")
             self._without_sidelight_in_capture(begin)
 
         if moved:  # let the window lay itself out at its new size before it's captured
@@ -1500,7 +1642,7 @@ class SidelightApp(QObject):
         if click:
             hint = "Click it yourself; Sidelight stops pointing once you have."
         elif place.kind == "window":
-            hint = "Click where the text should go in this window and press Ctrl+V, or use Copy."
+            hint = f"Click where the text should go in this window and press {shortcut_label('Ctrl+V')}, or use Copy."
         elif not self._place.text:
             hint = "Copy the reply, then paste the part you need here."
         elif self._place_inserts(place):
@@ -1577,7 +1719,9 @@ class SidelightApp(QObject):
     def _copy_place(self) -> None:
         if self._place is not None:
             QGuiApplication.clipboard().setText(self._place.text or self._place.original)
-            self.panel.show_status("Copied. Click into the highlighted place and press Ctrl+V.", timeout_ms=10000)
+            self.panel.show_status(
+                f"Copied. Click into the highlighted place and press {shortcut_label('Ctrl+V')}.", timeout_ms=10000
+            )
 
     def _put_place(self) -> None:
         place = self._current_place()
@@ -1732,14 +1876,14 @@ class SidelightApp(QObject):
         """The user's instructions, and what Sidelight adds: what it can do once the user allows it (look, do a task,
         run a command), that it hides secrets, and the values of the environment in use."""
         parts = [self.settings.system_prompt.strip()]
-        if self.uia is not None:  # it can offer to look at the screen or do a task (the user still says yes)
+        if capabilities.current().supports("do_it"):  # it can offer to look or do a task (the user still says yes)
             parts.append(ASKS_PROMPT)
         if self.settings.commands.enabled:
-            parts.append(RUN_PROMPT)
+            parts.append(run_prompt())
         parts.append(HIDDEN_PROMPT)
         known = facts(self.settings.active_environment())
         if known:
-            parts.append(f"{ENVIRONMENT_PROMPT}\n{known}")
+            parts.append(f"{environment_prompt()}\n{known}")
         return "\n\n".join(part for part in parts if part)
 
     def _on_delta(self, chunk: str) -> None:
@@ -1785,6 +1929,7 @@ class SidelightApp(QObject):
         self._assistant = None
         self._close_ask()
         self._close_run_card()
+        self._close_apply_cards()
         self.locator.cancel()
         self._close_place()
         self.panel.set_busy(False)
@@ -1996,14 +2141,10 @@ class SidelightApp(QObject):
             self.panel.show_status(f"{variable} has no value. Give it one in Settings → Environments.", error=True)
             return
         clipboard = QGuiApplication.clipboard()
+        copy_text(value, secret=secret)  # a secret stays out of clipboard history and sync
         if not secret:
-            clipboard.setText(value)
             self.panel.show_status(f"Copied {variable}.", timeout_ms=5000)
             return
-        data = QMimeData()
-        data.setText(value)
-        data.setData(NO_HISTORY_FORMAT, QByteArray(NO_HISTORY_DATA))  # kept out of clipboard history and sync
-        clipboard.setMimeData(data)
 
         def forget() -> None:
             if clipboard.text() == value:
@@ -2037,7 +2178,7 @@ class SidelightApp(QObject):
             self.panel.show_status(f"Sidelight won't run that: {problem}", error=True, timeout_ms=10000)
             return
         self._close_run_card()
-        shell = shell_for(lang) or "powershell"
+        shell = shell_for(lang) or default_shell()
         folder = self.settings.commands.folder
         if not folder or not Path(folder).is_dir():
             folder = str(Path.home())
@@ -2179,6 +2320,504 @@ class SidelightApp(QObject):
 
         run_async(erase, done, self)
 
+    # ---- applying for jobs (Autofill) ----------------------------------------------------------------------------
+
+    def autofill(self) -> None:
+        """Autofill: read the job application in the tab the user is looking at (through Sidelight's extension) or in
+        the application browser and propose a value for each field; then fill it in live, one field at a time, asking
+        the user in the chat as it goes (or, with live filling off in Settings → Apply, show every value in the chat
+        first: nothing is filled in until the user clicks Fill there)."""
+        if self.apply.busy:
+            live = self._live_card is not None and isValid(self._live_card) and self._live_card.state != "closed"
+            self.panel.show_status(
+                "Sidelight is filling in the application: answer its question in the chat, or click Stop."
+                if live else "Sidelight is still busy with the application. One moment…"
+            )
+            return
+        if self.profile.is_empty():
+            self.panel.show_status("Set up your applicant profile first: Settings → Apply.", error=True, timeout_ms=10000)
+            self.open_settings(tab="Apply")
+            return
+        pid, provider_settings = self.settings.active_provider()
+        factory: Callable | None = None
+        model = label = problem = ""
+        if provider_settings.kind != "demo":  # the offline demo: only what the profile settles
+            model = self.settings.model or (provider_settings.models[0] if provider_settings.models else "")
+            label = self.model_label(provider_settings, model)
+            try:
+                create_provider(pid, provider_settings, self.secrets).close()  # e.g. no API key: the review says so
+            except ProviderError as exc:
+                problem = f"Couldn't ask a model ({exc}), so only what your profile settles is filled in."
+            else:
+                factory = lambda: create_provider(pid, provider_settings, self.secrets)  # noqa: E731
+        self._close_apply_cards()
+        where = self.apply.source().label
+        self.apply.start(self.profile, provider_factory=factory, model=model, model_label=label or "the model",
+                         model_problem=problem)
+        self.panel.handle.set_busy(True)
+        self.panel.show_status(f"Reading the application in {where}…", timeout_ms=60000)
+
+    def _apply_message(self, author: str, text: str, card: QWidget | None = None) -> MessageWidget:
+        message = MessageWidget("assistant", author)
+        message.set_markdown(text, done=True)  # Sidelight's own words: what's from the page is in the card, as plain text
+        if card is not None:
+            message.add_card(card)
+        self.panel.chat.add_message(message)
+        self.panel.notify_reply_ready()
+        return message
+
+    def _close_apply_cards(self) -> None:
+        """A new chat, or a new Autofill: the questions still open can't be answered anymore."""
+        for card in (self._review_card, self._remember_card, self._browser_card):
+            if card is not None and isValid(card) and card.state != "closed":
+                card.resolve("")
+        live = self._live_card
+        if live is not None and isValid(live) and live.state != "closed":
+            live.finish("Stopped filling in the application", "")
+        self._review_card = self._remember_card = self._browser_card = self._live_card = None
+        if self.apply.busy:
+            self.apply.cancel()
+            self.panel.handle.set_busy(self.streamer.busy)
+
+    def _on_apply_proposed(self, review: Review) -> None:
+        self.panel.handle.set_busy(self.streamer.busy)
+        if not review.form.fields:
+            self.panel.show_status(
+                "There's no form on that page. Open the application form itself (it may be behind an Apply button), "
+                "then click Autofill.",
+                error=True,
+                timeout_ms=12000,
+            )
+            return
+        if self.settings.autofill.live:
+            self._fill_live(review)
+            return
+        count = sum(1 for p in review.proposals if p.fillable)
+        card = ReviewCard(review)
+        card.fill_clicked.connect(lambda ids, c=card: self._fill_application(c, ids))
+        card.cancelled.connect(lambda c=card: self._cancel_review(c))
+        self._apply_message(
+            "Sidelight · autofill",
+            f"Here's what I'd fill in on this application: **{count}** of its {len(review.form.fields)} fields. Check "
+            "them, untick any you'd rather fill in yourself, then click **Fill**.",
+            card,
+        )
+        self._review_card = card
+        self.panel.show_status("Check what Sidelight would fill in, then click Fill.", timeout_ms=10000)
+
+    def _fill_application(self, card: ReviewCard, ids: list[str]) -> None:
+        if not isValid(card) or not card.is_open:
+            return
+        if not self.apply.fill(card.review, ids):
+            self.panel.show_status("Sidelight is still busy with the application. One moment…", error=True)
+            return
+        card.busy("Filling in the application…")
+        self.panel.handle.set_busy(True)
+
+    def _cancel_review(self, card: ReviewCard) -> None:
+        card.resolve("Not filled in: the page is as it was.")
+        if card is self._review_card:
+            self._review_card = None
+
+    # ---- filling in live, one field at a time ------------------------------------------------------------------
+
+    def _fill_live(self, review: Review) -> None:
+        if not self.apply.fill_live(review, self.profile):
+            self.panel.show_status("Sidelight is still busy with the application. One moment…", error=True)
+            return
+        form = review.form
+        page = " · ".join(part for part in (form.title.strip(), form.domain) if part) or form.url
+        card = LiveCard(review.where, page, review.note)
+        card.stop_clicked.connect(lambda c=card: self._stop_live(c))
+        self._live_card = card
+        self._apply_message(
+            "Sidelight · autofill",
+            f"Filling in this application in {review.where}, one field at a time: watch the page. When I don't know "
+            "an answer, I'll ask you here.",
+            card,
+        )
+        self.panel.handle.set_busy(True)
+
+    def _stop_live(self, card: LiveCard) -> None:
+        if card is self._live_card and self.apply.busy:
+            self.apply.stop()
+            card.busy("Stopping…")
+
+    def _on_apply_progress(self, text: str) -> None:
+        self.panel.show_status(text, timeout_ms=60000)
+        card = self._live_card
+        if card is not None and isValid(card) and card.state == "open":
+            card.set_progress(text)
+
+    def _on_apply_asked(self, question: Question) -> None:
+        """Sidelight stopped at a field while filling in live: the question goes under the live card, and the panel
+        comes out for it (leaving the browser in front)."""
+        card = self._live_card
+        if card is None or not isValid(card) or card.state == "closed":
+            return
+        asking = card.ask(question)
+        asking.answered.connect(self.apply.answer)
+        if self.panel.is_collapsed:
+            self.panel.expand(activate=False, focus_input=False)
+        self.panel.notify_reply_ready()
+        QTimer.singleShot(0, self.panel.chat.scroll_to_bottom)
+
+    def _on_apply_learned(self, learned: Learned) -> None:
+        """Something the user told Sidelight while it filled in live: kept in the profile right away."""
+        self._keep([learned])
+
+    def _keep(self, learned: list[Learned]) -> int:
+        """Keep what the user told Sidelight in their profile (and in Settings, when it's open); how much of it changed
+        the profile."""
+        changed = [item for item in learned if apply_learned(self.profile, item)]
+        if changed:
+            self._save_profile()
+            if self._settings_dialog is not None and isValid(self._settings_dialog):
+                self._kept_since_settings += changed
+                self._settings_dialog.apply_editor.add_saved_answers([item.saved() for item in changed if not item.where])
+        return len(changed)
+
+    def _on_live_filled(self, report: FillReport) -> None:
+        card, self._live_card = self._live_card, None
+        review = self.apply.review
+        where = review.where if review is not None else "the application browser"
+        filled, drafts, attached = report.having(FILLED), report.having(DRAFTED), report.having(ATTACHED)
+        answered, skipped = report.having(ANSWERED), report.having(SKIPPED)
+        remembered = [r for r in answered if r.remembered]
+        private = [r for r in report.results if r.private]
+        left = [r for r in report.having(NEEDED, FAILED, SKIPPED) if not r.private]
+        done = len(filled) + len(drafts) + len(attached) + len(answered)
+        if report.problem:
+            head = f"**Sidelight stopped:** {report.problem}"
+        elif report.stopped:
+            head = f"**You stopped Sidelight** in {where}. Until then:"
+        else:
+            head = f"**Filled in the application** in {where}:"
+        lines = []
+        writer = review.model_label if review is not None and review.model_label else "the model"
+        if filled:
+            lines.append(f"- {_count(filled, 'field')} from your profile and saved answers")
+        if drafts:
+            them = "them" if len(drafts) > 1 else "it"
+            lines.append(f"- {_count(drafts, 'draft')} written by {writer}: read {them} before you submit")
+        if attached:
+            lines.append(f"- your CV{' and cover letter' if len(attached) > 1 else ''}, attached")
+        if answered:
+            kept = f" ({len(remembered)} remembered for next time)" if remembered else ""
+            lines.append(f"- {_count(answered, 'field')} with your answers{kept}")
+        if skipped:
+            lines.append(f"- {_count(skipped, 'field')} skipped")
+        if report.kept:
+            lines.append(f"- {len(report.kept)} more kept for next time, as you set them on the page")
+        body = head + ("\n\n" + "\n".join(lines) if lines else "\n\nNothing was filled in.")
+        if private:  # labels from the page: shown as plain text
+            body += "\n\nFill these in yourself (Sidelight never fills them in):\n\n" + code_block(
+                "\n".join(f"- {r.label}" for r in private)
+            )
+        if left:
+            ordered = sorted(left, key=lambda r: not r.required)
+            body += "\n\nLeft for you:\n\n" + code_block("\n".join(_left_line(r) for r in ordered))
+        if report.located:  # where the model said the user's schools are: kept, and theirs to correct
+            body += "\n\nWhere you studied, now kept in your education (Settings → Apply, if it's wrong):\n\n" + code_block(
+                "\n".join(f"- {line}" for line in report.located)
+            )
+        body += "\n\nSidelight didn't submit anything: check the page, then submit it yourself."
+        if report.paged:
+            body += " When this page is done, go to the next page yourself and click **Autofill** again."
+        if report.navigated and not report.problem:
+            body += "\n\nThe page went somewhere else meanwhile: check that everything is still there."
+        filled_in = f"{done} field{'s' if done != 1 else ''} filled in"
+        if card is not None and isValid(card):
+            if report.stopped or report.problem:
+                card.finish("Stopped filling in the application", f"Stopped: {filled_in}.")
+            else:
+                card.finish("Filled in the application", f"Done: {filled_in}. Check the page, then submit it yourself.")
+        form = review.form if review is not None else None
+        learnable = form is not None and any((f := form.find(r.field_id)) is not None and can_remember(f) for r in left)
+        self._apply_message("Sidelight · filled in the application", body, self._remember_card_for() if learnable else None)
+        self.panel.show_status(f"{filled_in[:1].upper()}{filled_in[1:]}. Check the page, then submit it yourself.",
+                               timeout_ms=10000)
+
+    def _on_apply_filled(self, report: FillReport) -> None:
+        self.panel.handle.set_busy(self.streamer.busy)
+        if report.live:
+            self._on_live_filled(report)
+            return
+        done = report.having(FILLED, DRAFTED, ATTACHED, UNCHANGED)
+        drafts, failed, needed = report.having(DRAFTED), report.having(FAILED), report.having(NEEDED)
+        count = f"{len(done)} field{'s' if len(done) != 1 else ''}"
+        card = self._review_card
+        where = self.apply.review.where if self.apply.review is not None else "the application browser"
+        if card is not None and isValid(card):
+            card.resolve(f"Filled in {count}. Check the page in {where}, then submit it yourself.")
+        self._review_card = None
+        body = (
+            f"**Filled in {count}** in {where}"
+            + (f", {len(drafts)} of them with drafts: read them before you submit" if drafts else "")
+            + ". Sidelight didn't submit anything: check the page, then submit it yourself."
+        )
+        if report.navigated:
+            body += "\n\nThe page went somewhere else meanwhile: check that everything is still there."
+        if needed:  # labels from the page: shown as plain text
+            lines = [f"- {r.label}" + (" (required)" if r.required else "") for r in sorted(needed, key=lambda r: not r.required)]
+            body += "\n\nLeft for you:\n\n" + code_block("\n".join(lines))
+        if failed:
+            body += "\n\nCouldn't fill in:\n\n" + code_block("\n".join(f"- {r.label}: {r.detail}" for r in failed))
+        remember = self._remember_card_for()
+        self._apply_message("Sidelight · filled in the application", body, remember)
+        self.panel.show_status(f"Filled in {count}. Check the page, then submit it yourself.", timeout_ms=10000)
+
+    def _remember_card_for(self) -> RememberCard:
+        card = RememberCard()
+        card.check_clicked.connect(lambda c=card: self.remember_answers(c))
+        card.remember_clicked.connect(lambda answers, c=card: self._remember(c, answers))
+        card.declined.connect(lambda c=card: self._decline_remember(c))
+        if self._remember_card is not None and isValid(self._remember_card) and self._remember_card.state != "closed":
+            self._remember_card.resolve("")
+        self._remember_card = card
+        return card
+
+    def remember_answers(self, card: RememberCard | None = None) -> None:
+        """Remember my answers: read what the user filled in on the application themselves, then ask before keeping
+        it, so the same questions are filled in for them next time."""
+        if self.apply.busy:
+            self.panel.show_status("Sidelight is still busy with the application. One moment…")
+            return
+        if card is None or not isValid(card) or card.state == "closed":
+            current = self._remember_card
+            card = current if current is not None and isValid(current) and current.state != "closed" else None
+        if card is None:
+            card = self._remember_card_for()
+            self._apply_message(
+                "Sidelight · remember answers",
+                "Sidelight reads what you filled in on the application yourself, and asks you before it keeps anything.",
+                card,
+            )
+        self.apply.recall(self.profile)
+        card.busy("Reading your answers on the page…")
+        self.panel.handle.set_busy(True)
+        self.panel.chat.scroll_to_bottom()
+
+    def _on_answers_recalled(self, answers: list[Learned]) -> None:
+        self.panel.handle.set_busy(self.streamer.busy)
+        card = self._remember_card
+        if card is None or not isValid(card):
+            return
+        fresh = [answer for answer in answers if would_change(self.profile, answer)]
+        if not fresh:
+            card.nothing(
+                "Nothing new to remember yet. Fill in a field on the page yourself, then click Remember my answers "
+                "again (it's in Autofill's menu too)."
+            )
+            return
+        card.show_answers(fresh)
+        self.panel.chat.scroll_to_bottom()
+
+    def _remember(self, card: RememberCard, answers: list[Learned]) -> None:
+        if card is self._remember_card:
+            self._remember_card = None
+        if not answers:
+            card.resolve("Nothing was remembered.")
+            return
+        count = self._keep(answers)
+        card.resolve(
+            f"Remembered {count} answer{'s' if count != 1 else ''}. Sidelight fills them in when a form asks the "
+            "same; see or change them in Settings → Apply."
+        )
+
+    def _decline_remember(self, card: RememberCard) -> None:
+        card.resolve("Not now: nothing was remembered.")
+        if card is self._remember_card:
+            self._remember_card = None
+
+    def _save_profile(self) -> None:
+        if not self._persist:
+            return
+        try:
+            save_profile(self.profile)
+        except OSError as exc:
+            log.warning("Could not save the applicant profile: %s", exc)
+            self.panel.show_status(f"Couldn't save your applicant profile: {exc}", error=True, timeout_ms=10000)
+
+    def _on_apply_failed(self, message: str, browser_closed: bool) -> None:
+        self.panel.handle.set_busy(self.streamer.busy)
+        review, remember, live = self._review_card, self._remember_card, self._live_card
+        if review is not None and isValid(review) and review.state == "busy":
+            review.resolve(f"Couldn't fill it in: {message}")
+            self._review_card = None
+        if live is not None and isValid(live) and live.state != "closed":
+            live.finish("Couldn't fill in the application", message)
+            self._live_card = None
+        if remember is not None and isValid(remember) and remember.state == "busy":
+            remember.nothing(message)
+        if browser_closed:
+            self._offer_browser(message)
+            return
+        self.panel.show_status(message, error=True, timeout_ms=12000)
+
+    def _offer_browser(self, reason: str) -> None:
+        """Autofill has no browser to work in: offer to set it up in the user's own browser, or to open the application
+        browser. Never a window the user didn't ask for."""
+        if self._browser_card is not None and isValid(self._browser_card) and self._browser_card.state != "closed":
+            self._browser_card.resolve("")
+        set_up = self.bridge is not None and self.bridge.running
+        reason = {NOT_OPEN: "", NO_PAGE: "Sidelight's own Chrome window is open, but no web page is open in it."}.get(
+            reason, reason
+        )
+        card = BrowserCard(reason, set_up=set_up)
+        card.setup_clicked.connect(lambda c=card: self._setup_from(c))
+        card.open_clicked.connect(lambda c=card: self._open_browser_from(c))
+        card.cancelled.connect(lambda c=card: c.resolve("Not now."))
+        self._browser_card = card
+        self._apply_message("Sidelight · autofill", "First, choose where Autofill works:", card)
+        self.panel.show_status("Choose where Autofill works first.", timeout_ms=10000)
+
+    def _open_browser_from(self, card: BrowserCard) -> None:
+        card.busy("Opening the application browser…")
+        self.open_apply_browser()
+
+    def _setup_from(self, card: BrowserCard) -> None:
+        card.resolve("Setting Autofill up in your browser: see below.")
+        if card is self._browser_card:
+            self._browser_card = None
+        self.setup_extension()
+
+    # ---- Autofill in the user's own browser (Sidelight's extension) ----------------------------------------------
+
+    def setup_extension(self, *, in_chat: bool = True) -> None:
+        """Set Autofill up in the user's own browser: Sidelight's extension into the settings folder, and the native
+        messaging host it reaches Sidelight through for each Chromium browser; then say how to load the extension
+        (Sidelight can't open chrome://extensions itself)."""
+        setup = HostSetup()
+        try:
+            browsers = setup.install()
+        except OSError as exc:
+            log.warning("Couldn't set Autofill up in the browser: %s", exc)
+            self.panel.show_status(f"Couldn't set Autofill up in your browser: {exc}", error=True, timeout_ms=12000)
+            return
+        self._start_bridge()
+        missing = "" if browsers else (
+            "Sidelight didn't find Chrome, Edge, Brave, Chromium or Arc on this computer. Install one and open it once, "
+            "then set Autofill up again."
+        )
+        self._update_extension_status(missing)
+        link = self.bridge.best() if self.bridge is not None else None
+        if not in_chat:
+            if missing:
+                self.panel.show_status(missing, error=True, timeout_ms=12000)
+            return
+        if link is not None:
+            self.panel.show_status(
+                f"Autofill works in {link.browser or 'your browser'} already: Sidelight's extension is connected.",
+                timeout_ms=10000,
+            )
+            return
+        old = self._extension_card
+        if old is not None and isValid(old) and old.state != "closed":
+            old.resolve("")
+        card = ExtensionCard(str(setup.extension_dir), browsers)
+        card.show_clicked.connect(lambda: privacy.reveal(setup.extension_dir))
+        card.closed_clicked.connect(lambda c=card: c.resolve("The steps are in Settings → Apply too."))
+        self._extension_card = card
+        self._apply_message(
+            "Sidelight · autofill",
+            "Sidelight has set up its side. Now load Sidelight's extension in your browser, once: it lets Autofill read "
+            "and fill in the tab you're looking at, and talks only to Sidelight on this computer.",
+            card,
+        )
+        self.panel.chat.scroll_to_bottom()
+
+    def remove_extension(self) -> None:
+        """Take Autofill in the user's browser away: the host from every browser, the extension's folder; Sidelight
+        stops waiting for the extension."""
+        try:
+            HostSetup().uninstall()
+        except OSError as exc:
+            log.warning("Couldn't remove Autofill in the browser: %s", exc)
+            self.panel.show_status(f"Couldn't remove Autofill in your browser: {exc}", error=True, timeout_ms=12000)
+            self._update_extension_status()
+            return
+        if self.bridge is not None:
+            self.bridge.stop()
+        self._update_extension_status()
+        self.panel.show_status(
+            "Removed Autofill in your browser. Remove Sidelight's extension in chrome://extensions too.", timeout_ms=12000
+        )
+
+    def _start_bridge(self) -> None:
+        if self.bridge is None or self.bridge.running:
+            return
+        try:
+            self.bridge.start()
+        except OSError as exc:
+            log.warning("Couldn't wait for Sidelight's browser extension: %s", exc)
+
+    def _on_extension_refreshed(self, installed: object, error: BaseException | None) -> None:
+        """At start: Sidelight's side of Autofill in the browser was set up again, when it's set up."""
+        if error is not None:
+            log.warning("Couldn't refresh Autofill in the browser: %s", error)
+        if installed and not self._tidied:
+            self._start_bridge()
+
+    def _extension_state(self) -> tuple[str, str]:
+        link = self.bridge.best() if self.bridge is not None else None
+        if link is not None:
+            text = f"Connected: Sidelight's extension in {link.browser or 'your browser'}."
+            if link.version and link.version != bundled_manifest().get("version"):
+                text += " Reload it in chrome://extensions to update it."
+            return "connected", text
+        if HostSetup().installed():
+            return "waiting", (
+                "Set up on this computer, waiting for the extension: load it in your browser once (below), and keep "
+                "the browser open."
+            )
+        return "off", "Not set up."
+
+    def _update_extension_status(self, problem: str = "") -> None:
+        """Settings → Apply says whether Autofill works in the user's browser (or, when it's not set up, ``problem``)."""
+        dialog = self._settings_dialog
+        if dialog is not None and isValid(dialog):
+            state, text = self._extension_state()
+            if problem and state == "off":
+                text = problem
+            dialog.apply_editor.set_extension_state(state, text, str(HostSetup().extension_dir))
+
+    def _on_extension_changed(self) -> None:
+        self._update_extension_status()
+        link = self.bridge.best() if self.bridge is not None else None
+        card = self._extension_card
+        if link is not None and card is not None and isValid(card) and card.state != "closed":
+            card.connected(link.browser)
+            self._extension_card = None
+            self.panel.show_status(f"Sidelight's extension is connected in {link.browser or 'your browser'}.")
+
+    def _autofill_from_browser(self) -> None:
+        """Sidelight's button in the browser's toolbar: Autofill that tab (the panel comes out for the review, leaving
+        the browser in front)."""
+        if self.panel.is_collapsed:
+            self.panel.expand(activate=False, focus_input=False)
+        self.autofill()
+
+    def open_apply_browser(self) -> None:
+        """Start the application browser (Autofill works in it), or bring it forward when it's open."""
+        self.panel.show_status("Opening the application browser…", timeout_ms=30000)
+        self.apply.open_browser()
+
+    def _on_apply_browser_opened(self, error: str) -> None:
+        text = error or (
+            "The application browser is open. Sign in to the job site there, open the application, then click Autofill."
+        )
+        card = self._browser_card
+        if card is not None and isValid(card) and card.state == "busy":
+            if error:
+                card.reopen(error)
+            else:
+                card.resolve(text)
+                self._browser_card = None
+        if self._settings_dialog is not None and isValid(self._settings_dialog):
+            self._settings_dialog.apply_editor.set_browser_status(text)
+        self.panel.show_status(text, error=bool(error), timeout_ms=12000)
+
     # ---- settings ------------------------------------------------------------------------------------------------
 
     def open_settings(self, tab: str = "") -> None:
@@ -2191,32 +2830,45 @@ class SidelightApp(QObject):
         self.hotkeys.stop()  # let the shortcut editors receive key combinations
         if self.panel.is_collapsed:
             self.panel.expand(focus_input=False)
-        dialog = SettingsDialog(self.settings, self.secrets, self.panel)
+        dialog = SettingsDialog(self.settings, self.secrets, self.panel, profile=self.profile)
+        self._kept_since_settings = []
         if tab:
             dialog.show_tab(tab)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.finished.connect(lambda code: self._on_settings_closed(dialog, code))
         dialog.history_erase_requested.connect(self.delete_history)
+        dialog.apply_browser_requested.connect(self.open_apply_browser)
+        dialog.restart_requested.connect(self.restart)
+        dialog.extension_setup_requested.connect(lambda: self.setup_extension(in_chat=False))
+        dialog.extension_remove_requested.connect(self.remove_extension)
         self._settings_dialog = dialog
+        self._update_extension_status()
         attach_to(dialog, self.panel)  # owned by the panel, so it opens (and stays) in front of it
         screen = self.panel.current_screen() or QGuiApplication.primaryScreen()
         place_beside(dialog, self.panel.geometry_for(1.0), screen, self.panel.side)
-        dialog.open()
+        open_beside(dialog, self.panel)
         self._bring_to_front(dialog)
 
     @staticmethod
     def _bring_to_front(window) -> None:
         window.raise_()
         window.activateWindow()
-        if QGuiApplication.platformName() == "windows":
-            win32.force_foreground(int(window.winId()))
+        if QGuiApplication.platformName() in ("windows", "cocoa"):
+            desktop.force_foreground(desktop.native_id(window))
 
     def _on_settings_closed(self, dialog: SettingsDialog, code: int) -> None:
         self._settings_dialog = None
+        kept, self._kept_since_settings = self._kept_since_settings, []
         if code == QDialog.DialogCode.Accepted:
             before = self.settings.history
             self.settings = dialog.result_settings()
             self._save()
+            profile = dialog.result_profile()
+            for learned in kept:  # learned while it was open: not lost to what it had
+                apply_learned(profile, learned)
+            if profile.to_dict() != self.profile.to_dict():
+                self.profile = profile
+                self._save_profile()
             self._apply_settings()
             if self._persist and before.screenshots and not self.settings.history.screenshots:
                 run_async(self.history.drop_screenshots, lambda _result, _error: None, self)
@@ -2229,6 +2881,24 @@ class SidelightApp(QObject):
         self._start_hotkeys()
 
 
+def _count(results: list[FieldResult], noun: str) -> str:
+    return f"{len(results)} {noun}{'s' if len(results) != 1 else ''}"
+
+
+def _left_line(result: FieldResult) -> str:
+    line = f"- {result.label}" + (" (required)" if result.required else "")
+    return line + (f": {result.detail}" if result.status == FAILED and result.detail else "")
+
+
+def leave_event_loop() -> None:
+    """End the event loop, and with it Sidelight. On a Mac not through AppKit's terminate:, which an open sheet
+    (Settings, on the panel) refuses; and, as QApplication.quit() does, only from inside the loop."""
+    if BACKEND != "macos":
+        QApplication.quit()
+    elif QThread.currentThread().loopLevel():
+        QApplication.exit(0)
+
+
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="sidelight", description="A helper at the side of your screen: talk to it and show it things."
@@ -2237,7 +2907,15 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--collapsed", action="store_true", help="start tucked away at the screen edge")
     parser.add_argument("--no-hotkeys", action="store_true", help="do not register global hotkeys")
     parser.add_argument(
-        "--quit", action="store_true", help="ask the Sidelight that's running to close (it tidies up first), then exit"
+        "--quit",
+        action="store_true",
+        help="ask the Sidelight that's running to close (it tidies up first), and exit once it has",
+    )
+    parser.add_argument(
+        "--permissions",
+        action="store_true",
+        help="a Mac: open Settings → Permissions, to give Sidelight what macOS asks for (in the Sidelight that's "
+        "running, or as it starts)",
     )
     parser.add_argument(
         "--self-test",
@@ -2275,12 +2953,11 @@ def setup_logging() -> None:
 
 def apply_theme(app: QApplication, theme: str = "light") -> None:
     """Activate a theme (light | dark | system) for the whole application."""
-    palette = set_theme(theme)
     hints = app.styleHints()
-    if theme == "system":
-        if hasattr(hints, "unsetColorScheme"):
-            hints.unsetColorScheme()
-    elif hasattr(hints, "setColorScheme"):  # keeps native bits (spin arrows, check boxes) in step with our palette
+    if theme == "system" and hasattr(hints, "unsetColorScheme"):
+        hints.unsetColorScheme()  # first: on a Mac the system's appearance is read from Qt
+    palette = set_theme(theme)
+    if theme != "system" and hasattr(hints, "setColorScheme"):  # native bits (spin arrows…) in step with our palette
         hints.setColorScheme(Qt.ColorScheme.Light if palette.name == "light" else Qt.ColorScheme.Dark)
     app.setFont(ui_font(10))
     arrow = write_glyph_file("chevron_down", palette.text_dim, 10, app_home() / "cache")
@@ -2294,22 +2971,28 @@ def run(argv: list[str] | None = None) -> int:
     setup_logging()
     if moved_from is not None:
         log.info("Brought the settings over from %s", moved_from)
-    win32.set_app_user_model_id("Sidelight.Desktop")
+    desktop.set_app_user_model_id("Sidelight.Desktop")
     app = QApplication(argv[:1])
+    desktop.prepare_app(app)
     app.setApplicationName("Sidelight")
     app.setApplicationDisplayName("Sidelight")
     app.setQuitOnLastWindowClosed(False)
     app.setWindowIcon(app_icon())
     instance_name = f"Sidelight-{getpass.getuser()}"
-    if args.quit:
-        return 0 if send(instance_name, QUIT) else 1
+    if args.quit:  # returns once it has closed (or 20 s later)
+        return 0 if send(instance_name, QUIT) and wait_until_gone(instance_name) else 1
     if args.self_test is not None:
         from sidelight.self_test import run_self_test
 
         return run_self_test(Path(args.self_test) if args.self_test else None)
 
+    if BACKEND == "macos" and not os.environ.get("TERM_PROGRAM"):  # started from the Finder, not a Terminal
+        from sidelight.platform.posix import adopt_login_path
+
+        added = adopt_login_path()
+        log.info("PATH: %d folder(s) of the login shell's added", len(added))
     instance = SingleInstance(instance_name)
-    if not instance.acquire() and not _start_anyway(instance):
+    if not instance.acquire(PERMISSIONS if args.permissions else SHOW) and not _start_anyway(instance):
         return 0
     unexpected = crash.begin_session(app_home())
     if unexpected:
@@ -2329,8 +3012,13 @@ def run(argv: list[str] | None = None) -> int:
         enable_hotkeys=not args.no_hotkeys,
         persist=not args.demo,
         discover_copilot=not args.demo,
+        enable_bridge=True,
     )
     instance.can_hand_over = controller.can_hand_over
+    if BACKEND == "macos":
+        app.aboutToQuit.connect(controller.tidy_up)
+    desktop.on_reopen(lambda: controller.on_instance_message(SHOW))  # a Mac: Sidelight.app opened again
+    desktop.on_quit(controller.quit)  # a Mac: Quit & Reopen, logging out
 
     def on_message(message: str) -> None:
         controller.on_instance_message(message)
@@ -2340,6 +3028,8 @@ def run(argv: list[str] | None = None) -> int:
 
     instance.message_received.connect(on_message)
     controller.start()
+    if args.permissions:
+        controller.show_permissions()
     if unexpected:
         controller.panel.show_status(
             "Sidelight closed unexpectedly last time. If it keeps happening, save a support report in Settings → "
@@ -2386,7 +3076,7 @@ def _start_anyway(instance: SingleInstance) -> bool:
     QMessageBox.warning(
         None,
         "Sidelight",
-        "The Sidelight that's running didn't close. Quit it from its tray icon (or end it in Task Manager), then "
+        f"The Sidelight that's running didn't close. Quit it from its {TRAY} (or end it in {TASK_MANAGER}), then "
         "start Sidelight again.",
     )
     return False

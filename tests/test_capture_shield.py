@@ -9,15 +9,16 @@ from PySide6.QtWidgets import QWidget
 from sidelight.capture.screens import ScreenGeom
 from sidelight.config import MemorySecretStore, Settings
 from sidelight.geometry import Rect
-from sidelight.platform import win32
-from sidelight.ui.capture_shield import HIDE_DELAY_MS, CaptureShield, shield
+from sidelight.platform import desktop
+from sidelight.ui.capture_shield import _FADED, HIDE_DELAY_MS, CaptureShield, shield
 
 
 @pytest.fixture
 def excluded(monkeypatch):
     """What Windows was last told for each window: hidden from capture (True) or not."""
     state: dict[int, bool] = {}
-    monkeypatch.setattr(win32, "set_capture_excluded", lambda hwnd, on: state.__setitem__(hwnd, on) or True)
+    monkeypatch.setattr(desktop, "set_capture_excluded", lambda hwnd, on: state.__setitem__(hwnd, on) or True)
+    monkeypatch.setattr(desktop, "CAPTURE_EXCLUSION_RELIABLE", True)  # as on Windows (a Mac has its own test)
     yield state
     shield.set_always_hidden(False)
 
@@ -99,3 +100,21 @@ def test_sidelight_hides_itself_only_while_it_takes_a_screenshot(excluded, sidel
     sidelight._without_sidelight_in_capture(lambda: grabs.append((excluded[note], excluded[panel])))
     assert grabs[-1] == (True, True) and len(grabs) == 2  # already hidden: no wait
     assert excluded[note] is True
+
+
+def test_on_a_mac_sidelight_also_fades_out_while_it_takes_its_own_screenshot(excluded, sidelight, qtbot, monkeypatch):
+    monkeypatch.setattr(desktop, "CAPTURE_EXCLUSION_RELIABLE", False)  # macOS 15: ScreenCaptureKit sees through it
+    faded = []
+    monkeypatch.setattr(type(sidelight.panel), "setWindowOpacity", lambda self, value: faded.append(value))
+    sidelight.settings.capture.exclude_panel_from_capture = True  # hidden from screen sharing all the time
+    sidelight._apply_settings()
+    sidelight.note.show_on(None, "Looking at Notepad…")
+    note, panel = int(sidelight.note.winId()), int(sidelight.panel.winId())
+    grabs = []
+    faded.clear()
+    sidelight._without_sidelight_in_capture(lambda: grabs.append((sidelight.note.property(_FADED), list(faded))))
+    qtbot.waitUntil(lambda: bool(grabs), timeout=HIDE_DELAY_MS * 20)
+    (note_faded, panel_faded), = grabs
+    assert note_faded is not None and sidelight.note.property(_FADED) is None  # invisible just for the screenshot
+    assert panel_faded == [0.0] and len(faded) == 2  # the panel too, and back
+    assert excluded[panel] is True and excluded[note] is True  # still out of screen sharing, as the setting says

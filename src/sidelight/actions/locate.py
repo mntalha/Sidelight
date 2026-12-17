@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from PySide6.QtCore import QObject, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPen
+from PySide6.QtGui import QColor, QFontMetricsF, QImage, QPainter, QPen
 
 from sidelight.actions.snippets import part_of, request_body
 from sidelight.actions.steps import click_steps
@@ -29,9 +29,10 @@ from sidelight.chat.streamer import describe_error
 from sidelight.geometry import Rect
 from sidelight.llm.base import ChatProvider
 from sidelight.llm.types import ImageInput, Message
+from sidelight.platform.accessibility import PlaceTarget
 from sidelight.platform.apps import is_browser
-from sidelight.platform.uia import PlaceTarget
 from sidelight.ui.markdown_render import split_fences
+from sidelight.ui.theme import system_font
 
 log = logging.getLogger(__name__)
 
@@ -187,7 +188,7 @@ def mark_image(image: QImage, geom: ScreenGeom, places: list[PlaceTarget], crop:
     sx = marked.width() / max(1, geom.physical.w)
     sy = marked.height() / max(1, geom.physical.h)
     size = max(13.0, marked.width() / 110)
-    font = QFont("Segoe UI")
+    font = system_font()
     font.setPixelSize(round(size))
     font.setBold(True)
     metrics = QFontMetricsF(font)

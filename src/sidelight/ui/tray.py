@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import sys
+
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
+
+from sidelight.platform.hotkeys import hotkey_label
+
+# On a Mac a click on a menu bar icon opens its menu (Show / tuck away is its first item); on Windows it toggles.
+CLICK_OPENS_MENU = sys.platform == "darwin"
 
 
 class Tray(QSystemTrayIcon):
@@ -34,9 +41,10 @@ class Tray(QSystemTrayIcon):
         return action
 
     def set_hotkeys(self, hotkeys: dict[str, str]) -> None:
-        self._toggle.setText("Show / tuck away" + (f"\t{hotkeys['toggle']}" if hotkeys.get("toggle") else ""))
-        self._region.setText("Take a screenshot…" + (f"\t{hotkeys['region']}" if hotkeys.get("region") else ""))
+        toggle, region = hotkey_label(hotkeys.get("toggle", "")), hotkey_label(hotkeys.get("region", ""))
+        self._toggle.setText("Show / tuck away" + (f"\t{toggle}" if toggle else ""))
+        self._region.setText("Take a screenshot…" + (f"\t{region}" if region else ""))
 
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
-        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+        if reason == QSystemTrayIcon.ActivationReason.Trigger and not CLICK_OPENS_MENU:
             self.toggle_requested.emit()

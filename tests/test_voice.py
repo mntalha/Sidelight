@@ -5,6 +5,8 @@ import pytest
 from PySide6.QtGui import QTextCursor
 
 from sidelight.config import VoiceSettings
+from sidelight.platform import DEFAULT_MIC
+from sidelight.platform.hotkeys import hotkey_label
 from sidelight.ui.composer import PLACEHOLDER, Composer
 from sidelight.voice import dictation as dictation_module
 from sidelight.voice import whisper
@@ -277,7 +279,7 @@ def test_settings_pick_and_test_a_microphone(qtbot, monkeypatch):
     qtbot.addWidget(dialog)
     combo = dialog.mic_combo
     assert [combo.itemText(i) for i in range(combo.count())] == [
-        "Windows default (Mic A)", "Mic A (full name)", "Mic B", "Gone mic (not connected)"
+        f"{DEFAULT_MIC} (Mic A)", "Mic A (full name)", "Mic B", "Gone mic (not connected)"
     ]
     assert combo.currentData() == "Gone mic"
     combo.setCurrentIndex(2)
@@ -294,7 +296,7 @@ def test_composer_dictation_states_and_text_insertion(qtbot):
     composer = Composer()
     qtbot.addWidget(composer)
     composer.set_hotkeys({"dictate": "Ctrl+Alt+D", "point": "Ctrl+Alt+P"})
-    assert "Ctrl+Alt+D" in composer.mic_button.toolTip() and not composer.level_meter.isVisibleTo(composer)
+    assert hotkey_label("Ctrl+Alt+D") in composer.mic_button.toolTip() and not composer.level_meter.isVisibleTo(composer)
     composer.set_dictation_state(LISTENING)
     assert composer.input.placeholderText() == "Speak now…" and composer.level_meter.isVisibleTo(composer)
     assert composer.mic_button.property("sidelightGlyph").startswith("mic_on|danger")
@@ -303,7 +305,7 @@ def test_composer_dictation_states_and_text_insertion(qtbot):
     composer.set_dictation_state(TRANSCRIBING)
     assert not composer.mic_button.isEnabled() and composer.hint.text() == "Transcribing…"
     composer.set_dictation_state(IDLE)
-    assert composer.input.placeholderText() == PLACEHOLDER and composer.hint.text().startswith("Ctrl+Alt+P")
+    assert composer.input.placeholderText() == PLACEHOLDER and composer.hint.text().startswith(hotkey_label("Ctrl+Alt+P"))
     composer.input.setPlainText("Explain")
     composer.input.moveCursor(composer.input.textCursor().MoveOperation.End)
     composer.insert_text("this error please")

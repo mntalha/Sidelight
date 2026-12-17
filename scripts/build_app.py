@@ -17,6 +17,11 @@ to the zip it writes the zip's SHA-256, to share with it.
 
 To sign the app: ``--no-zip`` stops after dist\\exe; sign dist\\exe\\Sidelight.exe; then ``--zip-only`` makes the zip
 (and its SHA-256) from dist\\exe as it is, without building again.
+
+On a Mac the same command builds dist/Sidelight.app (ad-hoc signed, with the Info.plist macOS needs: the microphone
+and Apple Events usage texts, and LSUIElement, so there's no Dock icon) and dist/Sidelight-<version>-macos-<arch>.zip
+with a README, made with ditto so the app's symbolic links survive; the same checks run first (provenance, the app's
+self-test).
 """
 
 from __future__ import annotations
@@ -25,6 +30,8 @@ import argparse
 import ast
 import hashlib
 import os
+import platform
+import plistlib
 import re
 import shutil
 import ssl
@@ -58,6 +65,7 @@ PYINSTALLER_OPTIONS = [
     "--collect-submodules", "markdown.extensions",
     "--collect-submodules", "keyring.backends",
     "--collect-data", "faster_whisper",  # the voice-activity model
+    "--collect-data", "sidelight",  # Sidelight's browser extension (sidelight/apply/chrome_extension)
     "--collect-binaries", "ctranslate2",
     "--copy-metadata", "Markdown",  # Markdown finds its extensions ("tables") through its package metadata
     "--copy-metadata", "keyring",
@@ -195,16 +203,18 @@ def pyinstaller_env() -> dict[str, str]:
 def check_provenance(toc: Path) -> None:
     """Stop if any file in the app came from outside this Python, its packages, Windows or the build itself."""
     entries = ast.literal_eval(toc.read_text(encoding="utf-8"))[0]
-    trusted = [Path(folder).resolve() for folder in (sys.prefix, sys.base_prefix, windows_dir(), WORK)]
+    trusted = [Path(folder).resolve() for folder in (sys.prefix, sys.base_prefix, windows_dir(), WORK, *mac_dirs())]
+    system = "macOS" if sys.platform == "darwin" else "Windows"
     strays = [
         f"{target}  (from {source})"
-        for target, source, _kind in entries
-        if not any(Path(source).resolve().is_relative_to(folder) for folder in trusted)
+        for target, source, kind in entries
+        if kind != "SYMLINK"  # a link inside the app (a Mac's frameworks), to another of its files
+        and not any(Path(source).resolve().is_relative_to(folder) for folder in trusted)
     ]
     if strays:
-        raise SystemExit("These came from outside this Python and Windows, so the app isn't packaged:\n  "
+        raise SystemExit(f"These came from outside this Python and {system}, so the app isn't packaged:\n  "
                          + "\n  ".join(strays))
-    print(f"All {len(entries)} files in the app come from this Python, its packages or Windows.", flush=True)
+    print(f"All {len(entries)} files in the app come from this Python, its packages or {system}.", flush=True)
 
 
 def sha256(path: Path) -> str:
@@ -269,6 +279,169 @@ def package(number: str) -> Path:
     return archive
 
 
+# ---- macOS: Sidelight.app -------------------------------------------------------------------------------------------
+
+MAC_APP = DIST / "Sidelight.app"
+MAC_README = "README-mac.txt"  # becomes README.txt in the zip
+MAC_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"  # only macOS's own tools, as on a Mac without yours
+MAC_ICON = (("icp4", 16), ("ic11", 32), ("icp5", 32), ("ic12", 64), ("ic07", 128), ("ic13", 256), ("ic08", 256),
+            ("ic14", 512), ("ic09", 512), ("ic10", 1024))  # the .icns entries iconutil writes: (type, pixels)
+MAC_FRAMEWORKS = ("objc", "Foundation", "AppKit", "Quartz", "ApplicationServices", "HIServices")  # loaded by name
+MAC_INFO = {
+    "CFBundleIdentifier": "com.sidelight.desktop",
+    "CFBundleName": "Sidelight",
+    "CFBundleDisplayName": "Sidelight",
+    "LSMinimumSystemVersion": "12.0",
+    "LSUIElement": True,  # no Dock icon, as there's no taskbar button on Windows: the panel and the menu bar icon
+    "NSHighResolutionCapable": True,
+    "NSMicrophoneUsageDescription": "Sidelight listens only while you dictate, and turns your speech into text on "
+    "this Mac.",
+    "NSAppleEventsUsageDescription": "Sidelight asks your browser for its open tabs when you pick a web page to read.",
+}
+
+
+def mac_dirs() -> list[Path]:
+    """On a Mac, the system's own folders, and Homebrew's when this Python is Homebrew's (its OpenSSL, xz… are)."""
+    if sys.platform != "darwin":
+        return []
+    folders = [Path("/System"), Path("/usr/lib")]
+    base = Path(sys.base_prefix).resolve()
+    folders += [brew for brew in (Path("/opt/homebrew"), Path("/usr/local")) if base.is_relative_to(brew)]
+    return folders
+
+
+def icns_bytes(pngs: dict[int, bytes]) -> bytes:
+    """A macOS .icns holding one PNG per entry of :data:`MAC_ICON` (how macOS 10.7 and later store icons)."""
+    body = b"".join(kind.encode("ascii") + struct.pack(">I", 8 + len(pngs[size])) + pngs[size] for kind, size in MAC_ICON)
+    return b"icns" + struct.pack(">I", 8 + len(body)) + body
+
+
+def mac_icon_pngs() -> dict[int, bytes]:
+    """The logo with the margin macOS icons have around their tile (a tenth on each side)."""
+    sizes = sorted({size for _kind, size in MAC_ICON})
+    tiles = dict(icon_pngs(tuple(round(size * 0.8) for size in sizes)))
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
+    from PySide6.QtGui import QImage, QPainter
+
+    pngs = {}
+    for size in sizes:
+        canvas = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
+        canvas.fill(Qt.GlobalColor.transparent)
+        tile = QImage.fromData(tiles[round(size * 0.8)], "PNG")
+        painter = QPainter(canvas)
+        painter.drawImage((size - tile.width()) // 2, (size - tile.height()) // 2, tile)
+        painter.end()
+        data = QByteArray()
+        buffer = QBuffer(data)
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        canvas.save(buffer, "PNG")
+        buffer.close()
+        pngs[size] = bytes(data.data())
+    return pngs
+
+
+def mac_pyinstaller_options() -> list[str]:
+    """:data:`PYINSTALLER_OPTIONS` without what's only for Windows, with the pyobjc frameworks Sidelight loads by
+    name."""
+    options = list(PYINSTALLER_OPTIONS)
+    at = options.index("comtypes.gen")
+    del options[at - 1 : at + 1]
+    for framework in MAC_FRAMEWORKS:
+        options += ["--hidden-import", framework]
+    return [*options, "--osx-bundle-identifier", MAC_INFO["CFBundleIdentifier"]]
+
+
+def write_info_plist(app: Path, number: str) -> None:
+    """What macOS reads about the app: :data:`MAC_INFO` and the version."""
+    path = app / "Contents" / "Info.plist"
+    with path.open("rb") as file:
+        info = plistlib.load(file)
+    info.update(MAC_INFO, CFBundleShortVersionString=number, CFBundleVersion=number)
+    with path.open("wb") as file:
+        plistlib.dump(info, file)
+
+
+def sign_mac_app(app: Path) -> None:
+    """Ad-hoc signing (an Apple Silicon Mac only runs signed code): no Developer ID, so Gatekeeper asks once."""
+    subprocess.run(["/usr/bin/codesign", "--force", "--deep", "--sign", "-", str(app)], check=True)
+    subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app)], check=True)
+
+
+def mac_self_test(app: Path) -> None:
+    """The built app's self-test, without a window (offscreen Qt) and with only macOS's tools on PATH; the Mac's own
+    Qt platform plugin must be in the app too."""
+    if not any(app.rglob("libqcocoa.dylib")):
+        raise SystemExit("Qt's macOS platform plugin (libqcocoa.dylib) isn't in the app.")
+    report = WORK / "self-test.txt"
+    report.unlink(missing_ok=True)
+    env = dict(os.environ, SIDELIGHT_HOME=str(WORK / "self-test-home"), PATH=MAC_PATH, QT_QPA_PLATFORM="offscreen")
+    executable = app / "Contents" / "MacOS" / "Sidelight"
+    result = subprocess.run([str(executable), "--self-test", str(report)], env=env, timeout=600, check=False)
+    print(report.read_text(encoding="utf-8") if report.exists() else "(the app wrote no self-test report)", flush=True)
+    if result.returncode != 0:
+        raise SystemExit(f"The built app's self-test failed (exit code {result.returncode}): see above.")
+
+
+def package_mac(number: str, app: Path) -> Path:
+    """dist/Sidelight-<number>-macos-<arch>.zip (the app and a README in a folder), and its SHA-256 next to it."""
+    folder = WORK / "zip" / f"Sidelight-{number}"
+    shutil.rmtree(folder.parent, ignore_errors=True)
+    folder.mkdir(parents=True)
+    subprocess.run(["/usr/bin/ditto", str(app), str(folder / "Sidelight.app")], check=True)
+    shutil.copy2(PACKAGING / MAC_README, folder / "README.txt")
+    archive = DIST / f"Sidelight-{number}-macos-{platform.machine()}.zip"
+    archive.unlink(missing_ok=True)
+    subprocess.run(["/usr/bin/ditto", "-c", "-k", "--keepParent", str(folder), str(archive)], check=True)
+    digest = sha256(archive).lower()  # as shasum -a 256 shows it
+    (DIST / f"{archive.name}.sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii")
+    print(f"Built {archive} ({archive.stat().st_size / 1024 ** 2:.0f} MB), to share")
+    print(f"SHA-256 {digest}: share it with the zip (it's also in {archive.name}.sha256)")
+    return archive
+
+
+def build_mac(args: argparse.Namespace) -> int:
+    if args.zip_only:
+        if not (MAC_APP / "Contents" / "MacOS" / "Sidelight").is_file():
+            raise SystemExit(f"There's no app in {MAC_APP} to zip: build it first (scripts/build_app.py --no-zip).")
+        package_mac(version(), MAC_APP)
+        return 0
+    try:
+        import PyInstaller  # noqa: F401
+    except ImportError:
+        raise SystemExit(f'PyInstaller is missing: "{sys.executable}" -m pip install -e ".[build]"') from None
+    check_build_python()
+
+    number = version()
+    WORK.mkdir(parents=True, exist_ok=True)
+    print(f"Building Sidelight {number} with Python {sys.version.split()[0]} and {ssl.OPENSSL_VERSION}...", flush=True)
+    icon = WORK / "Sidelight.icns"
+    icon.write_bytes(icns_bytes(mac_icon_pngs()))
+    command = [
+        sys.executable, "-m", "PyInstaller", *mac_pyinstaller_options(),
+        "--icon", str(icon),
+        "--distpath", str(WORK / "dist"),
+        "--workpath", str(WORK / "build"),
+        "--specpath", str(WORK),
+        str(PACKAGING / "sidelight_main.py"),
+    ]
+    env = pyinstaller_env()
+    env["PATH"] = MAC_PATH
+    subprocess.run(command, cwd=ROOT, env=env, check=True)
+    check_provenance(WORK / "build" / "Sidelight" / "COLLECT-00.toc")
+    built = WORK / "dist" / "Sidelight.app"
+    write_info_plist(built, number)
+    sign_mac_app(built)
+    print("Testing the built app...", flush=True)
+    mac_self_test(built)
+
+    shutil.rmtree(MAC_APP, ignore_errors=True)
+    subprocess.run(["/usr/bin/ditto", str(built), str(MAC_APP)], check=True)
+    print(f"Built {MAC_APP}: open it from there, or drag it to Applications.")
+    if not args.no_zip:
+        package_mac(number, MAC_APP)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--no-zip", action="store_true", help="stop after building and testing dist/exe")
@@ -278,8 +451,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.no_zip and args.zip_only:
         parser.error("--no-zip and --zip-only don't go together")
+    if sys.platform == "darwin":
+        return build_mac(args)
     if sys.platform != "win32":
-        raise SystemExit("The app is built on Windows.")
+        raise SystemExit("The app is built on Windows or a Mac.")
     if args.zip_only:
         if not (EXE_DIR / "Sidelight.exe").is_file():
             raise SystemExit(f"There's no app in {EXE_DIR} to zip: build it first (scripts\\build_app.py --no-zip).")

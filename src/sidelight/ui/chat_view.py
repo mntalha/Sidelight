@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 
 from sidelight.actions.steps import looks_like_instruction
 from sidelight.capture.models import CommandOutput, KeptAttachment, ScreenCapture, WebPage
+from sidelight.platform.hotkeys import hotkey_label, shortcut_label
 from sidelight.ui.dialogs import attach_to
 from sidelight.ui.history_view import RecentRow
 from sidelight.ui.icons import logo_pixmap, set_glyph
@@ -555,7 +556,8 @@ class EmptyState(QWidget):
             self._recent_list.addWidget(row)
             row.show()
         self.show_all.setText(
-            f'<a href="history" style="color: {PALETTE.accent}; text-decoration: none;">Show all chats</a> (Ctrl+H)'
+            f'<a href="history" style="color: {PALETTE.accent}; text-decoration: none;">Show all chats</a> '
+            f"({shortcut_label('Ctrl+H')})"
         )
         self.recent.setVisible(bool(self.recent_rows))
 
@@ -567,8 +569,8 @@ class EmptyState(QWidget):
             (hotkeys.get("point"), "show it whatever is under your mouse"),
             (hotkeys.get("toggle"), "show / tuck away this panel"),
         ]
-        lines = [f"{key.format(html.escape(k))} &nbsp;{what}" for k, what in rows if k]
-        lines.append(f"{key.format('Ctrl+V')} &nbsp;paste an image")
+        lines = [f"{key.format(html.escape(hotkey_label(k)))} &nbsp;{what}" for k, what in rows if k]
+        lines.append(f"{key.format(shortcut_label('Ctrl+V'))} &nbsp;paste an image")
         self.tips.setText("<br>".join(lines))
         if is_demo:
             self.model_hint.setTextFormat(Qt.TextFormat.RichText)

@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QTextCursor
+from PySide6.QtGui import QAction, QColor, QImage, QPainter, QTextCursor
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
 
 from sidelight.capture.models import CommandOutput, ScreenCapture, WebPage
 from sidelight.capture.screens import encode_png
+from sidelight.platform import DEFAULT_MIC
+from sidelight.platform.hotkeys import hotkey_label, shortcut_label
 from sidelight.ui.chat_view import CaptureThumb, output_tooltip
 from sidelight.ui.icons import set_glyph
 from sidelight.ui.mic_picker import MicMonitor, MicPicker, draw_level_bars
@@ -190,6 +192,11 @@ class Composer(QFrame):
     stop_requested = Signal()
     fill_requested = Signal()  # the Fill button: click a text box, the model fills it
     agent_requested = Signal(str)  # the Do it button: Sidelight does the typed task in a window the user picks
+    apply_requested = Signal()  # Autofill: the job application in the user's browser tab, or the application browser
+    remember_requested = Signal()  # Autofill's menu: remember the answers the user filled in themselves
+    apply_extension_requested = Signal()  # Autofill's menu: set Autofill up in the user's own browser
+    apply_browser_requested = Signal()  # Autofill's menu: open the application browser
+    apply_profile_requested = Signal()  # Autofill's menu: Settings → Apply
     page_requested = Signal()
     dictate_requested = Signal()
     microphone_chosen = Signal(str)  # a microphone's name ("" = the Windows default)
@@ -281,6 +288,8 @@ class Composer(QFrame):
         self.hint = ElidedLabel()
         self.hint.setObjectName("Faint")
         bar.addWidget(self.hint, 1)  # takes the room up to the send button, shortened with "…" when narrow
+        self.apply_button = self._build_apply_button()
+        bar.addWidget(self.apply_button)
         self.agent_button = QToolButton()
         self.agent_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.agent_button.clicked.connect(lambda: self.agent_requested.emit(self.input.toPlainText().strip()))
@@ -296,6 +305,39 @@ class Composer(QFrame):
         layout.addLayout(bar)
         self.set_busy(False)
         self.set_dictation_state("idle")
+
+    def _build_apply_button(self) -> QToolButton:
+        """Autofill, small, next to Do it; its arrow has Remember my answers, setting Autofill up in the browser, the
+        application browser and the profile."""
+        button = QToolButton()
+        set_glyph(button, "apply", "text_dim", 16)
+        button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        button.setToolTip(plain_tooltip(
+            "Autofill: fill in the job application in the tab you're looking at in your browser (with Sidelight's "
+            "extension) or in the application browser, from your profile (Settings → Apply). You check every value "
+            "first, and it never submits.\nThe arrow: Remember my answers, setting Autofill up in your browser, the "
+            "application browser and your profile."
+        ))
+        button.setAccessibleName("Autofill a job application")
+        button.clicked.connect(self.apply_requested)
+        menu = QMenu(button)
+        for text, signal in (
+            ("Autofill this application", self.apply_requested),
+            ("Remember my answers", self.remember_requested),
+            (None, None),
+            ("Set up Autofill in my browser…", self.apply_extension_requested),
+            ("Open the application browser", self.apply_browser_requested),
+            ("Applicant profile…", self.apply_profile_requested),
+        ):
+            if text is None:
+                menu.addSeparator()
+                continue
+            action = QAction(text, menu)
+            action.triggered.connect(signal)
+            menu.addAction(action)
+        button.setMenu(menu)
+        self.apply_menu = menu
+        return button
 
     # ---- captures ----------------------------------------------------------------------------------------
 
@@ -342,7 +384,9 @@ class Composer(QFrame):
             self.send_button.setAccessibleName("Stop generating")
         else:
             set_glyph(self.send_button, "send", "on_accent", 16)
-            self.send_button.setToolTip("Send (Enter) · new line: Shift+Enter")
+            self.send_button.setToolTip(
+                f"Send ({shortcut_label('Enter')}) · new line: {shortcut_label('Shift+Enter')}"
+            )
             self.send_button.setAccessibleName("Send")
 
     def set_environment(self, name: str) -> None:
@@ -363,6 +407,7 @@ class Composer(QFrame):
         self.env_button.setAccessibleName(f"Environment: {name or 'none'}")
 
     def set_hotkeys(self, hotkeys: dict[str, str]) -> None:
+        hotkeys = {action: hotkey_label(keys) for action, keys in hotkeys.items()}  # "⌃⌥F" on a Mac
         fill = hotkeys.get("fill")
         tip = "Fill a text box: click the box next, and the model writes what belongs there"
         self.fill_button.setToolTip(f"{tip} (or point at it and press {fill})" if fill else tip)
@@ -398,9 +443,9 @@ class Composer(QFrame):
         # Microphone names come from the devices: shown as written, never as markup.
         self.mic_button.setToolTip(plain_tooltip(
             (f"Stop and transcribe{key}" if listening else f"Dictate instead of typing{key}")
-            + f"\nMicrophone: {self.microphone or 'Windows default'} (right-click or the arrow to change)"
+            + f"\nMicrophone: {self.microphone or DEFAULT_MIC} (right-click or the arrow to change)"
         ))
-        self.mic_menu_button.setToolTip(plain_tooltip(f"Choose the microphone · now: {self.microphone or 'Windows default'}"))
+        self.mic_menu_button.setToolTip(plain_tooltip(f"Choose the microphone · now: {self.microphone or DEFAULT_MIC}"))
         self.level_meter.setVisible(listening)
         if not listening:
             self.level_meter.set_level(0.0)

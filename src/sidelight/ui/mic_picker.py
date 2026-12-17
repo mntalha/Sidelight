@@ -14,6 +14,7 @@ from PySide6.QtCore import QObject, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtWidgets import QWidget
 
+from sidelight.platform import DEFAULT_MIC, OS_NAME
 from sidelight.ui.popup_list import ChoiceRow, PopupList
 from sidelight.ui.theme import PALETTE
 from sidelight.voice.audio import (
@@ -214,10 +215,10 @@ class MicPicker(PopupList):
         names = [mic.name for mic in mics]
         default_listen = default if default in names else ""
         default_label = next((mic.label for mic in mics if mic.name == default), default)
-        rows = [MicRow("", "Windows default", default_label or "The microphone Windows uses", listen=default_listen)]
+        rows = [MicRow("", DEFAULT_MIC, default_label or f"The microphone {OS_NAME} uses", listen=default_listen)]
         rows += [MicRow(mic.name, mic.label, listen=mic.name) for mic in mics]
         if self.current and self.current not in names:
-            rows.append(MicRow(self.current, self.current, "Not connected: Sidelight uses the Windows default", listen=None))
+            rows.append(MicRow(self.current, self.current, f"Not connected: Sidelight uses the {DEFAULT_MIC}", listen=None))
         for row in rows:
             row.setChecked(row.name == self.current)
         self.set_status("" if mics else "No microphones found. Plug one in, then open this again.")

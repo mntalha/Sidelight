@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import sys
+
 from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QScreen
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QDialog, QWidget
 
 GAP = 12
 FRAME_ALLOWANCE = 40  # title bar and borders; a window's frame size is only known once it has been shown
@@ -25,6 +27,21 @@ def attach_to(window: QWidget, host: QWidget) -> None:
     top.winId()
     if window.windowHandle() is not None and top.windowHandle() is not None:
         window.windowHandle().setTransientParent(top.windowHandle())
+
+
+def open_beside(dialog: QDialog, host: QWidget) -> None:
+    """Open ``dialog`` window-modal to ``host`` (after :func:`attach_to`), as ``QDialog.open()`` does. On a Mac,
+    ``open()`` would turn it into a sheet hanging off the panel (and no longer always on top): there it's shown as a
+    window of its own instead, still tied to the panel."""
+    if sys.platform != "darwin":
+        dialog.open()
+        return
+    dialog.setWindowModality(Qt.WindowModality.WindowModal)
+    dialog.show()
+    top = host.window()
+    handle, owner = dialog.windowHandle(), top.windowHandle()
+    if handle is not None and owner is not None and handle.transientParent() is None:
+        handle.setTransientParent(owner)
 
 
 def place_beside(window: QWidget, anchor: QRect, screen: QScreen, side: str, gap: int = GAP) -> None:

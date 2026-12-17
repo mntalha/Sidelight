@@ -1,6 +1,7 @@
 """Filling the field under the mouse: suggestion cleanup, the request, and the fill pipeline with fakes."""
 
 import os
+import sys
 import threading
 from concurrent.futures import Future
 from types import SimpleNamespace
@@ -22,6 +23,7 @@ from sidelight.capture.models import WebPage
 from sidelight.config import CaptureSettings, MemorySecretStore, ProviderSettings, Settings
 from sidelight.geometry import Rect
 from sidelight.llm.base import ChatProvider
+from sidelight.platform.hotkeys import shortcut_label
 from sidelight.platform.input import INPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_V, chord_inputs
 from sidelight.platform.uia import (
     COMBO_BOX,
@@ -114,6 +116,7 @@ def test_fill_request_keeps_page_text_in_its_block_and_the_chat_out_without_inst
     )
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' SendInput structures (their sizes differ elsewhere)")
 def test_keyboard_chord_events():
     events = chord_inputs(VK_CONTROL, VK_V)
     assert [(e.u.ki.wVk, e.u.ki.dwFlags) for e in events] == [
@@ -270,13 +273,13 @@ class ScriptedProvider(ChatProvider):
 
 @pytest.fixture
 def env(qtbot, monkeypatch):
-    monkeypatch.setattr(fill_module.win32, "root_window_at", lambda x, y: HWND)
-    monkeypatch.setattr(fill_module.win32, "window_pid", lambda hwnd: os.getpid() + 1)
-    monkeypatch.setattr(fill_module.win32, "describe_window", lambda hwnd: ("notepad.exe", "Untitled - Notepad"))
-    monkeypatch.setattr(fill_module.win32, "foreground_window", lambda: HWND)
-    monkeypatch.setattr(fill_module.win32, "root_of", lambda hwnd: hwnd)
-    monkeypatch.setattr(fill_module.win32, "force_foreground", lambda hwnd: True)
-    monkeypatch.setattr(fill_module.win32, "window_rect", lambda hwnd: None)
+    monkeypatch.setattr(fill_module.desktop, "root_window_at", lambda x, y: HWND)
+    monkeypatch.setattr(fill_module.desktop, "window_pid", lambda hwnd: os.getpid() + 1)
+    monkeypatch.setattr(fill_module.desktop, "describe_window", lambda hwnd: ("notepad.exe", "Untitled - Notepad"))
+    monkeypatch.setattr(fill_module.desktop, "foreground_window", lambda: HWND)
+    monkeypatch.setattr(fill_module.desktop, "root_of", lambda hwnd: hwnd)
+    monkeypatch.setattr(fill_module.desktop, "force_foreground", lambda hwnd: True)
+    monkeypatch.setattr(fill_module.desktop, "window_rect", lambda hwnd: None)
     created = []
 
     def make(uia: FakeUIA, settings: CaptureSettings | None = None, **keyboard_options):
@@ -330,7 +333,7 @@ def test_sets_the_value_when_the_field_cannot_take_focus(env, qtbot):
 
 
 def test_never_types_into_another_window(env, qtbot, monkeypatch):
-    monkeypatch.setattr(fill_module.win32, "foreground_window", lambda: 999)  # something else took the focus
+    monkeypatch.setattr(fill_module.desktop, "foreground_window", lambda: 999)  # something else took the focus
     uia = FakeUIA(field_info())
     filler, keyboard = env(uia)
     kind, result = run(filler, qtbot, ScriptedProvider("Hello"))
@@ -380,7 +383,7 @@ def test_no_paste_when_the_clipboard_cannot_be_put_back(env, qtbot):
 
 def test_no_keys_when_another_window_takes_the_focus_at_the_last_moment(env, qtbot, monkeypatch):
     def switch():
-        monkeypatch.setattr(fill_module.win32, "foreground_window", lambda: 999)
+        monkeypatch.setattr(fill_module.desktop, "foreground_window", lambda: 999)
 
     uia = FakeUIA(field_info())
     filler, keyboard = env(uia, before_keys=switch)
@@ -389,7 +392,7 @@ def test_no_keys_when_another_window_takes_the_focus_at_the_last_moment(env, qtb
 
 
 def test_never_types_when_the_window_is_unknown(env, qtbot, monkeypatch):
-    monkeypatch.setattr(fill_module.win32, "root_window_at", lambda x, y: 0)
+    monkeypatch.setattr(fill_module.desktop, "root_window_at", lambda x, y: 0)
     uia = FakeUIA(field_info())
     filler, keyboard = env(uia)
     kind, result = run(filler, qtbot, ScriptedProvider("Hello"))
@@ -425,7 +428,7 @@ def test_model_errors_are_reported(env, qtbot):
 
 
 def test_browser_fields_include_the_page(env, qtbot, monkeypatch):
-    monkeypatch.setattr(fill_module.win32, "describe_window", lambda hwnd: ("msedge.exe", "Contoso"))
+    monkeypatch.setattr(fill_module.desktop, "describe_window", lambda hwnd: ("msedge.exe", "Contoso"))
     page = PageText("Contoso signup", "https://contoso.com/signup", "Company size: 50-200 employees")
     uia = FakeUIA(field_info(name="Company size"), page=page)
     filler, _ = env(uia)
@@ -443,7 +446,7 @@ def test_browser_fields_include_the_page(env, qtbot, monkeypatch):
 
 
 def test_a_suggestion_for_a_web_page_waits_for_the_users_ok(env, qtbot, monkeypatch):
-    monkeypatch.setattr(fill_module.win32, "describe_window", lambda hwnd: ("chrome.exe", "Contoso"))
+    monkeypatch.setattr(fill_module.desktop, "describe_window", lambda hwnd: ("chrome.exe", "Contoso"))
     uia = FakeUIA(field_info(name="Comment"))
     filler, keyboard = env(uia)
     reviews = []
@@ -465,7 +468,7 @@ def test_a_suggestion_for_a_web_page_waits_for_the_users_ok(env, qtbot, monkeypa
 
 
 def test_refuses_to_fill_sidelight_itself(env, qtbot, monkeypatch):
-    monkeypatch.setattr(fill_module.win32, "window_pid", lambda hwnd: os.getpid())
+    monkeypatch.setattr(fill_module.desktop, "window_pid", lambda hwnd: os.getpid())
     filler, _ = env(FakeUIA(field_info()))
     messages = []
     filler.failed.connect(messages.append)
@@ -495,9 +498,9 @@ def test_put_replaces_a_single_line_field(env, qtbot):
 
 
 def test_a_put_that_must_not_pull_the_window_forward_sets_the_value_instead(env, qtbot, monkeypatch):
-    monkeypatch.setattr(fill_module.win32, "foreground_window", lambda: 999)  # the user is in another app
+    monkeypatch.setattr(fill_module.desktop, "foreground_window", lambda: 999)  # the user is in another app
     fronted = []
-    monkeypatch.setattr(fill_module.win32, "force_foreground", lambda hwnd: fronted.append(hwnd) or True)
+    monkeypatch.setattr(fill_module.desktop, "force_foreground", lambda hwnd: fronted.append(hwnd) or True)
     uia = FakeUIA(field_info())
     filler, keyboard = env(uia)
     outcome = {}
@@ -578,6 +581,7 @@ def sidelight(qtbot):
     app.pointer.shutdown()
 
 
+@pytest.mark.accessibility
 def test_fill_needs_a_real_model(sidelight):
     sidelight.fill_at_cursor(at=(5, 5))
     assert "needs a real model" in sidelight.panel.content.status.text() and not sidelight.filler.busy
@@ -608,6 +612,7 @@ def test_a_web_page_suggestion_is_shown_on_screen_before_it_goes_in(sidelight, q
     assert "copy it in yourself" in sidelight.panel.chat.messages()[-1].text and len(cancelled) == 3
 
 
+@pytest.mark.accessibility
 def test_fill_uses_the_typed_instructions_and_reports_the_result(sidelight, qtbot, monkeypatch):
     sidelight.settings.providers["ollama"].models = ["llava"]
     sidelight.settings.provider, sidelight.settings.model = "ollama", "llava"
@@ -629,7 +634,7 @@ def test_fill_uses_the_typed_instructions_and_reports_the_result(sidelight, qtbo
     sidelight._on_filled(FillResult(field_info(), "I'm in!", "outlook.exe", "paste", True, "reply that I'm in"))
     assert sidelight.panel.composer.input.toPlainText() == ""
     assert "Filled **Subject** in outlook" in sidelight.panel.chat.messages()[-1].text
-    assert "Ctrl+Z" in sidelight.panel.content.status.text()
+    assert shortcut_label("Ctrl+Z") in sidelight.panel.content.status.text()
     sidelight._on_filled(FillResult(field_info(value="old ``` draft"), "new", "notepad.exe", "value", True))
     text = sidelight.panel.chat.messages()[-1].text
     assert "It replaced this text" in text and "````text\nold ``` draft\n````" in text  # no undo: keep the old text

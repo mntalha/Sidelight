@@ -1,8 +1,9 @@
 """``Sidelight --self-test [REPORT]``: check that every part Sidelight needs loads, then exit.
 
 For the packaged app (and for support): one line per part, "ok" or "FAIL" with the reason, written to REPORT (or
-printed) and to the log. Exit code 0 when everything loaded, 1 otherwise. Nothing is sent anywhere and no settings
-change.
+printed) and to the log. Exit code 0 when everything loaded, 1 otherwise. On a Mac it also says which privacy
+permissions are still to give ("needs", with where to give them): that's not a failure, the parts are all there.
+Nothing is sent anywhere and no settings change.
 """
 
 from __future__ import annotations
@@ -36,6 +37,65 @@ def _ui_automation() -> str:
     finally:
         service.shutdown()
     return f"working (focus: {focus.control_type if focus is not None else 'nothing'})"
+
+
+class NeedsPermission(Exception):  # noqa: N818 - it's not an error: the part works once the user allows it
+    """A part that loaded but can't work until the user gives it a permission (macOS privacy settings)."""
+
+
+def _mac_accessibility() -> str:
+    from sidelight.platform.macos import api
+
+    problem = api.available()
+    if problem:
+        raise RuntimeError(problem)
+    objc = api.objc()
+    return f"the macOS Accessibility API through pyobjc {getattr(objc, '__version__', '')}".rstrip()
+
+
+def _mac_permission(permission: str) -> Callable[[], str]:
+    def check() -> str:
+        from sidelight.platform.macos import permissions
+
+        name = permissions.NAMES[permission]
+        if permission == "microphone" and permissions.microphone_state() in ("not asked yet", ""):
+            return f"macOS asks {permissions.holder()} the first time dictation listens"
+        if permissions.granted(permission):
+            return f"given to {permissions.holder()}"
+        restart = " (then quit and start Sidelight again)" if permission == "screen_recording" else ""
+        raise NeedsPermission(
+            f"not given yet: turn on {permissions.holder()} in System Settings → Privacy & Security → {name}{restart}"
+        )
+
+    return check
+
+
+def _mac_hotkeys() -> str:
+    from sidelight.platform.macos.hotkeys import load_carbon
+
+    carbon = load_carbon()
+    if not carbon.RegisterEventHotKey:
+        raise RuntimeError("Carbon has no RegisterEventHotKey")
+    return "Carbon RegisterEventHotKey (needs no permission)"
+
+
+def _linux_desktop() -> str:
+    return "Linux: chat, dictation, screenshots and Run; Do it, Fill, Show where and page reading aren't there yet"
+
+
+def _desktop_checks() -> list[tuple[str, Callable[[], str]]]:
+    """What reads and uses other apps' windows on this system."""
+    if sys.platform == "win32":
+        return [("UI Automation", _ui_automation)]
+    if sys.platform == "darwin":
+        return [
+            ("Accessibility", _mac_accessibility),
+            ("Accessibility permission", _mac_permission("accessibility")),
+            ("Screen Recording permission", _mac_permission("screen_recording")),
+            ("Microphone permission", _mac_permission("microphone")),
+            ("Global hotkeys", _mac_hotkeys),
+        ]
+    return [("Desktop", _linux_desktop)]
 
 
 def _speech() -> str:
@@ -92,15 +152,30 @@ def _network() -> str:
     return f"httpx {httpx.__version__}, TLS certificates found"
 
 
+def _browser_extension() -> str:
+    from sidelight.apply import bridge_host  # noqa: F401 - what the browser starts for the extension
+    from sidelight.apply.extension import BUNDLED, EXTENSION_ID, bundled_manifest, extension_id
+
+    manifest = bundled_manifest()
+    if extension_id(manifest) != EXTENSION_ID:
+        raise RuntimeError(f"its key doesn't give the ID {EXTENSION_ID}")
+    files = ["background.js", *manifest["icons"].values()]
+    missing = [name for name in files if not (BUNDLED / name).is_file()]
+    if missing:
+        raise RuntimeError(f"{', '.join(missing)} missing from {BUNDLED}")
+    return f"Sidelight's extension {manifest['version']} ({EXTENSION_ID}) and its native messaging host"
+
+
 CHECKS: list[tuple[str, Callable[[], str]]] = [
     ("Qt", _qt),
-    ("UI Automation", _ui_automation),
+    *_desktop_checks(),
     ("Speech (Whisper)", _speech),
     ("Microphones", _microphones),
     ("Key store", _key_store),
     ("GitHub Copilot SDK", _copilot),
     ("Rendering", _rendering),
     ("Network", _network),
+    ("Browser extension", _browser_extension),
 ]
 
 
@@ -109,18 +184,27 @@ def run_self_test(report: Path | None = None, checks: list[tuple[str, Callable[[
     from sidelight import __version__
 
     lines = [f"Sidelight {__version__} self-test ({'packaged app' if getattr(sys, 'frozen', False) else 'Python'})"]
-    failed = 0
+    failed = needed = 0
     for name, check in checks if checks is not None else CHECKS:
         started = time.monotonic()
         try:
             detail = check()
+        except NeedsPermission as exc:
+            needed += 1
+            lines.append(f"needs {name}: {exc}")
+            continue
         except Exception as exc:  # noqa: BLE001 - every failure is reported, then the next part is checked
             failed += 1
             lines.append(f"FAIL  {name}: {exc.__class__.__name__}: {exc}")
             lines += [f"      {line}" for line in traceback.format_exc().strip().splitlines()[-4:]]
             continue
         lines.append(f"ok    {name}: {detail} ({time.monotonic() - started:.1f} s)")
-    lines.append("All checks passed." if not failed else f"{failed} check(s) failed.")
+    if failed:
+        lines.append(f"{failed} check(s) failed.")
+    elif needed:
+        lines.append(f"All checks passed; {needed} permission(s) still to give (see “needs” above).")
+    else:
+        lines.append("All checks passed.")
     text = "\n".join(lines)
     log.info("Self-test:\n%s", text)
     if report is not None:

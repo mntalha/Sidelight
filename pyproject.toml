@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "sidelight"
 version = "0.1.0"
-description = "A helper at the side of your Windows screen: talk to it and show it things, so it sees what you see."
+description = "A helper at the side of your screen (Windows, macOS): talk to it and show it things, so it sees what you see."
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "Talha Kilic" }]
@@ -18,15 +18,21 @@ dependencies = [
   "azure-identity>=1.15",
   "github-copilot-sdk>=1.0; python_version >= '3.11'",
   "comtypes>=1.4; sys_platform == 'win32'",
+  # macOS: windows, events, the pasteboard and the Accessibility API (sidelight.platform.macos)
+  "pyobjc-framework-Cocoa>=10.3; sys_platform == 'darwin'",
+  "pyobjc-framework-Quartz>=10.3; sys_platform == 'darwin'",
+  "pyobjc-framework-ApplicationServices>=10.3; sys_platform == 'darwin'",
   "numpy>=1.24",
   "faster-whisper>=1.1",
   "sounddevice>=0.5",
   "filelock>=4.2.1",  # pulled in by faster-whisper (huggingface_hub); 4.2.0 has known vulnerabilities
+  "websocket-client>=1.8",  # Apply: talking to the application browser (Chrome DevTools Protocol)
+  "pypdf>=5",  # Apply: the text of a CV in PDF, for drafted answers
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-qt>=4.4", "ruff>=0.6"]
-build = ["pyinstaller>=6.10"]  # scripts/build_app.py: the one-click Windows app
+build = ["pyinstaller>=6.10"]  # scripts/build_app.py: the one-click app (Windows; Sidelight.app on a Mac)
 
 [project.gui-scripts]
 sidelight = "sidelight.__main__:main"
@@ -34,10 +40,16 @@ sidelight = "sidelight.__main__:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"sidelight.apply" = ["chrome_extension/*.json", "chrome_extension/*.js", "chrome_extension/icons/*.png"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 qt_api = "pyside6"
 addopts = "-q"
+markers = [
+  "accessibility: needs this OS's accessibility backend (UI Automation on Windows, the Accessibility API on macOS); skipped where there is none yet (Linux)",
+]
 
 [tool.ruff]
 line-length = 110

@@ -279,7 +279,7 @@ def test_mask_outside_keeps_only_the_traced_area(qapp):
 
 @pytest.fixture
 def selector(qtbot, monkeypatch):
-    monkeypatch.setattr("sidelight.platform.win32.top_level_windows", lambda exclude_pid=None: [])
+    monkeypatch.setattr("sidelight.platform.desktop.top_level_windows", lambda exclude_pid=None: [])
     monkeypatch.setattr("sidelight.capture.overlay.grab_screen", lambda geom: _filled(geom))
     settings = CaptureSettings(max_image_side=100, snip_mode="freeform", auto_send=True)
     region = RegionSelector(lambda: settings)
@@ -484,7 +484,7 @@ def test_model_menu_lists_ready_providers(sidelight):
 
 def test_the_x_quits_sidelight_like_the_tray_menu(sidelight, monkeypatch):
     quits, stops = [], []
-    monkeypatch.setattr("sidelight.app.QApplication.quit", lambda: quits.append(True))
+    monkeypatch.setattr("sidelight.app.leave_event_loop", lambda: quits.append(True))
     monkeypatch.setattr(sidelight.hotkeys, "stop", lambda: stops.append(True))
     sidelight.panel.header.quit.click()
     assert quits == [True] and stops == [True]  # the hotkeys are let go, then the app ends
@@ -533,7 +533,7 @@ def test_settings_dialog_saves_ask_instantly(qtbot):
 
 
 def test_screenshots_are_attached_not_sent_by_default(qtbot, monkeypatch):
-    monkeypatch.setattr("sidelight.platform.win32.top_level_windows", lambda exclude_pid=None: [])
+    monkeypatch.setattr("sidelight.platform.desktop.top_level_windows", lambda exclude_pid=None: [])
     monkeypatch.setattr("sidelight.capture.overlay.grab_screen", lambda geom: _filled(geom))
     assert CaptureSettings().auto_send is False
     selector = RegionSelector(lambda: CaptureSettings())

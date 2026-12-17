@@ -59,13 +59,14 @@ from PySide6.QtWidgets import (
 
 from sidelight.capture.models import ScreenCapture
 from sidelight.config import PanelSettings
-from sidelight.platform import win32
+from sidelight.platform import desktop
+from sidelight.platform.hotkeys import hotkey_label, shortcut_label
 from sidelight.ui.chat_view import ChatView
 from sidelight.ui.composer import Composer
 from sidelight.ui.history_view import HistoryView
 from sidelight.ui.icons import glyph_icon, logo_pixmap, refresh_glyphs, set_glyph
 from sidelight.ui.text import plain_tooltip
-from sidelight.ui.theme import PALETTE, QUIT_HOVER_GLYPH
+from sidelight.ui.theme import PALETTE, QUIT_HOVER_GLYPH, pt
 
 log = logging.getLogger(__name__)
 
@@ -77,6 +78,11 @@ SIDES = ("left", "right")
 def _native_windows() -> bool:
     """True when Qt drives real Win32 windows (not the offscreen platform used by tests)."""
     return QGuiApplication.platformName() == "windows"
+
+
+def _real_desktop() -> bool:
+    """True when Qt drives real windows Sidelight can bring forward and back: on Windows or a Mac (not in tests)."""
+    return QGuiApplication.platformName() in ("windows", "cocoa")
 
 
 def screen_near(point: QPoint) -> QScreen:
@@ -182,6 +188,7 @@ class DockPreview(QWidget):
         self.label = label
         self.setGeometry(rect)
         self.show()
+        desktop.prepare_overlay(self)
         self.raise_()
         self.update()
 
@@ -196,7 +203,7 @@ class DockPreview(QWidget):
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), CORNER_RADIUS, CORNER_RADIUS)
         if self.label:
             font = QFont(QApplication.font())
-            font.setPointSizeF(10.5)
+            font.setPointSizeF(pt(10.5))
             painter.setFont(font)
             metrics = QFontMetricsF(font)
             width = min(self.width() - 24.0, metrics.horizontalAdvance(self.label) + 28)
@@ -235,7 +242,7 @@ class HandleStrip(QWidget):
         set_glyph(self.history, "history", "text_dim", 16)
         self.history.setAutoRaise(True)
         self.history.setFixedSize(20, 20)
-        self.history.setToolTip("Chat history (Ctrl+H)")
+        self.history.setToolTip(f"Chat history ({shortcut_label('Ctrl+H')})")
         self.history.setAccessibleName("Chat history")
         self.history.clicked.connect(self.history_clicked)
         self._anim = QVariantAnimation(self)
@@ -374,9 +381,9 @@ class Header(QWidget):
         self.displays.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.displays.setStyleSheet("QToolButton::menu-indicator { image: none; width: 0px; }")
         self.pin = _tool_button("pin", "Keep open (don't auto-hide)", checkable=True, name="Keep open")
-        self.history = _tool_button("history", "Chat history (Ctrl+H)", checkable=True)
-        self.new_chat = _tool_button("add", "New chat (Ctrl+L)")
-        self.settings = _tool_button("settings", "Settings (Ctrl+,)")
+        self.history = _tool_button("history", f"Chat history ({shortcut_label('Ctrl+H')})", checkable=True)
+        self.new_chat = _tool_button("add", f"New chat ({shortcut_label('Ctrl+L')})")
+        self.settings = _tool_button("settings", f"Settings ({shortcut_label('Ctrl+,')})")
         for button in (self.snip, self.displays, self.pin, self.history, self.new_chat, self.settings):
             layout.addWidget(button)
         self.quit = QuitButton()  # tucking away is the handle's job (or Esc)
@@ -487,6 +494,11 @@ class SidelightPanel(QWidget):
     page_requested = Signal()
     fill_requested = Signal()
     agent_requested = Signal(str)  # Do it, with the typed task
+    apply_requested = Signal()  # Autofill the job application in the user's browser tab (or the application browser)
+    remember_requested = Signal()  # remember the answers the user filled in on it themselves
+    apply_extension_requested = Signal()  # set Autofill up in the user's own browser
+    apply_browser_requested = Signal()
+    apply_profile_requested = Signal()
     dictate_requested = Signal()
     microphone_chosen = Signal(str)
     voice_settings_requested = Signal()
@@ -549,6 +561,11 @@ class SidelightPanel(QWidget):
         self.composer.page_requested.connect(self.page_requested)
         self.composer.fill_requested.connect(self.fill_requested)
         self.composer.agent_requested.connect(self.agent_requested)
+        self.composer.apply_requested.connect(self.apply_requested)
+        self.composer.remember_requested.connect(self.remember_requested)
+        self.composer.apply_extension_requested.connect(self.apply_extension_requested)
+        self.composer.apply_browser_requested.connect(self.apply_browser_requested)
+        self.composer.apply_profile_requested.connect(self.apply_profile_requested)
         self.composer.dictate_requested.connect(self.dictate_requested)
         self.composer.microphone_chosen.connect(self.microphone_chosen)
         self.composer.voice_settings_requested.connect(self.voice_settings_requested)
@@ -828,6 +845,10 @@ class SidelightPanel(QWidget):
         self.content.update()
         self.handle.update()
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        desktop.prepare_overlay(self)  # a Mac: on every Space, over full-screen apps, still there when another app is
+
     # ---- expand / collapse -------------------------------------------------------------------------------------
 
     def expand(self, *, activate: bool = True, focus_input: bool = True, screen: QScreen | None = None) -> None:
@@ -835,9 +856,9 @@ class SidelightPanel(QWidget):
             self.place_on_screen(screen)
         elif self._screen is None:
             self.place_on_screen()
-        if activate and _native_windows():
-            foreground = win32.foreground_window()
-            if foreground and win32.window_pid(foreground) != os.getpid():
+        if activate and _real_desktop():
+            foreground = desktop.foreground_window()
+            if foreground and desktop.window_pid(foreground) != os.getpid():
                 self._previous_foreground = foreground
         self._collapsed = False
         self._hide_timer.stop()
@@ -849,8 +870,8 @@ class SidelightPanel(QWidget):
         if activate:
             self.raise_()
             self.activateWindow()
-            if _native_windows():
-                win32.force_foreground(int(self.winId()))
+            if _real_desktop():
+                desktop.force_foreground(desktop.native_id(self))
             if focus_input:
                 self.composer.focus_input()
 
@@ -860,8 +881,8 @@ class SidelightPanel(QWidget):
         self._hide_timer.stop()
         self._animate_to(0.0)
         self._fade_to(self.settings.collapsed_opacity)
-        if was_active and restore_focus and self._previous_foreground and _native_windows():
-            win32.force_foreground(self._previous_foreground)
+        if was_active and restore_focus and self._previous_foreground and _real_desktop():
+            desktop.force_foreground(self._previous_foreground)
 
     def toggle(self) -> None:
         if self._collapsed:
@@ -989,7 +1010,7 @@ class SidelightPanel(QWidget):
 
     def set_hotkeys(self, hotkeys: dict[str, str]) -> None:
         self.composer.set_hotkeys(hotkeys)
-        region, toggle = hotkeys.get("region"), hotkeys.get("toggle")
+        region, toggle = hotkey_label(hotkeys.get("region", "")), hotkey_label(hotkeys.get("toggle", ""))
         snip_tip = f"Take a screenshot ({region})" if region else "Take a screenshot"
         self.header.snip.setToolTip(snip_tip)
         self.handle.toggle_tip = f"Open / tuck away Sidelight ({toggle})" if toggle else "Open / tuck away Sidelight"

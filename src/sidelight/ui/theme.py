@@ -5,10 +5,23 @@ from __future__ import annotations
 import sys
 from dataclasses import dataclass
 
-from PySide6.QtGui import QFont, QFontDatabase
+from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication
 
 RGBA = tuple[int, int, int, int]
-MONO_CSS = "'Cascadia Mono', 'Cascadia Code', Consolas, 'Courier New', monospace"
+# The fonts of each system: Windows' own (Segoe UI, Cascadia Mono), the Mac's (San Francisco, SF Mono or Menlo) and
+# what Linux desktops have (their UI font, DejaVu Sans Mono).
+if sys.platform == "win32":
+    MONO_CSS = "'Cascadia Mono', 'Cascadia Code', Consolas, 'Courier New', monospace"
+    UI_FAMILIES: tuple[str, ...] = ("Segoe UI Variable Text", "Segoe UI", "Inter")
+    MONO_FAMILIES: tuple[str, ...] = ("Cascadia Mono",)
+elif sys.platform == "darwin":
+    MONO_CSS = "'SF Mono', Menlo, Monaco, monospace"
+    UI_FAMILIES = (".AppleSystemUIFont", "SF Pro Text", "SF Pro", "Helvetica Neue")
+    MONO_FAMILIES = ("SF Mono", "Menlo", "Monaco")
+else:
+    MONO_CSS = "'DejaVu Sans Mono', 'Liberation Mono', 'Noto Sans Mono', monospace"
+    UI_FAMILIES = ()  # the desktop's own UI font
+    MONO_FAMILIES = ("DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono")
 # The quit button looks like a window's close button under the mouse, in both themes (Windows' own colours).
 QUIT_HOVER_BG, QUIT_PRESSED_BG, QUIT_HOVER_GLYPH = "#c42b1c", "#a52618", "#ffffff"
 
@@ -126,7 +139,11 @@ DARK = Palette(
 )
 
 THEMES = {"light": LIGHT, "dark": DARK}
-THEME_CHOICES = {"light": "Light", "dark": "Dark", "system": "Match Windows"}
+THEME_CHOICES = {
+    "light": "Light",
+    "dark": "Dark",
+    "system": "Match Windows" if sys.platform == "win32" else "Match macOS" if sys.platform == "darwin" else "Match the system",
+}
 
 
 class ActivePalette:
@@ -158,9 +175,21 @@ def windows_prefers_light() -> bool:
         return True
 
 
+def system_prefers_light() -> bool:
+    """Whether the system's apps are light: Windows' setting, or (on a Mac and Linux) the appearance Qt reports."""
+    if sys.platform == "win32":
+        return windows_prefers_light()
+    app = QGuiApplication.instance()
+    if app is None or not hasattr(app.styleHints(), "colorScheme"):
+        return True
+    from PySide6.QtCore import Qt
+
+    return app.styleHints().colorScheme() != Qt.ColorScheme.Dark
+
+
 def resolve_theme(name: str) -> str:
     if name == "system":
-        return "light" if windows_prefers_light() else "dark"
+        return "light" if system_prefers_light() else "dark"
     return name if name in THEMES else "light"
 
 
@@ -170,11 +199,58 @@ def set_theme(name: str) -> Palette:
     return PALETTE.get()
 
 
-def ui_font(point_size: float = 10.0) -> QFont:
+def font_scale() -> float:
+    """How much larger point sizes are made so text is as large as on Windows. Sizes here are Windows' (96 dpi,
+    10 pt = 13 px); a Mac counts 72 points per inch (10 pt = 10 px), so there they're a third larger."""
+    if sys.platform == "win32" or QGuiApplication.instance() is None:
+        return 1.0
+    screen = QGuiApplication.primaryScreen()
+    dpi = screen.logicalDotsPerInch() if screen is not None else 96.0
+    return min(1.5, max(1.0, 96.0 / dpi)) if dpi > 0 else 1.0
+
+
+def pt(size: float) -> float:
+    """A point size from Windows, for this system (see :func:`font_scale`)."""
+    return size * font_scale()
+
+
+def css_pt(size: float) -> str:
+    """A point size for a stylesheet: "10.5pt" on Windows."""
+    return f"{round(pt(size), 1):g}pt"
+
+
+def system_font(windows_family: str = "Segoe UI") -> QFont:
+    """The font Sidelight draws its own text with (no size set): ``windows_family`` on Windows, elsewhere the
+    system's UI font."""
+    if sys.platform == "win32":
+        return QFont(windows_family)
     families = set(QFontDatabase.families())
-    family = next((f for f in ("Segoe UI Variable Text", "Segoe UI", "Inter") if f in families), "")
-    font = QFont(family) if family else QFont()
-    font.setPointSizeF(point_size)
+    family = next((f for f in UI_FAMILIES if f in families), "")
+    return QFont(family) if family else QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont)
+
+
+def ui_font(point_size: float = 10.0) -> QFont:
+    if sys.platform == "win32":
+        families = set(QFontDatabase.families())
+        family = next((f for f in UI_FAMILIES if f in families), "")
+        font = QFont(family) if family else QFont()
+    else:
+        font = system_font()
+    font.setPointSizeF(pt(point_size))
+    return font
+
+
+def mono_font(point_size: float | None = None) -> QFont:
+    """The monospaced font for code on this system (Cascadia Mono on Windows)."""
+    if sys.platform == "win32":
+        font = QFont("Cascadia Mono")
+    else:
+        families = set(QFontDatabase.families())
+        family = next((f for f in MONO_FAMILIES if f in families), "")
+        font = QFont(family) if family else QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+    font.setStyleHint(QFont.StyleHint.Monospace)
+    if point_size is not None:
+        font.setPointSizeF(pt(point_size))
     return font
 
 
@@ -192,10 +268,10 @@ QLabel {{ background: transparent; color: {p.text}; }}
 QLabel#Dim {{ color: {p.text_dim}; }}
 QLabel#Faint {{ color: {p.text_faint}; }}
 QLabel#Author {{ font-weight: 600; }}
-QLabel#Title {{ font-weight: 600; font-size: 10.5pt; }}
+QLabel#Title {{ font-weight: 600; font-size: {css_pt(10.5)}; }}
 QLabel#ErrorText {{ color: {p.danger}; }}
 QLabel#Status {{ color: {p.text_dim}; padding: 2px 6px; }}
-QLabel#EmptyTitle {{ font-size: 13pt; font-weight: 600; }}
+QLabel#EmptyTitle {{ font-size: {css_pt(13)}; font-weight: 600; }}
 QLabel#Thumb {{ border: 1px solid {p.border}; border-radius: 6px; }}
 QToolButton {{ background: transparent; border: none; border-radius: 6px; padding: 4px; color: {p.text}; }}
 QToolButton:hover {{ background-color: {p.hover}; }}
@@ -230,6 +306,7 @@ QFrame#AssistantMessage {{ background: transparent; }}
 QFrame#Chip {{ background-color: {p.chip_bg}; border: 1px solid {p.border}; border-radius: 8px; }}
 QFrame#SnipBar {{ background-color: {p.surface}; border: 1px solid {p.border}; border-radius: 10px; }}
 QFrame#AskCard {{ background-color: {p.surface}; border: 1px solid {p.border}; border-radius: 10px; }}
+QFrame#QuestionCard {{ background-color: {p.surface}; border: 1px solid {p.accent}; border-radius: 10px; }}
 QFrame#SnipSeparator {{ background-color: {p.border}; }}
 QToolButton#AskButton {{ padding: 4px 8px; color: {p.text_dim}; }}
 QToolButton#AskButton:checked {{ color: {p.accent}; background-color: {p.checked}; }}
@@ -265,10 +342,10 @@ ol {{ margin-top: 0px; margin-bottom: 8px; }}
 li {{ margin-bottom: 3px; }}
 code {{ background-color: {p.inline_code_bg}; color: {p.inline_code}; font-family: {MONO_CSS}; }}
 a {{ color: {p.accent}; text-decoration: none; }}
-h1 {{ font-size: 15pt; margin-top: 6px; margin-bottom: 6px; }}
-h2 {{ font-size: 13.5pt; margin-top: 6px; margin-bottom: 6px; }}
-h3 {{ font-size: 12pt; margin-top: 4px; margin-bottom: 4px; }}
-h4 {{ font-size: 10.5pt; margin-top: 4px; margin-bottom: 4px; }}
+h1 {{ font-size: {css_pt(15)}; margin-top: 6px; margin-bottom: 6px; }}
+h2 {{ font-size: {css_pt(13.5)}; margin-top: 6px; margin-bottom: 6px; }}
+h3 {{ font-size: {css_pt(12)}; margin-top: 4px; margin-bottom: 4px; }}
+h4 {{ font-size: {css_pt(10.5)}; margin-top: 4px; margin-bottom: 4px; }}
 blockquote {{ color: {p.text_dim}; margin-left: 12px; }}
 th {{ background-color: {p.surface_hi}; font-weight: 600; }}
 """

@@ -25,7 +25,7 @@ from pygments.util import ClassNotFound
 
 from sidelight.actions.commands import hidden_characters, shell_for
 from sidelight.actions.steps import click_steps
-from sidelight.ui.theme import MONO_CSS, PALETTE
+from sidelight.ui.theme import MONO_CSS, PALETTE, css_pt
 
 _FENCE_OPEN = re.compile(r"^[ \t]{0,3}(?P<fence>`{3,}|~{3,})[ \t]*(?P<info>[^\n]*)$")
 _INDENTED_CODE = re.compile(r'<pre><code(?: class="language-(?P<lang>[^"]*)")?>(?P<code>.*?)</code></pre>', re.S)
@@ -147,13 +147,13 @@ def code_block_html(
     label = html.escape(lang or "text")
     if hidden_characters(code):  # what's copied or put somewhere isn't all that shows
         label += f'&nbsp;&nbsp;<span style="color: {p.danger};">⚠ has hidden characters</span>'
-    link = f'style="color: {p.text_dim}; text-decoration: none; font-size: 8.5pt;"'
+    link = f'style="color: {p.text_dim}; text-decoration: none; font-size: {css_pt(8.5)};"'
     actions = f'<a href="{action_href(key, "copy", index)}" {link}>Copy</a>'
     if placeable:
         space = "&nbsp;&nbsp;&nbsp;"
         run = ""
         if runnable and shell_for(lang) and code.strip():
-            strong = f'style="color: {p.accent}; text-decoration: none; font-size: 8.5pt; font-weight: 600;"'
+            strong = f'style="color: {p.accent}; text-decoration: none; font-size: {css_pt(8.5)}; font-weight: 600;"'
             run = f'<a href="{action_href(key, "run", index)}" {strong}>Run</a>{space}'
         actions = (
             run
@@ -163,10 +163,10 @@ def code_block_html(
     return (
         f'<table width="100%" cellspacing="0" cellpadding="6" style="margin-top: 2px; margin-bottom: 10px;">'
         f'<tr><td style="background-color: {p.code_header};"><span style="color: {p.text_faint}; '
-        f'font-size: 8.5pt;">{label}</span></td>'
+        f'font-size: {css_pt(8.5)};">{label}</span></td>'
         f'<td align="right" style="background-color: {p.code_header};">{actions}</td></tr>'
         f'<tr><td colspan="2" style="background-color: {p.code_bg};">'
-        f'<pre style="white-space: pre-wrap; font-family: {MONO_CSS}; font-size: 9pt; margin: 0px;">'
+        f'<pre style="white-space: pre-wrap; font-family: {MONO_CSS}; font-size: {css_pt(9)}; margin: 0px;">'
         f"{body}</pre></td></tr></table>"
     )
 
@@ -174,7 +174,7 @@ def code_block_html(
 def step_links(prose: str, steps: list[str], key: str) -> str:
     """Add a "Show where" link after each paragraph or list item that tells the user to click something
     ("Click the blue Create collection button"); its plain text goes to ``steps``."""
-    style = f'style="color: {PALETTE.text_dim}; text-decoration: none; font-size: 8.5pt;"'
+    style = f'style="color: {PALETTE.text_dim}; text-decoration: none; font-size: {css_pt(8.5)};"'
 
     def add(match: re.Match) -> str:
         inner = match.group(2)

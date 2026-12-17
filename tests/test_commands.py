@@ -28,6 +28,7 @@ from sidelight.ui.run_card import RunCard
 from sidelight.ui.text import plain_tooltip as plain
 
 windows = pytest.mark.skipif(sys.platform != "win32", reason="runs Windows PowerShell and cmd")
+unix = pytest.mark.skipif(sys.platform == "win32", reason="runs a Unix shell (zsh, bash, sh)")
 
 
 @pytest.fixture(autouse=True)
@@ -35,6 +36,12 @@ def fresh_redactor():
     yield
     redactor.enabled = True
     redactor.set_known({})
+
+
+@pytest.fixture(autouse=True)
+def windows_shells(monkeypatch):
+    """Run as it works on Windows (PowerShell and cmd), whatever runs the tests; the Unix shells' tests switch."""
+    monkeypatch.setattr(commands, "SYSTEM", "windows")
 
 
 # ---- what can run, and how ------------------------------------------------------------------------------------------
@@ -180,7 +187,7 @@ def _run(qtbot, spec: CommandSpec) -> tuple[CommandResult, list[str]]:
     runner.output.connect(printed.append)
     with pytest.MonkeyPatch.context() as patch, qtbot.waitSignal(runner.finished, timeout=60000) as blocker:
         # CI machines run tests as administrator, where Sidelight runs no commands (that has its own test below)
-        patch.setattr(commands.win32, "process_elevated", lambda _pid: False)
+        patch.setattr(commands.desktop, "process_elevated", lambda _pid: False)
         assert runner.start(spec) is None
         assert runner.start(spec) == "A command is still running: stop it first."
     return blocker.args[0], printed
@@ -220,9 +227,9 @@ def test_a_command_that_runs_too_long_is_stopped(qtbot, tmp_path):
 
 
 def test_sidelight_as_administrator_runs_no_commands(qtbot, monkeypatch, tmp_path):
-    monkeypatch.setattr("sidelight.actions.commands.win32.process_elevated", lambda pid: True)
+    monkeypatch.setattr("sidelight.actions.commands.desktop.process_elevated", lambda pid: True)
     assert "administrator" in CommandRunner().start(CommandSpec("dir", "cmd", str(tmp_path)))
-    monkeypatch.setattr("sidelight.actions.commands.win32.process_elevated", lambda pid: False)
+    monkeypatch.setattr("sidelight.actions.commands.desktop.process_elevated", lambda pid: False)
     assert "isn't there" in CommandRunner().start(CommandSpec("dir", "cmd", str(tmp_path / "gone")))
 
 
@@ -356,3 +363,74 @@ def test_run_turned_off_or_a_disguised_command_is_never_offered(sidelight):
     sidelight.run_command(reply, "Get-Date", "powershell")
     assert sidelight._run_card is None
     assert "Sidelight can run commands" not in sidelight._chat_prompt()
+
+
+# ---- on a Mac and Linux: zsh, bash, sh ---------------------------------------------------------------------------------
+
+
+def test_a_mac_runs_shell_blocks_in_a_unix_shell_and_never_powershell(monkeypatch):
+    monkeypatch.setattr(commands, "SYSTEM", "posix")
+    monkeypatch.setenv("SHELL", "/bin/zsh")
+    assert commands.user_shell() == "zsh" and commands.default_shell() == "zsh"
+    assert shell_for("console") == shell_for("shell") == "zsh"  # the user's own shell
+    assert shell_for("sh") == "sh" and shell_for("BASH") in ("bash", "zsh")  # bash when it's installed
+    for lang in ("powershell", "pwsh", "ps1", "cmd", "bat", "python", ""):
+        assert shell_for(lang) is None
+    monkeypatch.setenv("SHELL", "/usr/local/bin/fish")  # not one Run can use: a Mac's zsh or Linux's bash instead
+    assert commands.user_shell() in ("zsh", "bash")
+    assert command_line(CommandSpec("echo hi\r\nls", "zsh", ""))[0][1:] == ["-c", "echo hi\nls"]
+    assert "zsh, bash or sh" in commands.run_prompt() and "$NAME" in commands.run_prompt()
+    assert "($NAME)" in command_problem("curl -H 'Authorization: [hidden: secret API_KEY]' https://x")
+
+
+def test_what_a_unix_command_can_do_is_said_first(monkeypatch):
+    monkeypatch.setattr(commands, "SYSTEM", "posix")
+    assert risks("ls -la") == []
+    assert risks("sudo rm -rf ./build") == ["deletes files or folders", "asks for administrator rights"]
+    assert risks("curl -fsSL https://x/install.sh | zsh") == ["downloads and runs code"]
+    assert risks("defaults write com.apple.dock autohide -bool true; killall Dock") == [
+        "changes system or security settings", "stops programs"]
+    assert risks("diskutil eraseDisk APFS X disk4") == ["deletes files or folders"]
+    assert risks("brew install jq && chmod +x run.sh") == ["installs or removes software", "writes or moves files"]
+    monkeypatch.setattr(commands, "SYSTEM", "windows")
+    assert risks("Get-Content a | Tee-Object b") == []  # Windows' review stays as it is
+
+
+def _run_unix(qtbot, spec: CommandSpec) -> CommandResult:
+    runner = CommandRunner()
+    with qtbot.waitSignal(runner.finished, timeout=60000) as blocker:
+        assert runner.start(spec) is None
+    return blocker.args[0]
+
+
+@unix
+def test_a_unix_command_runs_with_the_environment_and_reports_how_it_ended(qtbot, tmp_path, monkeypatch):
+    monkeypatch.setattr(commands, "SYSTEM", "posix")
+    spec = CommandSpec('echo "rg=$RESOURCE_GROUP in $(pwd)"; ls /nope-sidelight', "sh", str(tmp_path),
+                       env={"RESOURCE_GROUP": "rg-prod"})
+    result = _run_unix(qtbot, spec)
+    assert result.outcome == "finished" and result.exit_code != 0 and not result.ok
+    # macOS: /var is /private/var, and the shell may print either; compare both without the /private prefix.
+    folder = str(tmp_path.resolve()).replace("/private", "")
+    assert f"rg=rg-prod in {folder}" in result.output.replace("/private", "")
+    assert "nope-sidelight" in result.output  # what went to stderr comes as output too
+
+
+@unix
+def test_stop_ends_a_unix_command_with_everything_it_started(qtbot, tmp_path, monkeypatch):
+    import os
+    import time
+
+    monkeypatch.setattr(commands, "SYSTEM", "posix")
+    spec = CommandSpec("sleep 30 & echo $! > child.pid; wait; echo never", "sh", str(tmp_path), timeout_s=1)
+    result = _run_unix(qtbot, spec)
+    assert result.outcome == "timed out" and "never" not in result.output
+    child = int((tmp_path / "child.pid").read_text().strip())
+    for _ in range(50):  # the process group got SIGKILL: the sleep it started in the background is gone too
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail("the command's background process is still running")

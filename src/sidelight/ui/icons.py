@@ -1,11 +1,20 @@
-"""Icons drawn at runtime: Segoe Fluent/MDL2 glyphs and the Sidelight logo (no binary assets needed)."""
+"""Icons drawn at runtime: Segoe Fluent/MDL2 glyphs and the Sidelight logo (no binary assets needed).
+
+On Windows the icons are glyphs of the Segoe Fluent Icons (Windows 11) or Segoe MDL2 Assets (Windows 10) font.
+Elsewhere (macOS, Linux), or without those fonts, they are the matching Fluent UI System Icons, drawn from the
+paths in :mod:`sidelight.ui.fluent_icons`, in the same colours and sizes.
+
+To add an icon: add its glyph to :data:`GLYPHS` (the character from the Segoe font), and the path of the closest
+Fluent UI System Icon (20 px, regular) to ``FLUENT_ICONS`` in :mod:`sidelight.ui.fluent_icons` under the same name.
+"""
 
 from __future__ import annotations
 
+import sys
 from functools import lru_cache
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, Qt
+from PySide6.QtCore import QByteArray, QRectF, Qt
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -17,8 +26,10 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
 )
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QAbstractButton, QLabel, QWidget
 
+from sidelight.ui.fluent_icons import FLUENT_ICONS
 from sidelight.ui.theme import PALETTE
 
 _GLYPH_PROPERTY = "sidelightGlyph"
@@ -63,9 +74,12 @@ GLYPHS = {
     "history": "\ue81c",  # a clock with a back arrow: earlier conversations
     "chat": "\ue8f2",  # speech bubbles: a conversation
     "delete": "\ue74d",  # a bin
+    "apply": "\ue821",  # a briefcase: Autofill a job application
 }
 # Glyphs that only Segoe Fluent Icons (Windows 11) has, with a Segoe MDL2 Assets (Windows 10) stand-in.
 FLUENT_ONLY = {"place": ("\uf272", "\ue707")}  # target with an arrow / map pin
+# The part of a Fluent icon's 20 x 20 grid that matches a Segoe glyph's square: the icons then look as large.
+FLUENT_VIEW = QRectF(1, 1, 18, 18)
 
 
 def glyph_char(name: str) -> str:
@@ -97,7 +111,43 @@ def glyph_pixmap(name: str, color: str | None = None, size: int = 16, dpr: float
         painter.setPen(QColor(color))
         painter.drawText(QRectF(0, 0, size, size), Qt.AlignmentFlag.AlignCenter, glyph_char(name))
         painter.end()
+    else:
+        draw_fluent(pixmap, name, color, size)
     return pixmap
+
+
+def fluent_svg(name: str, color: str) -> str:
+    """The Fluent UI System Icon for glyph ``name`` as an SVG document in ``color``; "" when there's none."""
+    icon = FLUENT_ICONS.get(name)
+    if icon is None:
+        return ""
+    tint = QColor(color)
+    return (
+        '<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg">'
+        f'<path d="{icon[1]}" fill="{tint.name()}" fill-opacity="{tint.alphaF():.3f}"/></svg>'
+    )
+
+
+@lru_cache(maxsize=512)
+def _fluent_renderer(name: str, color: str) -> QSvgRenderer | None:
+    svg = fluent_svg(name, color)
+    if not svg:
+        return None
+    renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
+    renderer.setViewBox(FLUENT_VIEW)
+    return renderer if renderer.isValid() else None
+
+
+def draw_fluent(pixmap: QPixmap, name: str, color: str, size: int) -> bool:
+    """Draw glyph ``name`` as its Fluent UI System Icon, ``size`` logical px square, into ``pixmap``."""
+    renderer = _fluent_renderer(name, color)
+    if renderer is None:
+        return False
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    renderer.render(painter, QRectF(0, 0, size, size))
+    painter.end()
+    return True
 
 
 def glyph_icon(name: str, color: str | None = None, size: int = 16) -> QIcon:
@@ -161,6 +211,35 @@ def app_icon() -> QIcon:
     for size in (16, 20, 24, 32, 40, 48, 64, 128, 256):
         icon.addPixmap(logo_pixmap(size, 1.0))
     return icon
+
+
+def menu_bar_icon() -> QIcon:
+    """The logo as a Mac's menu bar wants it: a black shape that macOS tints for a light or dark menu bar (a
+    "template" image): the screen with its lit side panel."""
+    icon = QIcon()
+    for dpr in (1.0, 2.0):
+        s = 18.0
+        pixmap = QPixmap(round(s * dpr), round(s * dpr))
+        pixmap.setDevicePixelRatio(dpr)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        screen = QRectF(1.5, 3.5, 15.0, 11.0)
+        painter.setPen(QPen(QColor("black"), 1.5))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(screen, 2.0, 2.0)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("black"))
+        painter.drawRoundedRect(QRectF(screen.right() - 5.0, screen.top() + 2.25, 2.75, screen.height() - 4.5), 1, 1)
+        painter.end()
+        icon.addPixmap(pixmap)
+    icon.setIsMask(True)
+    return icon
+
+
+def tray_icon() -> QIcon:
+    """The icon in the notification area (Windows, Linux) or in the menu bar (a Mac)."""
+    return menu_bar_icon() if sys.platform == "darwin" else app_icon()
 
 
 def write_glyph_file(name: str, color: str, size: int, folder: Path) -> str:

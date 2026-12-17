@@ -9,8 +9,8 @@ from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
 from sidelight.geometry import Rect
+from sidelight.platform.accessibility import PointedElement
 from sidelight.platform.apps import BROWSERS, is_browser  # noqa: F401 - re-exported for older imports
-from sidelight.platform.uia import PointedElement
 from sidelight.redact import redact
 
 KIND_LABELS = {

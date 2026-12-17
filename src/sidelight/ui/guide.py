@@ -40,9 +40,10 @@ from PySide6.QtWidgets import (
 
 from sidelight.capture.screens import ScreenGeom, geom_for_physical_point, screen_geoms
 from sidelight.geometry import Rect
-from sidelight.platform import win32
+from sidelight.platform import desktop
 from sidelight.ui.capture_shield import shield
 from sidelight.ui.icons import set_glyph
+from sidelight.ui.theme import mono_font
 
 LINE_COLOR = QColor("#2f7cf6")
 HALO_COLOR = QColor(255, 255, 255, 215)
@@ -305,8 +306,7 @@ class GuideBar(QWidget):
         self.preview.setWordWrap(True)
         self.preview.setTextFormat(Qt.TextFormat.PlainText)
         self.preview.setContentsMargins(8, 5, 8, 5)
-        mono = QFont("Cascadia Mono")
-        mono.setStyleHint(QFont.StyleHint.Monospace)
+        mono = mono_font()
         mono.setPointSizeF(self.preview.font().pointSizeF() * 0.95)
         self.preview.setFont(mono)
         layout.addWidget(self.preview)
@@ -530,7 +530,7 @@ class Guide(QObject):
         self._started = time.monotonic()
         self.scene.progress = 0.0 if self._source_value is not None else 1.0
         self._click = click
-        self._button_down = win32.mouse_button_state()[0]  # also forgets clicks from before, e.g. on "Show where"
+        self._button_down = desktop.mouse_button_state()[0]  # also forgets clicks from before, e.g. on "Show where"
         self._pressed_on_target = False
         self.bar.set_content(
             where=where,
@@ -628,9 +628,9 @@ class Guide(QObject):
 
     def _watch_click(self) -> bool:
         """The user pressed and released the mouse on the control: done pointing. True when the guide closed."""
-        down, pressed = win32.mouse_button_state()
+        down, pressed = desktop.mouse_button_state()
         if (down or pressed) and not self._button_down:  # a new press, maybe already released (a quick tap)
-            self._pressed_on_target = self.scene.target.contains(*win32.cursor_pos())
+            self._pressed_on_target = self.scene.target.contains(*desktop.cursor_pos())
         released = (self._button_down or pressed) and not down
         self._button_down = down
         if released and self._pressed_on_target:

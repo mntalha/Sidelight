@@ -1,5 +1,7 @@
 """Windows opened from the always-on-top panel must be owned by it and stay in front of it."""
 
+import os
+
 from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
@@ -93,3 +95,56 @@ def test_settings_and_image_preview_open_in_front_of_the_panel(qtbot, make_captu
         previews[0].close()
     finally:
         app.pointer.shutdown()
+
+
+def test_a_mac_opens_settings_at_permissions_once_and_restarts_sidelight_to_apply_them(qtbot, monkeypatch, tmp_path):
+    from sidelight import app as app_module
+    from sidelight.app import SidelightApp
+    from sidelight.platform import capabilities
+    from sidelight.platform.macos import permissions
+    from sidelight.single_instance import PERMISSIONS
+    from sidelight.ui import settings_dialog
+
+    monkeypatch.setenv("SIDELIGHT_HOME", str(tmp_path))  # its own settings file: what it remembers between starts
+    for module in (app_module, settings_dialog):
+        monkeypatch.setattr(module, "BACKEND", "macos")
+    lacking = capabilities.Capabilities(
+        "macos", "macOS Accessibility", {"accessibility": False, "screen_recording": True}, "Sidelight"
+    )
+    monkeypatch.setattr(capabilities, "current", lambda: lacking)
+    monkeypatch.setattr(permissions, "granted", lambda permission: False)
+    monkeypatch.setattr(permissions, "microphone_state", lambda: "granted")
+    monkeypatch.setattr(permissions, "holder", lambda: "Sidelight")
+    monkeypatch.setattr(permissions, "relaunch_command", lambda pid: ["restart", str(pid)])
+    spawned, quit_calls = [], []
+    popen = app_module.subprocess.Popen  # what else runs meanwhile (Linux's ctypes runs ldconfig) still runs
+
+    def spawn(command, **options):
+        return spawned.append(command) if command[0] == "restart" else popen(command, **options)
+
+    monkeypatch.setattr(app_module.subprocess, "Popen", spawn)
+    monkeypatch.setattr(app_module, "leave_event_loop", lambda: quit_calls.append(True))
+
+    def started() -> SidelightApp:
+        settings = Settings.load()
+        settings.panel.auto_hide = False
+        app = SidelightApp(settings, MemorySecretStore(), enable_hotkeys=False, enable_tray=False, persist=True)
+        qtbot.addWidget(app.panel)
+        app.start()
+        return app
+
+    app = started()  # the first start without them: Settings opens at Permissions
+    dialog = app._settings_dialog
+    assert dialog is not None and dialog.tabs.tabText(dialog.tabs.currentIndex()) == "Permissions"
+    assert app.settings.permissions_asked
+    dialog.reject()
+    app.on_instance_message(PERMISSIONS)  # sidelight --permissions while it runs
+    dialog = app._settings_dialog
+    assert dialog.tabs.tabText(dialog.tabs.currentIndex()) == "Permissions"
+    dialog.permissions_page.restart_button.click()  # saves, then starts again once this one has closed
+    assert app._settings_dialog is None and spawned == [["restart", str(os.getpid())]] and quit_calls == [True]
+    app.pointer.shutdown()
+
+    again = started()  # the next start says what's missing, and nothing opens by itself
+    assert again._settings_dialog is None
+    again.pointer.shutdown()

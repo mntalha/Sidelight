@@ -9,14 +9,15 @@ from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QRect, QRect
 from PySide6.QtGui import QGuiApplication, QImage, QScreen
 
 from sidelight.geometry import Rect
-from sidelight.platform import win32
+from sidelight.platform import desktop
 
 log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class ScreenGeom:
-    """One monitor in both coordinate systems: Qt logical (device-independent) and physical pixels."""
+    """One monitor in both coordinate systems: Qt logical (device-independent) and physical pixels (on a Mac:
+    points, the same as Qt's, so ``dpr`` is 1 there)."""
 
     screen: QScreen
     logical: QRect
@@ -56,11 +57,13 @@ class ScreenGeom:
 
 
 def screen_geoms() -> list[ScreenGeom]:
-    monitors = win32.monitors()
+    monitors = desktop.monitors()
     result = []
     for screen in QGuiApplication.screens():
         g = screen.geometry()
-        dpr = screen.devicePixelRatio() or 1.0
+        # On a Mac the desktop counts in points, as Qt does: "physical" is logical there (a Retina screenshot still
+        # has two pixels per point, which crop_physical scales for).
+        dpr = 1.0 if desktop.PHYSICAL_IS_LOGICAL else (screen.devicePixelRatio() or 1.0)
         # Qt keeps each screen's native top-left as its logical top-left, so match monitors on that corner.
         physical = next((m.rect for m in monitors if (m.rect.x, m.rect.y) == (g.x(), g.y())), None)
         if physical is None:

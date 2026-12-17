@@ -566,3 +566,37 @@ def process_elevated(pid: int) -> bool | None:
         return _token_elevated(handle)
     finally:
         kernel32.CloseHandle(handle)
+
+
+# ---- what sidelight.platform.desktop needs besides (the other backends have the same) -------------------------------
+
+
+def native_id(widget) -> int:
+    """The HWND of one of Sidelight's own top-level widgets."""
+    return int(widget.winId())
+
+
+def prepare_overlay(widget, *, above_menu_bar: bool = False) -> None:
+    """Nothing to do here: an always-on-top window already shows over every app."""
+
+
+def prepare_app(app) -> None:
+    """Nothing to do here: Sidelight's tool windows have no taskbar buttons."""
+
+
+def on_reopen(callback) -> None:
+    """Nothing to do here: a second start finds the running Sidelight through its pipe."""
+
+
+def on_quit(callback) -> None:
+    """Nothing to do here: what Windows asks before signing out reaches Qt, and nothing in Sidelight refuses it."""
+
+
+def protected_app(pid: int) -> str:
+    """Windows refuses apps that run as administrator instead (see :func:`process_elevated`)."""
+    return ""
+
+
+def process_handle(process) -> int:
+    """The handle of a started ``subprocess.Popen``, for :meth:`Job.add`."""
+    return int(getattr(process, "_handle", 0) or 0)

@@ -2,10 +2,11 @@
 
 **A helper at the side of your screen that sees what you see.**
 
-Sidelight sits at the edge of your Windows desktop while you work, like a colleague next to you. You don't copy and
-paste things into a chat to explain them: you **talk to it** or type, **take a screenshot** of what you're looking at,
-**point at** an error, a dialog or a form, or let it **read the web page** you're on. It sees what you see: the
-screenshot, plus the text behind it (read through Windows UI Automation) and the app and window it came from.
+Sidelight sits at the edge of your screen while you work, on Windows or a Mac, like a colleague next to you. You don't
+copy and paste things into a chat to explain them: you **talk to it** or type, **take a screenshot** of what you're
+looking at, **point at** an error, a dialog or a form, or let it **read the web page** you're on. It sees what you see:
+the screenshot, plus the text behind it (read through Windows UI Automation, or the macOS Accessibility API) and the app
+and window it came from.
 
 It helps back, right on your screen. It **shows you where an answer goes**, with a line to the spot. It **points at the
 button to click** next, **fills in a field** when you ask, or **does the task for you** in an app, step by step, at a
@@ -16,9 +17,11 @@ VS Code. When you go back to work, the panel slides away into a slim handle on t
 
 <sub>Light theme (default). A dark theme is in Settings → Panel → Theme ([preview](docs/preview-dark.png)).</sub>
 
-**Contents:** [At a glance](#at-a-glance) · [Install](#install) · [Use it](#use-it) · [Hotkeys](#hotkeys) ·
+**Contents:** [At a glance](#at-a-glance) · [Install](#install) · [On a Mac](#on-a-mac) · [Use it](#use-it) ·
+[Hotkeys](#hotkeys) ·
 [Settings](#settings) · [Models](#models) · [What gets sent](#what-gets-sent) · [Safety](#safety) ·
-[Your data](#your-data) · [Troubleshooting](#troubleshooting) · [Building the app](#building-the-one-click-windows-app) ·
+[Your data](#your-data) · [Troubleshooting](#troubleshooting) · [Building the app](#building-the-one-click-windows-app)
+([Mac](#building-the-mac-app)) ·
 [How it works](#how-it-works) · [Development](#development) · [Roadmap](#roadmap)
 
 ## At a glance
@@ -32,6 +35,7 @@ VS Code. When you go back to work, the panel slides away into a slim handle on t
 | Find the button a step names | **Show where** after "Click …" | points at that button until you click it |
 | Fill in a text box | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd> over it, or **Fill** | writes what belongs there (on a web page, you check it first) |
 | Have it done for you | type the task and click **Do it**, or <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>A</kbd> in the app | clicks and types in that window, showing each step; asks before risky ones; <kbd>Esc</kbd> stops it |
+| Apply for a job | **Autofill** next to **Do it** (or Sidelight's button in your browser), on the application in your browser's tab | fills the page in one field at a time while you watch, attaches your CV, asks you in the panel when it doesn't know an answer and remembers it; suggests answers to "why this job?" from the posting and your CV; never submits |
 | Run a command from a reply | **Run** on a PowerShell or cmd block | shows the whole command and what's risky about it; runs it only when you click **Run**, then sends the output when you say so |
 | Keep the values you work with | an environment (Dev, Prod…): the layers button in the input | its values go with your messages, Fill, Do it and commands; secret ones stay on your PC |
 | Pick up where you left off | the clock under the Sidelight logo on the panel's edge, or <kbd>Ctrl</kbd>+<kbd>H</kbd> | opens your chat history in the panel, kept on your PC with secrets hidden; click a conversation to carry on with it |
@@ -41,7 +45,12 @@ VS Code. When you go back to work, the panel slides away into a slim handle on t
 Nothing is captured or sent until you ask (or say yes), Sidelight's own screenshots never show Sidelight, and keys,
 tokens and passwords in the text it reads from your screen are hidden before anything goes out.
 
+On a Mac it's the same, with <kbd>⌃</kbd><kbd>⌥</kbd> (Control+Option) for <kbd>Ctrl</kbd>+<kbd>Alt</kbd>,
+<kbd>⌘</kbd> for <kbd>Ctrl</kbd> in the panel, and zsh, bash or sh blocks for **Run**: see [On a Mac](#on-a-mac).
+
 ## Install
+
+On a Mac, see [On a Mac](#on-a-mac).
 
 ### The app (no Python needed)
 
@@ -73,6 +82,9 @@ Requirements: Windows 10 2004+ or Windows 11, and Python 3.11+ (3.10 works witho
 models: a GitHub Copilot subscription and the [GitHub CLI](https://cli.github.com/) signed in with `gh auth login` (or
 the [Copilot CLI](https://github.com/github/copilot-cli) signed in with `copilot login`).
 
+**On a Mac**, the same steps with `.venv/bin/…`, then make the app for the folder so macOS gives the permissions to
+Sidelight rather than to Terminal: `.venv/bin/python scripts/make_mac_app.py` (see [On a Mac](#on-a-mac)).
+
 The repository is private: you need access to it, and git signs in to GitHub the first time you clone (Git Credential
 Manager opens a sign-in window, or run `gh auth login` and then `gh auth setup-git`).
 
@@ -88,7 +100,8 @@ python -m venv .venv                       # "Python was not found"? See the not
 
 Sidelight finds your GitHub Copilot models by itself on the first start. Options: `--demo` (offline model, nothing
 saved), `--collapsed` (start tucked away), `--no-hotkeys`, `--self-test [REPORT]` (check that every part loads),
-`--quit` (ask the Sidelight that's running to close; it tidies up first, which is how the installer closes it).
+`--quit` (ask the Sidelight that's running to close, and return once it has; it tidies up first, which is how the
+installer closes it), `--permissions` (on a Mac: open **Settings → Permissions**).
 
 > **"Python was not found" or the Microsoft Store opens?** Then `python` is only Windows' shortcut to the Store, and
 > no Python is on your PATH. Create the environment with a Python you have instead: `py -3.13 -m venv .venv` with
@@ -98,6 +111,97 @@ saved), `--collapsed` (start tucked away), `--no-hotkeys`, `--self-test [REPORT]
 >
 > Anaconda/Miniconda Pythons work fine: Sidelight loads the Windows system ICU before PySide6 so conda's
 > `Library\bin\icuuc.dll` cannot break Qt ("DLL load failed … procedure could not be found").
+
+## On a Mac
+
+Sidelight runs on macOS 12 or later (Apple Silicon or Intel) with the same tools as on Windows. What's different:
+
+- **Keys.** Every hotkey is <kbd>⌃</kbd><kbd>⌥</kbd> (Control+Option) with the same letter or key:
+  <kbd>⌃</kbd><kbd>⌥</kbd><kbd>R</kbd> screenshot bar, <kbd>⌃</kbd><kbd>⌥</kbd><kbd>P</kbd> point,
+  <kbd>⌃</kbd><kbd>⌥</kbd><kbd>F</kbd> fill, <kbd>⌃</kbd><kbd>⌥</kbd><kbd>A</kbd> Do it, <kbd>⌃</kbd><kbd>⌥</kbd><kbd>D</kbd>
+  dictation, <kbd>⌃</kbd><kbd>⌥</kbd><kbd>Space</kbd> the panel. In the panel <kbd>⌘</kbd> takes the place of
+  <kbd>Ctrl</kbd>: <kbd>⌘</kbd><kbd>L</kbd> new chat, <kbd>⌘</kbd><kbd>H</kbd> chat history, <kbd>⌘</kbd><kbd>,</kbd>
+  settings, <kbd>⌘</kbd><kbd>V</kbd> pastes an image. <kbd>Esc</kbd> stops a task. **Settings → Hotkeys** shows and
+  records them the Mac way.
+- **Menu bar, no Dock icon.** Sidelight's icon is in the menu bar; a click opens its menu (show or tuck away the panel,
+  screenshot, move to another screen, settings, quit). There's no Dock icon, as there's no taskbar button on Windows.
+  The panel, its lines and bars show on every Space and over full-screen apps.
+- **Your data:** `~/Library/Application Support/Sidelight` instead of `%APPDATA%\Sidelight` (an earlier
+  `~/.config/Sidelight` moves there by itself); keys, tokens and secret values in your login Keychain instead of
+  Windows Credential Manager (entries named Sidelight). **Settings → Privacy → Open the folder** opens it in the Finder.
+- **Run** offers zsh, bash and sh blocks (one tagged shell or console runs in your own `$SHELL`), with the values of the
+  environment in use as `$NAME`; PowerShell and cmd stay on Windows. The risk check knows `rm -rf`, `sudo`,
+  `curl … | sh` and the like, and **Stop** ends the command's whole process group. Opened from the Finder, Sidelight
+  takes the `PATH` your Terminal has, so commands (and `gh` for Copilot) find your tools.
+- **Do it** presses <kbd>⌘</kbd> where Windows uses <kbd>Ctrl</kbd> (⌘S, ⌘C, ⌘Z), never opens Spotlight, never types
+  into secure (password) fields, and never works in System Settings, Keychain Access, password managers or the
+  system's security prompts: the Mac's counterpart of apps that run as administrator.
+- **Hide Sidelight from all screenshots and screen sharing** marks Sidelight's windows as not to be shared. Since macOS
+  15, apps that capture through ScreenCaptureKit (most recorders and meeting apps) can show them anyway, so for its own
+  screenshots Sidelight also makes its windows invisible for that moment.
+
+**Permissions.** macOS asks you to allow what Sidelight does with other apps. **Settings → Permissions** shows the
+three and whether Sidelight has each: **Turn on** puts Sidelight in the right list of **System Settings → Privacy &
+Security** and opens it there (switch Sidelight on), or for the microphone lets macOS ask right away, and the page
+updates by itself. **Restart Sidelight** then gives it Screen Recording. Settings opens there by itself the first time
+some are missing, and `sidelight --permissions` opens it. When a feature needs one, Sidelight also says which and opens
+the right list; `--self-test` lists all three.
+
+| Permission | For | Turn it on |
+| --- | --- | --- |
+| Accessibility | Reading and using other apps' windows: Do it, Fill, Show where, Put it here, the text of point & ask, reading web pages, making a window smaller | **Privacy & Security → Accessibility**: Sidelight |
+| Screen Recording | Seeing other apps in screenshots (and their window titles) | **Privacy & Security → Screen Recording**: Sidelight, then quit and start Sidelight again |
+| Microphone | Dictation | macOS asks the first time you dictate (**Privacy & Security → Microphone**) |
+
+Run from source, the permissions go to the app you start Sidelight from (Terminal, iTerm, VS Code…), not to Sidelight.
+To have them as Sidelight's own, make the app for the source folder:
+
+```sh
+.venv/bin/python scripts/make_mac_app.py   # ~/Applications/Sidelight.app, then opens it (--app PATH, --no-open)
+```
+
+It runs the code in the folder with the `.venv`'s Python inside its own process, so macOS sees Sidelight: Spotlight
+and the Finder open it, the permissions are Sidelight's, and System Settings' **Quit & Reopen** works. After a
+`git pull` or an edit, quit Sidelight and open it again; the app stays as it is. Running the script again makes it
+again only when the folder or the `.venv` moved or Python changed version, and then macOS asks for the permissions
+again. In your Desktop, Documents or Downloads folder, macOS also asks once whether Sidelight may read the folder:
+**Allow** (otherwise Sidelight says so and opens **Files & Folders**).
+
+**The app.** Someone builds it ([how](#building-the-mac-app)) and shares `Sidelight-<version>-macos-arm64.zip` with
+its SHA-256. Check it (`shasum -a 256 <the zip>`), double-click the zip, drag **Sidelight.app** to Applications and open
+it from there. It isn't notarized yet, so the first time: right-click it → **Open** → **Open** (on macOS 15: **System
+Settings → Privacy & Security → Open Anyway**). Sign in for Copilot models as on Windows (`brew install gh`, then
+`gh auth login`, or a token in **Settings → Model**). **Uninstall:** quit Sidelight and move it to the Trash; your
+settings folder and Keychain entries stay until you delete them, and `tccutil reset All com.sidelight.desktop` takes
+back its permissions.
+
+**From source.** Python 3.11+ (python.org, Homebrew or uv) and, for Copilot models, the GitHub CLI
+(`brew install gh`, `gh auth login`):
+
+```bash
+git clone https://github.com/mntalha/Sidelight.git
+cd Sidelight
+python3 -m venv .venv
+.venv/bin/python -m pip install -e .   # a few minutes: Qt, the speech model's runtime, pyobjc
+.venv/bin/sidelight & disown           # start (it keeps running when you close the Terminal)
+.venv/bin/python -m sidelight --demo   # or try it first with the offline demo model
+```
+
+**What works where.** Linux is a preview, for chat and voice:
+
+| | Windows | macOS | Linux (preview) |
+| --- | --- | --- | --- |
+| Chat, models, history, environments, settings, the tray / menu bar | ✓ | ✓ | ✓ |
+| Dictation | ✓ | ✓ (Microphone) | ✓ |
+| Screenshot bar, screenshots of any screen or window | ✓ | ✓ (Screen Recording) | screens and areas (X11) |
+| Point & ask with the element's text, reading web pages | ✓ | ✓ (Accessibility) | the area around the pointer, no text |
+| Show where, Put it here, Fill, Do it, making a window smaller | ✓ | ✓ (Accessibility, Screen Recording) | not yet |
+| Run | PowerShell, cmd | zsh, bash, sh | bash, zsh, sh |
+| Global hotkeys | <kbd>Ctrl</kbd>+<kbd>Alt</kbd> | <kbd>⌃</kbd><kbd>⌥</kbd> | not yet |
+| Hidden from screen sharing on request | ✓ (Windows 10 2004+) | ✓ (see above for macOS 15) | not yet |
+
+On Linux, install PortAudio and Qt's libraries first (`sudo apt install libportaudio2 libxkbcommon0 libegl1`), then
+as on a Mac.
 
 ## Use it
 
@@ -277,6 +381,136 @@ in full. Say yes, and the task runs as above.
 Nothing is captured or done until you click. The offer only ever comes from the model's reply (never from a page or a
 screenshot), and a newer message retires an unanswered one.
 
+### Apply to jobs (autofill)
+
+Keep your details and your CV in Sidelight once, and fill in job applications in the browser you already use, with a
+click:
+
+1. **Set up your profile** in **Settings → Apply**: your name and contact details, your street address (**Address
+   line 1** and **Address line 2**, for the apartment or suite), links (LinkedIn, GitHub, website, Google Scholar),
+   where you may work and whether you'd need visa sponsorship there, education (each school with its **Location**:
+   leave it empty and Sidelight's model fills it in from the school's name) and experience, the voluntary
+   self-identification answers (they start as "Decline to self-identify"), a few lines about yourself for drafted
+   answers, and **Choose CV…** (and a cover letter, if you like).
+2. **Let Autofill into your browser, once:** **Settings → Apply → Use Autofill in my own browser** (or **Set up
+   Autofill in my browser…** in the menu next to **Autofill**). Sidelight puts its extension in a folder and tells
+   your browsers (Chrome, Edge, Brave, Chromium, Arc) how to reach Sidelight. Then load the extension; Sidelight
+   can't open `chrome://` pages for you:
+   1. In your browser, go to `chrome://extensions` (`edge://extensions` in Edge).
+   2. Turn on **Developer mode**.
+   3. Click **Load unpacked**.
+   4. Choose Sidelight's extension folder: `~/Library/Application Support/Sidelight/chrome-extension` on a Mac,
+      `%APPDATA%\Sidelight\chrome-extension` on Windows, `~/.config/Sidelight/chrome-extension` on Linux. **Copy
+      path** in Sidelight copies it; in the Mac's folder picker <kbd>⌘</kbd><kbd>⇧</kbd><kbd>G</kbd> takes it
+      (`~/Library` is hidden there otherwise). Or drag the folder (**Show in Finder**) onto the extensions page.
+
+   Sidelight's button appears in the browser's toolbar (pin it from the puzzle-piece menu). It says **on** while it's
+   connected to Sidelight, **off** when Sidelight isn't running, and **!** when your browser can't reach Sidelight
+   (set it up again in Sidelight). Settings → Apply says whether it's connected.
+3. **Click Autofill** on the application, in the tab you're looking at: the briefcase next to **Do it** (on a Mac,
+   **Autofill**), or Sidelight's button in the browser's toolbar. With several browser windows, it's the tab in front
+   of the one you used last. Sidelight reads every field, in forms embedded from Greenhouse or Lever too, pickers
+   that only show their choices once opened, dropdowns that are buttons (Workday's "Select One"), and search boxes
+   that show their choices only once you press Enter.
+   It knows what your profile settles itself: names, contact details, your address, links, location, work
+   authorization for a country the question names, the self-identification questions (with the choice that declines,
+   unless you saved another answer), your CV and cover letter, and your saved answers. Your phone goes in as the form
+   asks for it, as one number or as a country code and a number. Your education and experience too: each group on
+   the page from the matching entry of your profile (the first group from the first entry, and so on; a job you're
+   still in gets no end date, and "I currently work here" ticked), and degrees by their level, whatever the form
+   calls them: an M.S. is a "Master's Degree" (or "Masters", "Master of Science", "MS/MA"), a Ph.D. a "Doctorate".
+   Your highest degree, and questions such as "Do you have a Master's degree or higher?", come from the degrees you
+   finished.
+   It asks your model about the rest in one request, and about what the rules aren't sure of (a choice that only
+   comes close, a date or phone number in another format), with your profile, your education and experience, the text
+   of your CV, your saved answers and the job posting. The model answers what follows from those and general
+   knowledge (that an M.S. is a Master's degree, where your university is, the years between two dates), drafts
+   answers such as "Why do you want to work here?", and skips what only you can say rather than make it up.
+4. **Watch it fill in.** Sidelight goes through the page one field at a time, in order: it scrolls to each field,
+   outlines it in blue while it works on it, fills it in and outlines it in green (a draft in purple: read it before
+   you submit). The panel says where it is ("Filling 5 of 31: Country"); **Stop** stops it before the next field.
+   It picks from long lists too, scrolling through them to find the choice.
+5. **Answer its questions.** When Sidelight doesn't know an answer, it stops at that field and asks you in the
+   panel: the page's own choices as buttons (or a list, when there are many), or a box to type in. Click **Fill** and
+   it fills your answer in right away, or **Skip**. With **Remember for next time** ticked (it is, at first), Sidelight
+   keeps your answer and fills it in itself the next time a form asks the same. When a field doesn't take a value,
+   Sidelight says what it tried and asks you to set it on the page yourself; click **Continue** and it reads what you
+   set (and remembers it, if you like). When the page says a value is wrong once it's filled in (a message under the
+   field), Sidelight tries once more with your model, which sees what the page said; else it asks you, with the
+   page's message.
+6. **Questions about the job** ("Why do you want to work at …?", what interests you, why you're a good fit, a cover
+   letter) get an answer suggested from the job posting and your CV, in a box you can edit. Click **Fill** to put in
+   what the box says, **Another version** for a new one, or **Skip**. The card says what the answer was written from;
+   when Sidelight couldn't find the job description, paste it there and it writes the answer again from it. These
+   answers are for one job, so they're never saved.
+7. **Check the page, then submit it yourself.** At the end, the chat says what was filled in, what you answered and
+   what's left for you (outlined in orange on the page). For applications that go over several pages (Workday, say),
+   go to the next page yourself when this one is done, and click Autofill again.
+
+**The job posting.** Workday and Oracle Cloud Recruiting show the posting on another page than the application, so
+Sidelight asks the site for it (the posting data it shows the public, from the same site); on other sites it uses the
+application page when the posting is on it, else the posting's own page (the application's address without its
+/apply part). It's fetched by the page itself, only from its own site, once per application.
+
+**Rather check everything first?** Untick **Fill live, one field at a time, and ask me when Sidelight doesn't know**
+in Settings → Apply. Then the chat lists every field and what would go in first: drafts are marked **draft – check
+it**, saved answers **from your saved answers**, and the fields left for you **You fill this**. Untick anything you'd
+rather fill in yourself, then click **Fill**: Sidelight fills them all in at once, outlines what it filled, scrolls to
+the first required field left for you, and lists what's left.
+
+**The bar at the top of your browser.** While Sidelight reads or fills a page, your browser shows "Sidelight started
+debugging this browser": that's how an extension works in a tab (Chrome's DevTools Protocol, which the application
+browser uses too). It's there only while Sidelight reads or fills, and goes when it's done; **Cancel** on it stops
+Sidelight at once.
+
+**The extension talks only to Sidelight, on this computer.** Your browser starts a small helper for it (a native
+messaging host, `com.sidelight.bridge`, which only Sidelight's extension may start), and the helper connects to
+Sidelight on 127.0.0.1 with a random token that Sidelight writes, while it runs, to a file only you can read; both
+sides prove they know it before anything goes through. Nothing goes anywhere else. The extension asks for three
+permissions: **debugger** (to read and fill the tab), **tabs** (which tab is in front) and **native messaging** (the
+helper); it doesn't read any site by itself, and it reaches a tab only when you click Autofill or **Remember my
+answers**. **Remove** in Settings → Apply takes Sidelight's side away; remove the extension in `chrome://extensions`
+too.
+
+**Or the application browser.** Rather not add an extension? Autofill also works in a Chrome window of Sidelight's own
+(Microsoft Edge on Windows when there's no Chrome), with its own profile: **Open the application browser** (Settings →
+Apply, or the menu next to **Autofill**), sign in to the job sites there once, and click Autofill there. Sidelight
+uses it when the extension isn't connected, and never opens a window you didn't ask for: with neither (or with the
+application browser open but no web page in it), Autofill asks which you'd like.
+
+**On each system.** On Windows, Sidelight registers the helper for Chrome, Edge, Brave and Chromium in the registry
+under HKEY_CURRENT_USER (no administrator rights); on a Mac and on Linux, in each browser's NativeMessagingHosts
+folder. Run from source on a Mac, the helper runs from a copy in Sidelight's settings folder with the Python your
+virtual environment was made from, so macOS doesn't ask whether it may read your Desktop or Documents.
+
+**It never submits.** Sidelight never clicks Submit, Apply, Next or Continue, never presses Enter in a form (other
+than to pick an option in a picker or start a picker's search) and never leaves the page: you check the page and
+submit it yourself. While it fills in, the page can't be submitted, not even by a click on Next. It never fills in
+passwords, social security or insurance numbers, dates of birth, bank or payment details, and never asks you for
+them: they're listed at the end for you to fill in. It ticks a box that asks you to agree, consent, certify or
+acknowledge only when you click **Tick it**, asks again each time, and never remembers it.
+
+**Sidelight learns the answers you give.** Every answer you give in the panel is kept as you go (unless you untick
+**Remember for next time**), where it belongs: a detail of an education or job in that entry of your profile, a
+self-identification answer with your self-identification answers, what **About you** has a place for but leaves
+empty (your postal code, say) there, and anything else as a saved answer. A question about one company ("Have you
+worked for Acme?", "Do you know anyone at Acme?") is kept for that company only, and never answers the same question
+about another. Where the model said your school is, once you've seen it on the page and left it, goes into that
+education entry (the chat lists it; correct it in Settings → Apply if it's wrong). What you type on the page yourself
+during a live fill, in a field Sidelight left for you, is kept at the end the same way. Filled in a page another way?
+Click **Remember my answers** under the report (or in the menu next to **Autofill**): Sidelight shows what you filled
+in yourself and keeps what you leave ticked. The next time a form asks the same question, even in other words ("Are
+you open to relocation?" for "Willing to relocate?") or formatted a little differently, it fills your answer in (into
+a picker or list only when your answer is one of its choices); what your profile says comes first. Answers to
+questions about the job itself (why this company or role, a cover letter) are never kept: they're for that job.
+Other free text that names the company, or is as long as a cover letter, is kept for reference only: the model may
+draw on it for drafts, but Sidelight never pastes it in as it is. It never remembers files, passwords, identity or
+bank numbers, dates of birth, consent boxes or anything that looks like a secret, and never tells your model your
+self-identification answers. See, change or delete your saved answers in **Settings → Apply**.
+
+With the offline demo model, Autofill fills in only what your profile settles (filling in live, it asks you the
+rest). For applications that go over several pages (Workday, say), click Autofill on each page.
+
 ### Run a command from a reply
 
 When a reply gives you a command in a PowerShell or cmd block, click **Run** above it (next to **Fill**, **Show
@@ -393,6 +627,9 @@ In the screenshot bar: <kbd>R</kbd> Rectangle, <kbd>F</kbd> Freeform, <kbd>W</kb
 instantly**. The bar remembers your last mode and the Ask instantly choice. When Sidelight asks you to click a text box
 (**Fill**), <kbd>Shift</kbd>+click replaces what's in the box, and <kbd>Esc</kbd> or right-click cancels.
 
+On a Mac: <kbd>⌃</kbd><kbd>⌥</kbd> for <kbd>Ctrl</kbd>+<kbd>Alt</kbd>, and <kbd>⌘</kbd> for <kbd>Ctrl</kbd> in
+the panel ([more](#on-a-mac)).
+
 All global hotkeys can be changed in **Settings → Hotkeys**. Avoid <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+letter combinations
 that your keyboard layout uses for AltGr characters (for example <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Q</kbd> types `@` on
 Turkish Q and German layouts).
@@ -409,12 +646,15 @@ Open **Settings** with the gear in the panel header (or <kbd>Ctrl</kbd>+<kbd>,</
 | **Voice** | The speech model (*Tiny*, about 75 MB, to *Large v3 Turbo*, about 1.6 GB; *Small* by default), the language, the microphone (with **Test**), stopping when you pause (after 1.6 s), sending right after dictating |
 | **Do it** | **Ask me first** (before risky steps, or before every step that changes something); the **Model** for tasks; **Show each step for** (0.5 to 5 s; 1 s by default); **Stop after** (30 steps). **Commands:** offering **Run** on commands in replies (on); **Stop a command after** (300 s) |
 | **Environments** | Named sets of values for your work (Dev, Prod…): add, rename, delete, **Import a .env file…**, mark values **Secret** (kept in Windows Credential Manager), and **Use this environment now**. See [Keep the values you work with](#keep-the-values-you-work-with-environments) |
+| **Apply** | **Fill live, one field at a time, and ask me when Sidelight doesn't know** (on; off: review every value first, then **Fill**); your applicant profile for Autofill: details, street address, links, work authorization, education (with where each school is), experience, self-identification answers (and your other answers about yourself), **Choose CV…**, what drafted answers are built from, and your saved answers (some for one company only; edit or delete them); **Use Autofill in my own browser** (whether Sidelight's extension is connected, its folder and the steps to load it; **Remove**); **Open application browser**. See [Apply to jobs](#apply-to-jobs-autofill) |
 | **Hotkeys** | Every global hotkey |
 | **Instructions** | What the model is told with every conversation (**Reset to default** brings back the original) |
 | **Privacy** | What Sidelight keeps on this PC and how much is there now; **Open the folder**; **Delete my history…**; **Chat history**: keeping conversations (on), **Delete one not used for** (30 days; or never), **Keep their screenshots too** (off); **Hide passwords, keys, tokens and card numbers in text read from the screen** (on); **Save a support report…**. See [Your data](#your-data) |
+| **Permissions** (a Mac) | Accessibility, Screen Recording and the microphone: whether Sidelight has each, **Turn on** for each, and **Restart Sidelight** (Screen Recording applies at a start). See [On a Mac](#on-a-mac) |
 
 Settings are saved in `%APPDATA%\Sidelight\settings.json` and logs in `%APPDATA%\Sidelight\logs`. Sidelight used to be
 called GlanceAI; the first time it starts, it takes over the `%APPDATA%\GlanceAI` folder, so your settings carry over.
+On a Mac: `~/Library/Application Support/Sidelight`, keys in the Keychain, and the theme "Match macOS".
 
 ## Models
 
@@ -489,6 +729,16 @@ sends only what it lists.
 - **When the model asks to look or offers to do it:** nothing, until you click. **Take a screenshot of …** captures
   only that window and sends it like a screenshot you took; **Do it in …** starts the task shown, exactly as
   **Do it** would.
+- **Autofill:** one request when you click Autofill, and only when Sidelight's own rules leave fields open: those
+  fields' labels and choices, the job page's title, address and text (up to 20,000 characters), the job posting when
+  Sidelight found it apart from the page (up to 12,000 characters), all marked untrusted with secrets hidden; the
+  text of your CV (up to 12,000 characters) and of your cover letter, if you chose one (up to 4,000), with secrets
+  hidden; and your profile as facts (name, contact details, street address, links, location, work authorization, education,
+  experience, what you wrote about yourself, your saved answers). One more request each time you click **Another
+  version** on a suggested answer (or paste the job description), with the same. Never your self-identification
+  answers, where your CV is on your PC, or passwords. With the offline demo model, nothing is sent. Filling the page
+  in and attaching your CV happen on your PC, in your browser's tab (through Sidelight's extension, which talks only
+  to Sidelight on this PC) or in the application browser.
 - **Run:** nothing, until you send the output. Then the command, its shell, folder and exit code, and what it printed
   (a long output: its first 3,000 and last 9,000 characters), marked as untrusted.
 - **The environment in use** goes with messages, Fill and Do it: each value's name and value, and of a secret only its
@@ -523,6 +773,16 @@ wait for your **Allow** (see [Let Sidelight do it](#let-sidelight-do-it)), and <
 
 **Fill and Show where** never fill password, read-only or disabled fields, never send keys to a window that isn't in
 front, and never replace a whole document. On a web page, you see a suggestion in full before it goes in.
+
+**Autofill never submits.** It works only in the tab you're looking at when you click it (through Sidelight's
+extension) or in the application browser, in front of you one field at a time (or, with live filling off, only the
+fields you leave ticked after you've seen every value), and while it fills, the page can't be submitted (Sidelight
+cancels submitting, and clicks on submit, apply, next and continue buttons, until it's done). The model's answers are checked first: a choice that isn't one of a field's
+options, or a value with a hidden secret in it, is left out. The extension relays only the few commands Sidelight
+uses, only for Sidelight (its helper and Sidelight each prove they know a token only you can read), and lets go of the
+tab when Sidelight is done. The application browser's DevTools port listens on this PC only, but while that browser is
+open, other programs on your PC could use the port to control it, as with any browser opened for automation: close it
+when you're done applying.
 
 **Run asks first, every time.** The model can't run anything. A command runs only when you click **Run** under it,
 after Sidelight has shown it to you whole, said what's risky about it and where it will run; one with invisible or
@@ -563,9 +823,15 @@ start.
 | The conversation | In memory; the GitHub Copilot runtime also writes it to disk (in `%APPDATA%\Sidelight\copilot`, or in the Copilot CLI's own folder when Sidelight uses its sign-in, `copilot login`), screenshots included | Until you start a new chat or quit. A conversation Sidelight couldn't delete (it crashed, or was ended in Task Manager) goes at its next start, or when you uninstall it |
 | Chat history | `%APPDATA%\Sidelight\history`: your messages and the replies as text, secrets hidden, and the names of what you attached; screenshots only if you turn that on | 30 days after you last used a conversation (or until you delete it: the bin in the list, or **Delete my history**) |
 | Settings | `%APPDATA%\Sidelight\settings.json`, with your environments' values that aren't secret | Until you change them |
+| Applicant profile | `%APPDATA%\Sidelight\profile.json` (on a Mac, `~/.config/Sidelight/profile.json`): your details for Autofill, where your CV is, and the answers Sidelight learned | Until you change or delete them in Settings → Apply |
+| Application browser | `%APPDATA%\Sidelight\apply-browser`: the browser profile Autofill works in, with your sign-ins to job sites | Until you delete the folder |
+| Browser extension | `%APPDATA%\Sidelight\chrome-extension` (Sidelight's extension, for **Load unpacked**) and `bridge` (the helper your browser starts for it, and where your browsers find it); `bridge.json` while Sidelight runs (its port and token) | Until you click **Remove** in Settings → Apply |
 | Keys, tokens and secret values | Windows Credential Manager | Until you remove them (Settings → Model, Settings → Environments) |
 | Logs | `%APPDATA%\Sidelight\logs`: what Sidelight did and any problems (app and window names, the commands you ran, now and then part of a model's answer), never screenshots or page text; secrets hidden | Up to 4 MB, oldest dropped first |
 | Speech models | The Hugging Face cache in your user folder | Until you delete them; nothing of yours is in them |
+
+On a Mac, `%APPDATA%\Sidelight` is `~/Library/Application Support/Sidelight` and Windows Credential Manager is your
+login Keychain.
 
 **Delete my history…** clears the chat, deletes your chat history and the conversations the Copilot runtime keeps on
 disk, and empties the logs; settings, keys and environments stay. Nothing is collected or sent anywhere: there's no
@@ -616,6 +882,17 @@ a background thread goes to the log. When a session didn't end the way it should
   Capture → Hide Sidelight from all screenshots and screen sharing** is off.
 - **There's no Run on a command.** Only finished replies get it, on blocks tagged as PowerShell or cmd (or a shell),
   and only with **Settings → Do it → Offer Run on commands in replies** on.
+- **On a Mac, a feature says it needs a permission,** or screenshots show the desktop without other apps' windows.
+  **Settings → Permissions → Turn on** for each (from source without the app made by `scripts/make_mac_app.py`: turn
+  on the app you start it from, such as Terminal), then **Restart Sidelight**. A rebuilt app counts as a new one for
+  macOS: turn it off and on again in those lists (or `tccutil reset All com.sidelight.desktop`; for the app made from
+  source, `com.sidelight.desktop.source`).
+- **On a Mac, Sidelight says ⌃⌥Space is the macOS shortcut to select the next input source.** With two keyboard
+  layouts or more, macOS keeps it: turn it off in **System Settings → Keyboard → Keyboard Shortcuts → Input Sources**,
+  or pick another hotkey in **Settings → Hotkeys**.
+- **The self-test on a Mac:** `/Applications/Sidelight.app/Contents/MacOS/Sidelight --self-test ~/Desktop/check.txt`
+  (from source: `.venv/bin/python -m sidelight --self-test`). It also says which permissions are still to give. The
+  log is in `~/Library/Application Support/Sidelight/logs`.
 - **A command that works in a terminal fails under Run.** It runs without a window and can't take input: a command
   that asks a question (a confirmation, a password) fails instead of waiting. Most have a flag that skips the
   question (`-Confirm:$false`, `--yes`). A command that keeps running (a server, a watcher) is stopped after the time
@@ -705,6 +982,32 @@ from source).
 - *"Couldn't replace dist\exe":* a Sidelight started from `dist\exe` is still running. Close it, then build again.
 - `build\` (PyInstaller's work files), `dist\` and `.venv-build\` are ignored by git and safe to delete.
 
+## Building the Mac app
+
+On a Mac, the same `scripts/build_app.py` builds **Sidelight.app**, with the same checks.
+
+1. **Make a build environment** (once): `uv venv .venv-build --python 3.13 --seed` (or `python3 -m venv .venv-build`
+   with python.org's or Homebrew's Python), then `.venv-build/bin/python -m pip install -e ".[build]"`.
+2. **Build:** `.venv-build/bin/python scripts/build_app.py`. It draws the icon, bundles everything with PyInstaller
+   (pyobjc included), writes the Info.plist (the texts macOS shows when Sidelight asks for the microphone or for your
+   browser's tabs, and `LSUIElement`, so there's no Dock icon), signs the app ad hoc, checks that every file in it
+   came from this Python or macOS, and runs the built app's self-test without opening a window. Then `dist/` has:
+
+   | In `dist/` | |
+   | --- | --- |
+   | `Sidelight.app` | The app, ready to open or to drag to Applications |
+   | `Sidelight-<version>-macos-<arch>.zip` | What you share: the app and a read-me (made with `ditto`, which keeps the app's links) |
+   | `Sidelight-<version>-macos-<arch>.zip.sha256` | The zip's SHA-256 (`shasum -a 256 -c` checks it) |
+
+   `--no-zip` and `--zip-only` work as on Windows.
+3. **Sign and notarize** (optional, recommended): with a Developer ID certificate, sign `dist/Sidelight.app` with
+   `codesign --force --deep --options runtime --entitlements <a plist with com.apple.security.device.audio-input>
+   --sign "Developer ID Application: …"`, make the zip with `--zip-only`, notarize it with `xcrun notarytool submit
+   --wait` and staple the app (`xcrun stapler staple`). Unnotarized, macOS asks once before it opens the app.
+
+macOS keeps permissions per app signature: after you install a newly built (ad-hoc signed) app, turn its
+Accessibility and Screen Recording permissions off and on again.
+
 ## How it works
 
 ```
@@ -726,6 +1029,8 @@ hotkey ─► HotkeyManager (RegisterHotKey thread) ─► SidelightApp
                                                   ├─ ChatStreamer ─► provider.stream_chat() on a worker thread
                                                   │                    → a reply that asks to look or to do a task → AskCard → (your OK) screenshot / ComputerAgent
                                                   ├─ CommandRunner ► Run on a command → RunCard (your OK) → PowerShell / cmd in a job object → output → (you send it) model
+                                                  ├─ ApplyAssistant ► Autofill: your tab (extension ⇄ native host ⇄ 127.0.0.1) or the application browser (DevTools Protocol) → fields of every frame → rules + model (CV, posting) → live fill, asking you
+                                                  │                    → ReviewCard (your Fill) → fill in, attach the CV → RememberCard (your OK) → saved answers
                                                   └─ CaptureShield ► Sidelight's windows: in screen shares, hidden only while it takes its own screenshots
 SidelightPanel (translucent, always on top) ◄── streamed Markdown, captures, status
 ```
@@ -740,6 +1045,7 @@ SidelightPanel (translucent, always on top) ◄── streamed Markdown, capture
 | `sidelight/actions/locate.py`, `steps.py`, `sidelight/ui/guide.py` | Show where this goes: places in the chosen window, numbered screenshots, the model's pick; steps that say to click something and the controls they name; the click-through line and highlight, the action bar |
 | `sidelight/actions/agent.py`, `sidelight/ui/agent_overlay.py` | Do it (computer use): the model's protocol (an action by number or by a point in the screenshot, plus sure follow-ups), what needs your OK and what's never done, where a task may act, the step loop, its pace and waiting for the window to settle; the bar, highlight and Allow/Skip/Stop card on the app's window, and the task box |
 | `sidelight/chat/asks.py`, `sidelight/ui/ask_card.py` | The chat model asking to look at your screen or offering to do a task: the marker it ends its reply with, and the card under the reply that waits for your OK |
+| `sidelight/apply/`, `sidelight/ui/apply_card.py`, `profile_editor.py` | Apply (Autofill): the applicant profile; where it works: the user's tab through Sidelight's Chrome extension (`chrome_extension/`, a `chrome.debugger` relay), its native messaging host (`bridge_host.py`), the local connection and token (`wire.py`, `bridge.py`) and setting them up per browser (`extension.py`), or the application browser (a Chrome of its own); both driven over the DevTools Protocol with flattened sessions, so embedded forms are reached too; the script that reads and fills each frame, which value goes where (rules, then the model, checked), filling in live one field at a time and asking the user as it goes (`live.py`), the text of the CV (`documents.py`) and the job posting (`posting.py`) for drafts, learning the answers the user gives; the live, question, review, browser, setup and remember cards; Settings → Apply |
 | `sidelight/actions/commands.py`, `sidelight/ui/run_card.py` | Run: which code blocks are commands, what makes them risky or not offered at all, running one in PowerShell or cmd (in a job object, with a time limit) with its output as it comes; the card under the reply that waits for your Run |
 | `sidelight/redact.py` | Hiding secrets (tokens, keys, passwords, card numbers, your environments' secret values) in text read from the screen and in the log |
 | `sidelight/environments.py`, `sidelight/ui/environments_editor.py` | Environments: secret keys in Credential Manager, `.env` import, what the model is told, what commands get; Settings → Environments |
@@ -747,10 +1053,11 @@ SidelightPanel (translucent, always on top) ◄── streamed Markdown, capture
 | `sidelight/ui/capture_shield.py` | Sidelight's windows on the screen show in screen sharing, but are hidden from capture for the moment Sidelight takes its own screenshots |
 | `sidelight/voice/` | Microphone listing and recording, silence detection, pause detection, local Whisper transcription, the dictation controller |
 | `sidelight/platform/` | Win32 bindings (incl. making a window smaller beside Sidelight and putting it back, job objects), global hotkeys, keyboard and mouse input (`SendInput`), UI Automation (elements, fields, controls, code editors, browser tabs, page text), app names |
+| `sidelight/platform/desktop.py`, `accessibility.py`, `capabilities.py`, `macos/`, `linux/` | The same desktop for every system: `desktop` (windows, monitors, the pointer, making room, hiding from capture) and `accessibility` hand each call to Windows' code above, to the Mac's (`macos/`: Quartz window lists and events, the Accessibility API, Carbon hotkeys, the pasteboard, permissions; through pyobjc) or to the Linux stub; `capabilities` says what works here and which macOS permission is missing |
 | `sidelight/llm/` | GitHub Copilot (Copilot SDK, and deleting its conversations from disk), OpenAI-compatible, Azure, Anthropic and demo providers (streaming) |
 | `sidelight/chat/` | The conversation (what the model gets of it), the chat history kept on this PC (`history.py`), and the streaming worker |
 | `sidelight/config.py` | Settings and secret storage |
-| `sidelight/self_test.py`, `sidelight/single_instance.py`, `packaging/`, `scripts/build_app.py` | `--self-test` (does every part load?), one Sidelight at a time (another version takes over from an idle one; `--quit`), the one-click app: its installer, uninstaller and read-mes, and the build |
+| `sidelight/self_test.py`, `sidelight/single_instance.py`, `packaging/`, `scripts/build_app.py`, `scripts/make_mac_app.py` | `--self-test` (does every part load?), one Sidelight at a time (another version takes over from an idle one; `--quit`, `--permissions`), the one-click app: its installer, uninstaller and read-mes, and the build; on a Mac, Sidelight.app for a source folder |
 
 ## Development
 
@@ -764,8 +1071,16 @@ SidelightPanel (translucent, always on top) ◄── streamed Markdown, capture
 .venv\Scripts\python scripts\render_preview.py docs\displays-menu.png --displays # displays menu (your monitors)
 ```
 
+On a Mac or Linux: the same commands with `.venv/bin/…` and `/` (the tests never touch the real desktop: the macOS
+frameworks are replaced by fakes, and `tests/test_macos.py` checks the Mac's code with them).
+
 [CI](.github/workflows/ci.yml) runs ruff and the tests on Windows with Python 3.11 and 3.13 (what the app is built
-with), for every push to `main` and every pull request. Its actions are pinned to commits.
+with), and on macOS and Ubuntu with Python 3.13, for every push to `main` and every pull request. Its actions are
+pinned to commits. Apply's browser tests run a headless Chrome against a form served on 127.0.0.1 (no network), and
+are skipped where Chrome isn't installed. The same tests in your own browser, through Sidelight's extension and its
+helper, need [Chrome for Testing](https://googlechromelabs.github.io/chrome-for-testing/) (branded Chrome doesn't
+load extensions from the command line): set `SIDELIGHT_CHROME_FOR_TESTING` to its executable. They set everything up
+in temporary folders, never in your browsers.
 
 ## Roadmap
 

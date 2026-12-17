@@ -6,6 +6,8 @@ from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
+from sidelight.platform import desktop
+
 
 class HighlightFlash(QWidget):
     _alive: set[HighlightFlash] = set()
@@ -49,5 +51,6 @@ class HighlightFlash(QWidget):
         widget = cls(rect, QColor(color), duration_ms)
         cls._alive.add(widget)  # keep a reference until the animation closes it
         widget.show()
+        desktop.prepare_overlay(widget)
         widget._anim.start()
         return widget

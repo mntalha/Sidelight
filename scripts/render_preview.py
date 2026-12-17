@@ -37,6 +37,7 @@ from sidelight.platform.uia import PointedElement, UIElementInfo
 from sidelight.ui.chat_view import MessageWidget
 from sidelight.ui.guide import GuideBar, GuideCanvas, GuideScene, GuideSource, bar_origin, guide_path
 from sidelight.ui.panel import PanelContent, SidelightPanel
+from sidelight.ui.theme import mono_font, ui_font
 
 TERMINAL_LINES = [
     ("$ python app.py", "#c8c8c8"),
@@ -55,6 +56,19 @@ python app.py
 ```
 
 If you use a virtual environment, activate it first (`.venv\\Scripts\\activate`) so `python` and `pip` match."""
+MAC_ANSWER = """The script fails because the **`requests`** package isn't installed in the interpreter you're using.
+
+Install it into the same environment, then run again:
+
+```bash
+python3 -m pip install requests
+python3 app.py
+```
+
+If you use a virtual environment, activate it first (`source .venv/bin/activate`) so `python3` and `pip` match."""
+if sys.platform != "win32":  # what the same answer looks like on a Mac (and Linux)
+    ANSWER = MAC_ANSWER
+TERMINAL_APP, TERMINAL_TITLE = ("WindowsTerminal.exe", "Windows Terminal") if sys.platform == "win32" else ("Terminal", "Terminal")
 
 
 def draw_terminal(painter: QPainter, rect: QRectF, title: str) -> None:
@@ -63,9 +77,9 @@ def draw_terminal(painter: QPainter, rect: QRectF, title: str) -> None:
     painter.fillPath(path, QColor(18, 18, 22, 245))
     painter.fillRect(QRectF(rect.x(), rect.y(), rect.width(), 34), QColor(40, 40, 48))
     painter.setPen(QColor("#9a9aa5"))
-    painter.setFont(QFont("Segoe UI", 10))
+    painter.setFont(ui_font(10))
     painter.drawText(QRectF(rect.x() + 14, rect.y(), rect.width(), 34), Qt.AlignmentFlag.AlignVCenter, title)
-    painter.setFont(QFont("Cascadia Mono", 12))
+    painter.setFont(mono_font(12))
     for i, (line, color) in enumerate(TERMINAL_LINES):
         painter.setPen(QColor(color))
         painter.drawText(QPoint(int(rect.x() + 18), int(rect.y() + 70 + i * 26)), line)
@@ -85,7 +99,7 @@ def terminal_capture() -> ScreenCapture:
         target=UIElementInfo(name="Terminal", control_type="Pane", rect=Rect(0, 0, 720, 200)),
         text_at_point="ModuleNotFoundError: No module named 'requests'",
     )
-    return ScreenCapture(png, width, height, "element", Rect(0, 0, 720, 200), "WindowsTerminal.exe", "Terminal", element)
+    return ScreenCapture(png, width, height, "element", Rect(0, 0, 720, 200), TERMINAL_APP, "Terminal", element)
 
 
 def render_panel(width: int, height: int) -> QImage:
@@ -146,7 +160,7 @@ def desktop(width: int, height: int, dpr: float, *, terminal: bool = True) -> QI
     gradient.setColorAt(1.0, QColor("#5a3f8c"))
     painter.fillRect(QRectF(0, 0, width, height), gradient)
     if terminal:
-        draw_terminal(painter, QRectF(60, 150, 900, 300), "Windows Terminal")
+        draw_terminal(painter, QRectF(60, 150, 900, 300), TERMINAL_TITLE)
     painter.end()
     return canvas
 
@@ -168,15 +182,17 @@ def draw_settings_window(painter: QPainter, rect: QRectF) -> dict[str, QRectF]:
     painter.fillRect(QRectF(rect.x(), rect.y() + 8, rect.width(), 34), QColor("#f3f3f3"))
     painter.fillRect(QRectF(rect.x() + 8, rect.y(), rect.width() - 16, 8), QColor("#f3f3f3"))
     painter.setPen(QColor("#333333"))
-    painter.setFont(QFont("Segoe UI", 10))
+    painter.setFont(ui_font(10))
     painter.drawText(QRectF(rect.x() + 16, rect.y(), rect.width(), 42), Qt.AlignmentFlag.AlignVCenter, "Contoso Sync · Settings")
-    painter.setFont(QFont("Segoe UI", 14, QFont.Weight.DemiBold))
+    heading = ui_font(14)
+    heading.setWeight(QFont.Weight.DemiBold)
+    painter.setFont(heading)
     painter.drawText(QPointF(rect.x() + 28, rect.y() + 82), "Connection")
     fields = {}
     for row, (label, value) in enumerate(SETTINGS_FIELDS):
         y = rect.y() + 110 + row * 70
         painter.setPen(QColor("#444444"))
-        painter.setFont(QFont("Segoe UI", 10))
+        painter.setFont(ui_font(10))
         painter.drawText(QPointF(rect.x() + 28, y + 18), label)
         box = QRectF(rect.x() + 28, y + 26, rect.width() - 56, 32)
         painter.setPen(QPen(QColor("#8a8a8a"), 1))

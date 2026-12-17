@@ -1,4 +1,5 @@
-"""User settings (JSON under %APPDATA%\\Sidelight) and secret storage (Windows Credential Manager)."""
+"""User settings (JSON under %APPDATA%\\Sidelight, ~/Library/Application Support/Sidelight on a Mac) and secret
+storage (Windows Credential Manager, the macOS Keychain)."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import math
 import os
 import re
 import shutil
+import sys
 import tempfile
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from pathlib import Path
@@ -70,23 +72,36 @@ _OLD_OLLAMA_GUESSES = ["qwen2.5vl", "llama3.2-vision", "gemma3"]
 
 
 def app_home() -> Path:
+    """Where Sidelight keeps its settings, logs and chat history: %APPDATA%\\Sidelight on Windows,
+    ~/Library/Application Support/Sidelight on a Mac, ~/.config/Sidelight on Linux."""
     override = os.environ.get(HOME_ENV)
     if override:
         return Path(override)
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / APP_DIR_NAME
     base = os.environ.get("APPDATA") or str(Path.home() / ".config")
     return Path(base) / APP_DIR_NAME
 
 
+def earlier_homes(home: Path) -> list[Path]:
+    """The folders Sidelight kept its data in before: under its earlier name, and on a Mac in ~/.config (before it
+    used the Mac's folder for app data)."""
+    folders = [home.parent / name for name in LEGACY_APP_DIR_NAMES]
+    if sys.platform == "darwin":
+        config = Path.home() / ".config"
+        folders = [config / APP_DIR_NAME, *(config / name for name in LEGACY_APP_DIR_NAMES), *folders]
+    return folders
+
+
 def migrate_legacy_home() -> Path | None:
-    """The first time Sidelight starts, it takes over the folder it had under its earlier name (settings, logs, the
-    Copilot runtime's data), so nothing is lost. Returns the folder it came from, or None."""
+    """The first time Sidelight starts, it takes over the folder it had before, under its earlier name or in another
+    place (settings, logs, the Copilot runtime's data), so nothing is lost. Returns the folder it came from, or None."""
     if os.environ.get(HOME_ENV):
         return None
     home = app_home()
     if (home / "settings.json").exists():
         return None  # Sidelight has its own settings already
-    for name in LEGACY_APP_DIR_NAMES:
-        old = home.parent / name
+    for old in earlier_homes(home):
         if not old.is_dir():
             continue
         try:
@@ -257,6 +272,15 @@ class CommandSettings:
     timeout_s: int = 300  # a command still running after this long is stopped
 
 
+@dataclass
+class AutofillSettings:
+    """Applying for jobs (Autofill)."""
+
+    # Fill in one field at a time in front of the user, asking them when Sidelight doesn't know an answer; off:
+    # show every value first, and fill them all in at once when the user clicks Fill.
+    live: bool = True
+
+
 MAX_KEEP_DAYS = 3650
 
 
@@ -333,8 +357,10 @@ class Settings:
     agent: AgentSettings = field(default_factory=AgentSettings)
     commands: CommandSettings = field(default_factory=CommandSettings)
     history: HistorySettings = field(default_factory=HistorySettings)
+    autofill: AutofillSettings = field(default_factory=AutofillSettings)
     environments: list[Environment] = field(default_factory=list)
     environment: str = ""  # the environment in use for the chat, Fill, Do it and commands ("" = none)
+    permissions_asked: bool = False  # a Mac: Settings opened at Permissions by itself once (a start that lacked some)
 
     def active_provider(self) -> tuple[str, ProviderSettings]:
         if self.provider in self.providers:
@@ -436,7 +462,8 @@ def _merge(target: Any, data: Any) -> Any:
 
 
 class SecretStore:
-    """API keys live in the OS credential store (Windows Credential Manager), never in settings.json."""
+    """API keys live in the OS credential store (Windows Credential Manager, the macOS Keychain, the Secret Service
+    on Linux), never in settings.json."""
 
     def __init__(self, service: str = KEYRING_SERVICE) -> None:
         self.service = service

@@ -34,6 +34,10 @@ from PySide6.QtWidgets import (
 )
 
 from sidelight import privacy
+from sidelight.apply.browser import browser_dir
+from sidelight.apply.extension import EXTENSION_FOLDER, HOST_FOLDER
+from sidelight.apply.profile import Profile, load_profile, profile_path
+from sidelight.apply.wire import BRIDGE_FILE
 from sidelight.chat.history import history_dir
 from sidelight.config import (
     DEFAULT_SYSTEM_PROMPT,
@@ -46,11 +50,21 @@ from sidelight.config import (
 )
 from sidelight.llm.registry import KIND_LABELS, PROVIDER_CLASSES, resolve_api_key
 from sidelight.llm.types import Message
-from sidelight.platform.hotkeys import HotkeyError, parse_hotkey
+from sidelight.platform import BACKEND, COMPUTER, DEFAULT_MIC, KEY_STORE
+from sidelight.platform.hotkeys import (
+    HotkeyError,
+    from_key_sequence,
+    hotkey_label,
+    parse_hotkey,
+    shortcut_label,
+    to_key_sequence,
+)
 from sidelight.ui.async_call import run_async
 from sidelight.ui.composer import LevelMeter
 from sidelight.ui.environments_editor import EnvironmentsEditor
 from sidelight.ui.panel import screen_id, screen_label, screens_left_to_right
+from sidelight.ui.permissions_page import PermissionsPage
+from sidelight.ui.profile_editor import ProfileEditor
 from sidelight.ui.theme import THEME_CHOICES
 from sidelight.voice.audio import Recorder, default_microphone, meter_level, microphones
 from sidelight.voice.whisper import LANGUAGES as WHISPER_LANGUAGES
@@ -133,12 +147,19 @@ def _spin(value: int, lo: int, hi: int, step: int = 1, suffix: str = "") -> QSpi
 
 class SettingsDialog(QDialog):
     history_erase_requested = Signal()  # Privacy → Delete my history (the app clears the chat, conversations and logs)
+    apply_browser_requested = Signal()  # Apply → Open application browser
+    restart_requested = Signal()  # Permissions → Restart Sidelight (a Mac), once the settings are saved
+    extension_setup_requested = Signal()  # Apply → Use Autofill in my own browser
+    extension_remove_requested = Signal()  # Apply → Remove (Autofill in my own browser)
 
-    def __init__(self, settings: Settings, secrets: SecretStore, parent: QWidget | None = None) -> None:
+    def __init__(
+        self, settings: Settings, secrets: SecretStore, parent: QWidget | None = None, *, profile: Profile | None = None
+    ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Sidelight settings")
         self.setMinimumWidth(720)
         self._settings = copy.deepcopy(settings)
+        self._profile = copy.deepcopy(profile) if profile is not None else load_profile()
         self._secrets = secrets
         self._pending_keys: dict[str, str | None] = {}
         self._current_pid: str | None = None
@@ -152,9 +173,19 @@ class SettingsDialog(QDialog):
         tabs.addTab(self._build_agent_tab(), "Do it")
         self.environments = EnvironmentsEditor(self._settings.environments, self._settings.environment, secrets)
         tabs.addTab(self.environments, "Environments")
+        self.apply_editor = ProfileEditor(self._profile, live=self._settings.autofill.live)
+        self.apply_editor.browser_requested.connect(self.apply_browser_requested)
+        self.apply_editor.extension_setup_requested.connect(self.extension_setup_requested)
+        self.apply_editor.extension_remove_requested.connect(self.extension_remove_requested)
+        tabs.addTab(self.apply_editor, "Apply")
         tabs.addTab(self._build_hotkey_tab(), "Hotkeys")
         tabs.addTab(self._build_prompt_tab(), "Instructions")
         tabs.addTab(self._build_privacy_tab(), "Privacy")
+        self.permissions_page: PermissionsPage | None = None
+        if BACKEND == "macos":
+            self.permissions_page = PermissionsPage()
+            self.permissions_page.restart_requested.connect(self._save_and_restart)
+            tabs.addTab(self.permissions_page, "Permissions")
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self._on_save)
         buttons.rejected.connect(self.reject)
@@ -164,6 +195,17 @@ class SettingsDialog(QDialog):
 
     def result_settings(self) -> Settings:
         return self._settings
+
+    def result_profile(self) -> Profile:
+        """The applicant profile as edited in Apply (as it was, unless the dialog was saved)."""
+        return self._profile
+
+    def _save_and_restart(self) -> None:
+        """Permissions → Restart Sidelight: what changed here is saved first, as with Save (unless something can't
+        be, which it says as Save does)."""
+        self._on_save()
+        if self.result() == QDialog.DialogCode.Accepted:
+            self.restart_requested.emit()
 
     def show_tab(self, name: str) -> None:
         """Switch to the tab called ``name`` (e.g. "Voice")."""
@@ -220,7 +262,7 @@ class SettingsDialog(QDialog):
         self.model_status.setObjectName("Dim")
         self.model_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         form.addRow("", self.model_status)
-        note = QLabel("API keys and tokens are stored in Windows Credential Manager, never in the settings file.")
+        note = QLabel(f"API keys and tokens are stored in {KEY_STORE}, never in the settings file.")
         note.setObjectName("Faint")
         note.setWordWrap(True)
         form.addRow("", note)
@@ -470,7 +512,7 @@ class SettingsDialog(QDialog):
         form.addRow("Pause length", self.pause_spin)
         form.addRow("", self.send_after_check)
         note = QLabel(
-            "Speech is transcribed on this PC with Whisper; audio never leaves your computer. "
+            f"Speech is transcribed on {COMPUTER} with Whisper; audio never leaves your computer. "
             "A model is downloaded once on first use."
         )
         note.setObjectName("Faint")
@@ -481,7 +523,7 @@ class SettingsDialog(QDialog):
     def _build_mic_row(self, device: str) -> QWidget:
         self.mic_combo = QComboBox()
         default = default_microphone()
-        self.mic_combo.addItem(f"Windows default ({default})" if default else "Windows default", "")
+        self.mic_combo.addItem(f"{DEFAULT_MIC} ({default})" if default else DEFAULT_MIC, "")
         for mic in microphones():
             self.mic_combo.addItem(mic.label, mic.name)
         if device and self.mic_combo.findData(device) < 0:
@@ -582,6 +624,10 @@ class SettingsDialog(QDialog):
         note = QLabel(
             "Esc or Stop ends a task at once. Sidelight never types into password fields, never works in other apps' "
             "windows or apps running as administrator, and never presses Windows-key shortcuts."
+            if BACKEND != "macos"
+            else "Esc or Stop ends a task at once. Sidelight never types into password fields, never works in other "
+            "apps' windows, System Settings, Keychain Access or password managers, and never presses ⌘Space or "
+            "⌘-shortcuts of its own."
         )
         note.setObjectName("Faint")
         note.setWordWrap(True)
@@ -597,8 +643,10 @@ class SettingsDialog(QDialog):
         self.run_timeout_spin.setToolTip("A command still running after this long is stopped, with everything it started")
         form.addRow("Stop a command after", self.run_timeout_spin)
         run_note = QLabel(
-            "A command runs on this PC as you (never as administrator), in the folder you pick, with the values of "
-            "the environment in use. Its output goes to the model only when you send it."
+            f"A command runs on {COMPUTER} as you (never as administrator), in the folder you pick, with the values "
+            "of the environment in use. Its output goes to the model only when you send it."
+            + (" On a Mac or Linux: zsh, bash or sh blocks, in your own shell; PowerShell and cmd run on Windows."
+               if BACKEND != "windows" else "")
         )
         run_note.setObjectName("Faint")
         run_note.setWordWrap(True)
@@ -610,7 +658,8 @@ class SettingsDialog(QDialog):
         form = QFormLayout(page)
         self.hotkey_edits: dict[str, QKeySequenceEdit] = {}
         for action, label in HOTKEY_LABELS.items():
-            edit = QKeySequenceEdit(QKeySequence(getattr(self._settings.hotkeys, action)))
+            # On a Mac, Qt names the Control key "Meta": the editor shows and records the keys the hotkey uses.
+            edit = QKeySequenceEdit(QKeySequence(to_key_sequence(getattr(self._settings.hotkeys, action))))
             edit.setMaximumSequenceLength(1)
             edit.setAccessibleName(label)
             if hasattr(edit, "setClearButtonEnabled"):
@@ -619,10 +668,18 @@ class SettingsDialog(QDialog):
                     clear.setAccessibleName(f"Clear the hotkey: {label}")
             self.hotkey_edits[action] = edit
             form.addRow(label, edit)
-        note = QLabel(
-            "Hotkeys work system-wide. Avoid Ctrl+Alt+letter combinations your keyboard layout uses for "
-            "characters (AltGr), e.g. Ctrl+Alt+Q for @ on Turkish/German layouts."
-        )
+        if BACKEND == "macos":
+            text = (
+                f"Hotkeys work system-wide, in every app. {hotkey_label('Ctrl+Alt')} (Control-Option) shortcuts "
+                "rarely clash with Mac apps; one that another app (or macOS, like ⌃Space for input sources) uses "
+                "can't be registered, and Sidelight says so when it starts."
+            )
+        else:
+            text = (
+                "Hotkeys work system-wide. Avoid Ctrl+Alt+letter combinations your keyboard layout uses for "
+                "characters (AltGr), e.g. Ctrl+Alt+Q for @ on Turkish/German layouts."
+            )
+        note = QLabel(text)
         note.setObjectName("Faint")
         note.setWordWrap(True)
         form.addRow("", note)
@@ -646,7 +703,7 @@ class SettingsDialog(QDialog):
     def _build_privacy_tab(self) -> QWidget:
         page = QWidget()
         form = QFormLayout(page)
-        heading = QLabel("What Sidelight keeps on this PC")
+        heading = QLabel(f"What Sidelight keeps on {COMPUTER}")
         heading.setObjectName("Title")
         form.addRow(heading)
 
@@ -661,7 +718,15 @@ class SettingsDialog(QDialog):
         self.chats_label = row("Chat history")
         self.conversations_label = row("Copilot runtime")
         row("Settings", f"{settings_path()}, with the values of your environments that aren't secret.")
-        row("Keys and secrets", "Windows Credential Manager, never in a file.")
+        row("Applicant profile", f"{profile_path()}: what Autofill fills applications in from, and the answers it learned.")
+        row("Application browser", f"{browser_dir()}: the browser profile Autofill works in (your sign-ins to job sites).")
+        home = settings_path().parent
+        row(
+            "Browser extension",
+            f"{home / EXTENSION_FOLDER} and {home / HOST_FOLDER}: Sidelight's extension and the helper your browser "
+            f"starts for it, once you set Autofill up in your browser; {home / BRIDGE_FILE} while Sidelight runs.",
+        )
+        row("Keys and secrets", f"{KEY_STORE[0].upper()}{KEY_STORE[1:]}, never in a file.")
         self.logs_label = row("Logs")
         row("Speech models", "Downloaded once from Hugging Face to its cache in your user folder; nothing of yours is in them.")
         buttons = QHBoxLayout()
@@ -683,7 +748,11 @@ class SettingsDialog(QDialog):
         kept.setObjectName("Title")
         form.addRow(kept)
         history = self._settings.history
-        self.keep_history_check = QCheckBox("Keep my conversations on this PC, to open them again (Ctrl+H)")
+        self.keep_history_check = QCheckBox(
+            f"Keep my conversations on this computer, to open them again ({shortcut_label('Ctrl+H')})"
+            if BACKEND == "macos"
+            else "Keep my conversations on this PC, to open them again (Ctrl+H)"
+        )
         self.keep_history_check.setChecked(history.enabled)
         form.addRow("", self.keep_history_check)
         self.keep_days_spin = _spin(history.keep_days, 0, MAX_KEEP_DAYS, suffix=" days")
@@ -808,7 +877,7 @@ class SettingsDialog(QDialog):
             self._store_provider_form(self._current_pid)
         hotkeys = {}
         for action, edit in self.hotkey_edits.items():
-            text = edit.keySequence().toString(QKeySequence.SequenceFormat.PortableText)
+            text = from_key_sequence(edit.keySequence().toString(QKeySequence.SequenceFormat.PortableText))
             if text:
                 try:
                     parse_hotkey(text)
@@ -824,6 +893,11 @@ class SettingsDialog(QDialog):
             self.show_tab("Environments")
             QMessageBox.warning(self, "Environments", problem)
             return
+        problem = self.apply_editor.problem()
+        if problem:
+            self.show_tab("Apply")
+            QMessageBox.warning(self, "Apply", problem)
+            return
         for pid, key in self._pending_keys.items():
             try:
                 self._secrets.set(pid, key)
@@ -837,9 +911,10 @@ class SettingsDialog(QDialog):
             for key in removed:
                 self._secrets.set(key, None)
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, "Could not save a secret", f"Windows Credential Manager said: {exc}")
+            QMessageBox.warning(self, "Could not save a secret", f"{KEY_STORE[0].upper()}{KEY_STORE[1:]} said: {exc}")
             return
 
+        self._profile = self.apply_editor.result()
         s = self._settings
         s.environments, s.environment = environments, active
         for action, text in hotkeys.items():
@@ -875,6 +950,7 @@ class SettingsDialog(QDialog):
         s.agent.step_ms = int(self.step_combo.currentData())
         s.agent.max_steps = self.steps_spin.value()
         s.agent.model = self.agent_model_combo.currentData() or ""
+        s.autofill.live = self.apply_editor.live_check.isChecked()
         s.commands.enabled = self.run_check.isChecked()
         s.commands.timeout_s = self.run_timeout_spin.value()
         s.voice.model = self.voice_model_combo.currentData() or "small"

@@ -18,8 +18,8 @@ from sidelight.capture.screens import (
     geom_for_physical_point,
     grab_screen,
 )
-from sidelight.platform import win32
-from sidelight.platform.uia import PointedElement, UIAutomationService
+from sidelight.platform import desktop
+from sidelight.platform.accessibility import PointedElement, create_service
 
 log = logging.getLogger(__name__)
 
@@ -42,11 +42,11 @@ class PointCapturer(QObject):
     failed = Signal(str)
     _resolved = Signal(object, object, object)  # job, PointedElement | None, error | None
 
-    def __init__(self, capture_settings, parent: QObject | None = None, *, uia: UIAutomationService | None = None) -> None:
+    def __init__(self, capture_settings, parent: QObject | None = None, *, uia=None) -> None:
         super().__init__(parent)
         self._settings = capture_settings  # callable -> CaptureSettings
         self._owns_uia = uia is None
-        self._uia = uia if uia is not None else (UIAutomationService() if win32.IS_WINDOWS else None)
+        self._uia = uia if uia is not None else create_service()
         self._job: _PointJob | None = None
         self._resolved.connect(self._on_resolved, Qt.ConnectionType.QueuedConnection)
 
@@ -62,7 +62,7 @@ class PointCapturer(QObject):
         if geom is None:
             self.failed.emit("No screen found under the mouse pointer.")
             return
-        job = _PointJob(x, y, geom, grab_screen(geom), win32.root_window_at(x, y))
+        job = _PointJob(x, y, geom, grab_screen(geom), desktop.root_window_at(x, y))
         if self._uia is None:
             self._finish(job, None)
             return
@@ -91,20 +91,20 @@ class PointCapturer(QObject):
 
     def _finish(self, job: _PointJob, element: PointedElement | None) -> None:
         own_pid = os.getpid()
-        if (element is not None and element.leaf.pid == own_pid) or win32.window_pid(job.hwnd) == own_pid:
+        if (element is not None and element.leaf.pid == own_pid) or desktop.window_pid(job.hwnd) == own_pid:
             self.failed.emit("That's Sidelight itself. Point at something else on your screen and press the hotkey.")
             return
         screen = job.geom.physical
         rect = element.target.rect if element is not None else None
         if rect is None or rect.intersected(screen) is None:
             element = None
-            rect = win32.window_rect(job.hwnd) if job.hwnd else None
+            rect = desktop.window_rect(job.hwnd) if job.hwnd else None
         if rect is None or rect.intersected(screen) is None:
             box_w, box_h = (round(v * job.geom.dpr) for v in FALLBACK_BOX_LOGICAL)
             rect = screen.centered_box(job.x, job.y, box_w, box_h)
         rect = rect.intersected(screen) or screen
         png, width, height = encode_png(crop_physical(job.image, job.geom, rect), self._settings().max_image_side)
-        app, title = win32.describe_window(job.hwnd)
+        app, title = desktop.describe_window(job.hwnd)
         kind = "element" if element is not None else "window"
         self.captured.emit(ScreenCapture(png, width, height, kind, rect, app, title, element, hwnd=job.hwnd))
         HighlightFlash.flash(job.geom.to_logical_rect(rect))
