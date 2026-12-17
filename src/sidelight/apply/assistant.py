@@ -1,0 +1,226 @@
+"""Apply in the app: reading the application, asking the model about what the profile doesn't settle, filling the
+page in and learning the user's own answers. Each step runs on a worker thread; its result comes back on the GUI
+thread as a signal.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import copy
+import logging
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from PySide6.QtCore import QObject, Qt, Signal
+
+from sidelight.apply.browser import ApplicationBrowser, BrowserError, BrowserNotRunning, PageChanged
+from sidelight.apply.cdp import CDPError
+from sidelight.apply.fill_page import FillReport
+from sidelight.apply.form import Form
+from sidelight.apply.mapping import (
+    Proposal,
+    apply_messages,
+    baseline_after,
+    baseline_for,
+    merge,
+    model_fields,
+    parse_answer,
+    propose,
+    remembered,
+)
+from sidelight.apply.profile import Profile, SavedAnswer
+from sidelight.chat.streamer import describe_error
+from sidelight.llm.base import ChatProvider
+from sidelight.ui.async_call import run_async
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class Review:
+    """What Sidelight would put into each field of an application, for the user to check before it fills it in."""
+
+    form: Form
+    proposals: list[Proposal]
+    note: str = ""  # e.g. why the model couldn't help
+    model_label: str = ""  # who wrote the drafts ("" when no model was asked)
+
+
+def plain_error(error: BaseException) -> str:
+    if isinstance(error, BrowserError):
+        return str(error)
+    if isinstance(error, CDPError):
+        return f"Sidelight lost touch with the application browser ({error}). Try again."
+    return describe_error(error)
+
+
+class ApplyAssistant(QObject):
+    progress = Signal(str)
+    proposed = Signal(object)  # Review
+    filled = Signal(object)  # FillReport
+    recalled = Signal(object)  # list[SavedAnswer]: what the user filled in themselves
+    failed = Signal(str, bool)  # what went wrong, and whether it's that the application browser isn't open
+    browser_opened = Signal(str)  # "" when it opened (or came forward), else what went wrong
+
+    _progress = Signal(int, str)
+
+    def __init__(self, browser: ApplicationBrowser | None = None, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self.browser = browser or ApplicationBrowser()
+        self.review: Review | None = None  # the last application read
+        self.report: FillReport | None = None  # how filling it in went
+        self._generation = 0
+        self._busy = ""
+        self._cancel = threading.Event()
+        self._progress.connect(self._on_progress, Qt.ConnectionType.QueuedConnection)
+
+    @property
+    def busy(self) -> bool:
+        return bool(self._busy)
+
+    def cancel(self) -> None:
+        """Stop what's going on (a fill stops before its next field); its result is dropped."""
+        self._cancel.set()
+        self._generation += 1
+        self._busy = ""
+
+    def _begin(self, what: str) -> tuple[int, threading.Event]:
+        self._generation += 1
+        self._cancel = threading.Event()
+        self._busy = what
+        return self._generation, self._cancel
+
+    def _reporter(self, generation: int) -> Callable[[str], None]:
+        return lambda text: self._progress.emit(generation, text)
+
+    def _on_progress(self, generation: int, text: str) -> None:
+        if generation == self._generation and self._busy:
+            self.progress.emit(text)
+
+    def _done(self, generation: int, emit: Callable[[object], None], result: object, error: BaseException | None) -> None:
+        if generation != self._generation:
+            return  # cancelled, or a newer one started
+        self._busy = ""
+        if error is not None:
+            if not isinstance(error, BrowserError):
+                log.warning("Apply failed: %s", error.__class__.__name__)
+            self.failed.emit(plain_error(error), isinstance(error, BrowserNotRunning))
+            return
+        emit(result)
+
+    # ---- read the application and propose a value for each field -----------------------------------------------
+
+    def start(
+        self,
+        profile: Profile,
+        *,
+        provider_factory: Callable[[], ChatProvider] | None = None,
+        model: str = "",
+        model_label: str = "the model",
+        model_problem: str = "",
+    ) -> bool:
+        if self._busy:
+            return False
+        generation, cancel = self._begin("reading")
+        profile = copy.deepcopy(profile)
+        report = self._reporter(generation)
+
+        def work() -> Review:
+            form = self.browser.read_form(cancel=cancel, progress=report)
+            proposals = propose(form, profile)
+            note, asked = model_problem, ""
+            pending = model_fields(proposals)
+            if pending and provider_factory is not None and not cancel.is_set():
+                report(f"Asking {model_label} about {len(pending)} question(s)…")
+                try:
+                    answers = self._ask(provider_factory, model, form, pending, profile, cancel)
+                except Exception as exc:  # noqa: BLE001 - the rules' proposals still stand
+                    log.info("The model couldn't help with the application: %s", exc.__class__.__name__)
+                    note = f"Couldn't ask {model_label} ({describe_error(exc)}), so only what your profile settles is filled in."
+                else:
+                    asked = model_label
+                    if answers is None:
+                        note = f"{model_label}'s answer couldn't be read, so only what your profile settles is filled in."
+                    else:
+                        proposals = merge(proposals, answers)
+            return Review(form, proposals, note, asked)
+
+        def done(result: object, error: BaseException | None) -> None:
+            if generation == self._generation and isinstance(result, Review):
+                self.review, self.report = result, None
+            self._done(generation, self.proposed.emit, result, error)
+
+        run_async(work, done, self)
+        return True
+
+    @staticmethod
+    def _ask(
+        provider_factory: Callable[[], ChatProvider],
+        model: str,
+        form: Form,
+        pending: list,
+        profile: Profile,
+        cancel: threading.Event,
+    ) -> dict[str, Proposal] | None:
+        provider = provider_factory()
+        if hasattr(provider, "channel"):
+            provider.channel = "apply"  # keep the chat's Copilot session intact
+        try:
+            text = "".join(provider.stream_chat(apply_messages(form, pending, profile), model, cancel))
+        finally:
+            with contextlib.suppress(Exception):
+                provider.close()
+        return parse_answer(text, pending, profile)
+
+    # ---- fill it in ----------------------------------------------------------------------------------------------
+
+    def fill(self, review: Review, selected: list[str]) -> bool:
+        """Fill in the fields ``selected`` (their ids) of ``review`` that have a value."""
+        if self._busy:
+            return False
+        generation, cancel = self._begin("filling")
+        chosen = [p for p in review.proposals if p.field.id in set(selected) and p.fillable]
+        report = self._reporter(generation)
+
+        def done(result: object, error: BaseException | None) -> None:
+            if generation == self._generation and isinstance(result, FillReport):
+                self.review, self.report = review, result
+            self._done(generation, self.filled.emit, result, error)
+
+        run_async(lambda: self.browser.fill(review.form, chosen, cancel=cancel, progress=report), done, self)
+        return True
+
+    # ---- learn the user's own answers ----------------------------------------------------------------------------
+
+    def recall(self, profile: Profile) -> bool:
+        """Read what the user filled in themselves on the application (after the last fill, or on the page they're
+        looking at): the answers worth remembering come back through :attr:`recalled`."""
+        if self._busy:
+            return False
+        generation, _cancel = self._begin("recalling")
+        review, report = self.review, self.report
+        profile = copy.deepcopy(profile)
+
+        def work() -> list[SavedAnswer]:
+            if review is not None:
+                try:
+                    current = self.browser.read_values(review.form, [f.id for f in review.form.fields])
+                except PageChanged:
+                    current = {}
+                if current:
+                    filled = report.filled_values() if report is not None else {}
+                    return remembered(review.form, current, baseline_after(review.form, filled))
+            form = self.browser.read_form(read_options=False)
+            return remembered(form, {f.id: f.value for f in form.fields}, baseline_for(form, profile))
+
+        run_async(work, lambda result, error: self._done(generation, self.recalled.emit, result, error), self)
+        return True
+
+    # ---- the application browser ---------------------------------------------------------------------------------
+
+    def open_browser(self, url: str = "") -> None:
+        def done(_result: object, error: BaseException | None) -> None:
+            self.browser_opened.emit("" if error is None else plain_error(error))
+
+        run_async(lambda: self.browser.open(url), done, self)

@@ -33,6 +33,10 @@ from sidelight.actions.commands import (
 from sidelight.actions.fill import FieldFiller, FillResult, FillReview
 from sidelight.actions.locate import LocateResult, Locator
 from sidelight.actions.snippets import request_body
+from sidelight.apply.answers import merge_saved_answers, new_answers
+from sidelight.apply.assistant import ApplyAssistant, Review
+from sidelight.apply.fill_page import ATTACHED, DRAFTED, FAILED, FILLED, NEEDED, UNCHANGED, FillReport
+from sidelight.apply.profile import SavedAnswer, load_profile, save_profile
 from sidelight.capture.field_pick import FieldPicker, PickTarget
 from sidelight.capture.models import CommandOutput, ScreenCapture, WebPage, is_browser
 from sidelight.capture.overlay import RegionSelector
@@ -63,6 +67,7 @@ from sidelight.platform.uia import TAB_SWITCH_WAIT_S, BrowserTab, PlaceTarget, U
 from sidelight.redact import HIDDEN_PROMPT, LogFilter, redact, redactor
 from sidelight.single_instance import BUSY, HANDING_OVER, HANDOVER, OTHER, QUIT, SingleInstance, send
 from sidelight.ui.agent_overlay import AgentOverlay, TaskBox
+from sidelight.ui.apply_card import BrowserCard, RememberCard, ReviewCard
 from sidelight.ui.ask_card import AskCard
 from sidelight.ui.async_call import run_async
 from sidelight.ui.capture_shield import HIDE_DELAY_MS, shield
@@ -233,6 +238,11 @@ class SidelightApp(QObject):
         self._look_picker: LookWindowPicker | None = None
         self.commands = CommandRunner(self)  # Run on a command in a reply, once the user allows it
         self._run_card: RunCard | None = None  # the command waiting for the user's Run, or running
+        self.profile = load_profile()  # the applicant profile Autofill fills job applications from
+        self.apply = ApplyAssistant(parent=self)
+        self._review_card: ReviewCard | None = None  # what Autofill would fill in, until the user answers
+        self._remember_card: RememberCard | None = None  # remember the answers the user filled in themselves?
+        self._browser_card: BrowserCard | None = None  # open the application browser?
         self._last_app_window = 0  # the app window the user was in last (not Sidelight's)
         self._front_watch = QTimer(self)
         self._front_watch.setInterval(FRONT_WATCH_MS)
@@ -264,6 +274,16 @@ class SidelightApp(QObject):
         p.page_requested.connect(self.choose_page)
         p.fill_requested.connect(self.start_fill_pick)
         p.agent_requested.connect(self.do_it)
+        p.apply_requested.connect(self.autofill)
+        p.remember_requested.connect(self.remember_answers)
+        p.apply_browser_requested.connect(self.open_apply_browser)
+        p.apply_profile_requested.connect(lambda: self.open_settings(tab="Apply"))
+        self.apply.progress.connect(lambda text: self.panel.show_status(text, timeout_ms=60000))
+        self.apply.proposed.connect(self._on_apply_proposed)
+        self.apply.filled.connect(self._on_apply_filled)
+        self.apply.recalled.connect(self._on_answers_recalled)
+        self.apply.failed.connect(self._on_apply_failed)
+        self.apply.browser_opened.connect(self._on_apply_browser_opened)
         self.stop_key.hotkeys.activated.connect(
             lambda _action: self.agent.stop("You pressed Esc"), Qt.ConnectionType.QueuedConnection
         )
@@ -339,6 +359,7 @@ class SidelightApp(QObject):
     def quit(self) -> None:
         self.agent.stop("Sidelight closed")  # first: nothing more is clicked or typed
         self.commands.stop()  # a command still running ends, with everything it started
+        self.apply.cancel()  # a fill stops before its next field
         self.stop_key.stop()
         self._front_watch.stop()
         self.agent_overlay.close()
@@ -371,6 +392,7 @@ class SidelightApp(QObject):
             self.streamer.busy
             or self.agent.busy
             or self.commands.busy
+            or self.apply.busy
             or self._settings_dialog is not None
             or composer.input.toPlainText().strip()
             or composer.captures()
@@ -1785,6 +1807,7 @@ class SidelightApp(QObject):
         self._assistant = None
         self._close_ask()
         self._close_run_card()
+        self._close_apply_cards()
         self.locator.cancel()
         self._close_place()
         self.panel.set_busy(False)
@@ -2179,6 +2202,241 @@ class SidelightApp(QObject):
 
         run_async(erase, done, self)
 
+    # ---- applying for jobs (Autofill) ----------------------------------------------------------------------------
+
+    def autofill(self) -> None:
+        """Autofill: read the job application open in the application browser, propose a value for each field and
+        show them in the chat. Nothing is filled in until the user clicks Fill there."""
+        if self.apply.busy:
+            self.panel.show_status("Sidelight is still busy with the application. One moment…")
+            return
+        if self.profile.is_empty():
+            self.panel.show_status("Set up your applicant profile first: Settings → Apply.", error=True, timeout_ms=10000)
+            self.open_settings(tab="Apply")
+            return
+        pid, provider_settings = self.settings.active_provider()
+        factory: Callable | None = None
+        model = label = problem = ""
+        if provider_settings.kind != "demo":  # the offline demo: only what the profile settles
+            model = self.settings.model or (provider_settings.models[0] if provider_settings.models else "")
+            label = self.model_label(provider_settings, model)
+            try:
+                create_provider(pid, provider_settings, self.secrets).close()  # e.g. no API key: the review says so
+            except ProviderError as exc:
+                problem = f"Couldn't ask a model ({exc}), so only what your profile settles is filled in."
+            else:
+                factory = lambda: create_provider(pid, provider_settings, self.secrets)  # noqa: E731
+        self._close_apply_cards()
+        self.apply.start(self.profile, provider_factory=factory, model=model, model_label=label or "the model",
+                         model_problem=problem)
+        self.panel.handle.set_busy(True)
+        self.panel.show_status("Reading the application in the application browser…", timeout_ms=60000)
+
+    def _apply_message(self, author: str, text: str, card: QWidget) -> MessageWidget:
+        message = MessageWidget("assistant", author)
+        message.set_markdown(text, done=True)  # Sidelight's own words: what's from the page is in the card, as plain text
+        message.add_card(card)
+        self.panel.chat.add_message(message)
+        self.panel.notify_reply_ready()
+        return message
+
+    def _close_apply_cards(self) -> None:
+        """A new chat, or a new Autofill: the questions still open can't be answered anymore."""
+        for card in (self._review_card, self._remember_card, self._browser_card):
+            if card is not None and isValid(card) and card.state != "closed":
+                card.resolve("")
+        self._review_card = self._remember_card = self._browser_card = None
+        if self.apply.busy:
+            self.apply.cancel()
+            self.panel.handle.set_busy(self.streamer.busy)
+
+    def _on_apply_proposed(self, review: Review) -> None:
+        self.panel.handle.set_busy(self.streamer.busy)
+        if not review.form.fields:
+            self.panel.show_status(
+                "There's no form on that page. Open the application form itself (it may be behind an Apply button), "
+                "then click Autofill.",
+                error=True,
+                timeout_ms=12000,
+            )
+            return
+        count = sum(1 for p in review.proposals if p.fillable)
+        card = ReviewCard(review)
+        card.fill_clicked.connect(lambda ids, c=card: self._fill_application(c, ids))
+        card.cancelled.connect(lambda c=card: self._cancel_review(c))
+        self._apply_message(
+            "Sidelight · autofill",
+            f"Here's what I'd fill in on this application: **{count}** of its {len(review.form.fields)} fields. Check "
+            "them, untick any you'd rather fill in yourself, then click **Fill**.",
+            card,
+        )
+        self._review_card = card
+        self.panel.show_status("Check what Sidelight would fill in, then click Fill.", timeout_ms=10000)
+
+    def _fill_application(self, card: ReviewCard, ids: list[str]) -> None:
+        if not isValid(card) or not card.is_open:
+            return
+        if not self.apply.fill(card.review, ids):
+            self.panel.show_status("Sidelight is still busy with the application. One moment…", error=True)
+            return
+        card.busy("Filling in the application…")
+        self.panel.handle.set_busy(True)
+
+    def _cancel_review(self, card: ReviewCard) -> None:
+        card.resolve("Not filled in: the page is as it was.")
+        if card is self._review_card:
+            self._review_card = None
+
+    def _on_apply_filled(self, report: FillReport) -> None:
+        self.panel.handle.set_busy(self.streamer.busy)
+        done = report.having(FILLED, DRAFTED, ATTACHED, UNCHANGED)
+        drafts, failed, needed = report.having(DRAFTED), report.having(FAILED), report.having(NEEDED)
+        count = f"{len(done)} field{'s' if len(done) != 1 else ''}"
+        card = self._review_card
+        if card is not None and isValid(card):
+            card.resolve(f"Filled in {count}. Check the page in the application browser, then submit it yourself.")
+        self._review_card = None
+        body = (
+            f"**Filled in {count}** in the application browser"
+            + (f", {len(drafts)} of them with drafts: read them before you submit" if drafts else "")
+            + ". Sidelight didn't submit anything: check the page, then submit it yourself."
+        )
+        if report.navigated:
+            body += "\n\nThe page went somewhere else meanwhile: check that everything is still there."
+        if needed:  # labels from the page: shown as plain text
+            lines = [f"- {r.label}" + (" (required)" if r.required else "") for r in sorted(needed, key=lambda r: not r.required)]
+            body += "\n\nLeft for you:\n\n" + code_block("\n".join(lines))
+        if failed:
+            body += "\n\nCouldn't fill in:\n\n" + code_block("\n".join(f"- {r.label}: {r.detail}" for r in failed))
+        remember = self._remember_card_for()
+        self._apply_message("Sidelight · filled in the application", body, remember)
+        self.panel.show_status(f"Filled in {count}. Check the page, then submit it yourself.", timeout_ms=10000)
+
+    def _remember_card_for(self) -> RememberCard:
+        card = RememberCard()
+        card.check_clicked.connect(lambda c=card: self.remember_answers(c))
+        card.remember_clicked.connect(lambda answers, c=card: self._remember(c, answers))
+        card.declined.connect(lambda c=card: self._decline_remember(c))
+        if self._remember_card is not None and isValid(self._remember_card) and self._remember_card.state != "closed":
+            self._remember_card.resolve("")
+        self._remember_card = card
+        return card
+
+    def remember_answers(self, card: RememberCard | None = None) -> None:
+        """Remember my answers: read what the user filled in on the application themselves, then ask before keeping
+        it, so the same questions are filled in for them next time."""
+        if self.apply.busy:
+            self.panel.show_status("Sidelight is still busy with the application. One moment…")
+            return
+        if card is None or not isValid(card) or card.state == "closed":
+            current = self._remember_card
+            card = current if current is not None and isValid(current) and current.state != "closed" else None
+        if card is None:
+            card = self._remember_card_for()
+            self._apply_message(
+                "Sidelight · remember answers",
+                "Sidelight reads what you filled in on the application yourself, and asks you before it keeps anything.",
+                card,
+            )
+        self.apply.recall(self.profile)
+        card.busy("Reading your answers on the page…")
+        self.panel.handle.set_busy(True)
+        self.panel.chat.scroll_to_bottom()
+
+    def _on_answers_recalled(self, answers: list[SavedAnswer]) -> None:
+        self.panel.handle.set_busy(self.streamer.busy)
+        card = self._remember_card
+        if card is None or not isValid(card):
+            return
+        fresh = new_answers(self.profile, answers)
+        if not fresh:
+            card.nothing(
+                "Nothing new to remember yet. Fill in a field on the page yourself, then click Remember my answers "
+                "again (it's in Autofill's menu too)."
+            )
+            return
+        card.show_answers(fresh)
+        self.panel.chat.scroll_to_bottom()
+
+    def _remember(self, card: RememberCard, answers: list[SavedAnswer]) -> None:
+        if card is self._remember_card:
+            self._remember_card = None
+        if not answers:
+            card.resolve("Nothing was remembered.")
+            return
+        added, updated = merge_saved_answers(self.profile, answers)
+        self._save_profile()
+        if self._settings_dialog is not None and isValid(self._settings_dialog):
+            self._settings_dialog.apply_editor.add_saved_answers(answers)
+        count = added + updated
+        card.resolve(
+            f"Remembered {count} answer{'s' if count != 1 else ''}. Sidelight fills them in when a form asks the "
+            "same; see or change them in Settings → Apply."
+        )
+
+    def _decline_remember(self, card: RememberCard) -> None:
+        card.resolve("Not now: nothing was remembered.")
+        if card is self._remember_card:
+            self._remember_card = None
+
+    def _save_profile(self) -> None:
+        if not self._persist:
+            return
+        try:
+            save_profile(self.profile)
+        except OSError as exc:
+            log.warning("Could not save the applicant profile: %s", exc)
+            self.panel.show_status(f"Couldn't save your applicant profile: {exc}", error=True, timeout_ms=10000)
+
+    def _on_apply_failed(self, message: str, browser_closed: bool) -> None:
+        self.panel.handle.set_busy(self.streamer.busy)
+        review, remember = self._review_card, self._remember_card
+        if review is not None and isValid(review) and review.state == "busy":
+            review.resolve(f"Couldn't fill it in: {message}")
+            self._review_card = None
+        if remember is not None and isValid(remember) and remember.state == "busy":
+            remember.nothing(message)
+        if browser_closed:
+            self._offer_browser(message)
+            return
+        self.panel.show_status(message, error=True, timeout_ms=12000)
+
+    def _offer_browser(self, reason: str) -> None:
+        if self._browser_card is not None and isValid(self._browser_card) and self._browser_card.state != "closed":
+            self._browser_card.resolve("")
+        card = BrowserCard(reason)
+        card.open_clicked.connect(lambda c=card: self._open_browser_from(c))
+        card.cancelled.connect(lambda c=card: c.resolve("Not now."))
+        self._browser_card = card
+        self._apply_message(
+            "Sidelight · autofill", "Autofill fills in job applications in Sidelight's own application browser.", card
+        )
+        self.panel.show_status("Open the application browser first.", timeout_ms=10000)
+
+    def _open_browser_from(self, card: BrowserCard) -> None:
+        card.busy("Opening the application browser…")
+        self.open_apply_browser()
+
+    def open_apply_browser(self) -> None:
+        """Start the application browser (Autofill works in it), or bring it forward when it's open."""
+        self.panel.show_status("Opening the application browser…", timeout_ms=30000)
+        self.apply.open_browser()
+
+    def _on_apply_browser_opened(self, error: str) -> None:
+        text = error or (
+            "The application browser is open. Sign in to the job site there, open the application, then click Autofill."
+        )
+        card = self._browser_card
+        if card is not None and isValid(card) and card.state == "busy":
+            if error:
+                card.reopen(error)
+            else:
+                card.resolve(text)
+                self._browser_card = None
+        if self._settings_dialog is not None and isValid(self._settings_dialog):
+            self._settings_dialog.apply_editor.set_browser_status(text)
+        self.panel.show_status(text, error=bool(error), timeout_ms=12000)
+
     # ---- settings ------------------------------------------------------------------------------------------------
 
     def open_settings(self, tab: str = "") -> None:
@@ -2191,12 +2449,13 @@ class SidelightApp(QObject):
         self.hotkeys.stop()  # let the shortcut editors receive key combinations
         if self.panel.is_collapsed:
             self.panel.expand(focus_input=False)
-        dialog = SettingsDialog(self.settings, self.secrets, self.panel)
+        dialog = SettingsDialog(self.settings, self.secrets, self.panel, profile=self.profile)
         if tab:
             dialog.show_tab(tab)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.finished.connect(lambda code: self._on_settings_closed(dialog, code))
         dialog.history_erase_requested.connect(self.delete_history)
+        dialog.apply_browser_requested.connect(self.open_apply_browser)
         self._settings_dialog = dialog
         attach_to(dialog, self.panel)  # owned by the panel, so it opens (and stays) in front of it
         screen = self.panel.current_screen() or QGuiApplication.primaryScreen()
@@ -2217,6 +2476,10 @@ class SidelightApp(QObject):
             before = self.settings.history
             self.settings = dialog.result_settings()
             self._save()
+            profile = dialog.result_profile()
+            if profile.to_dict() != self.profile.to_dict():
+                self.profile = profile
+                self._save_profile()
             self._apply_settings()
             if self._persist and before.screenshots and not self.settings.history.screenshots:
                 run_async(self.history.drop_screenshots, lambda _result, _error: None, self)

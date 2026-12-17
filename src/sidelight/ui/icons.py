@@ -63,6 +63,7 @@ GLYPHS = {
     "history": "\ue81c",  # a clock with a back arrow: earlier conversations
     "chat": "\ue8f2",  # speech bubbles: a conversation
     "delete": "\ue74d",  # a bin
+    "apply": "\ue821",  # a briefcase: Autofill a job application
 }
 # Glyphs that only Segoe Fluent Icons (Windows 11) has, with a Segoe MDL2 Assets (Windows 10) stand-in.
 FLUENT_ONLY = {"place": ("\uf272", "\ue707")}  # target with an arrow / map pin
