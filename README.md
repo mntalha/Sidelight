@@ -73,9 +73,6 @@ Requirements: Windows 10 2004+ or Windows 11, and Python 3.11+ (3.10 works witho
 models: a GitHub Copilot subscription and the [GitHub CLI](https://cli.github.com/) signed in with `gh auth login` (or
 the [Copilot CLI](https://github.com/github/copilot-cli) signed in with `copilot login`).
 
-The repository is private: you need access to it, and git signs in to GitHub the first time you clone (Git Credential
-Manager opens a sign-in window, or run `gh auth login` and then `gh auth setup-git`).
-
 ```powershell
 git clone https://github.com/mntalha/Sidelight.git
 cd Sidelight
